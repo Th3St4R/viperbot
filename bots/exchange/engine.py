@@ -139,6 +139,24 @@ def candle_rows(rows,scale=D(1)):
         except (ValueError,TypeError,InvalidOperation,OverflowError): continue
     return tuple(out[t] for t in sorted(out))
 
+def aggregate_history(history,interval):
+    # Aggregate only complete, contiguous, real source candles; never invent OHLC.
+    durations={'15m':900,'30m':1800,'1H':3600,'4H':14400,'1D':86400,'1W':604800}
+    current=history.interval
+    if interval.upper()==current.upper(): return history
+    if current not in durations or interval not in durations: return History()
+    step=durations[current]; width=durations[interval]
+    if width<=step or width%step: return History()
+    groups={}
+    for c in history.candles:
+        # Keep the source's timestamp convention for intraday candles.
+        start=int(c.ts)//width*width
+        groups.setdefault(start,[]).append(c)
+    out=[]
+    for start,bars in sorted(groups.items()):
+        if len(bars)!=width//step or any(b.ts-a.ts!=step for a,b in zip(bars,bars[1:])): continue
+        out.append(Candle(start,bars[0].open,max(c.high for c in bars),min(c.low for c in bars),bars[-1].close))
+    return History(tuple(out),interval,history.source,history.period) if len(out)>=2 else History()
 def optional_positive(v):
     try: return positive(v)
     except (ValueError,InvalidOperation,TypeError): return None
@@ -168,6 +186,7 @@ class Market:
     def __init__(self):
         self.http=httpx.AsyncClient(timeout=httpx.Timeout(5.0,connect=3.0),limits=httpx.Limits(max_connections=15),headers={'User-Agent':'ViperExchange/1.0'})
         self.cache={}; self.locks={}; self.sem=asyncio.Semaphore(8)
+        self.quotes={}; self.quote_locks={}; self.provider_stats={}; self.disabled=set(); self.quote_ttl=12
     async def close(self): await self.http.aclose()
     async def get(self,key,url,params=None,ttl=30,headers=None):
         now=time.monotonic()
@@ -176,8 +195,20 @@ class Market:
         async with lock:
             if key in self.cache and time.monotonic()-self.cache[key][0]<ttl: return self.cache[key][1]
             async with self.sem:
-                res=await self.http.get(url,params=params,headers=headers)
-                res.raise_for_status(); data=res.json()
+                from urllib.parse import urlsplit
+                host=urlsplit(url).hostname or 'unknown'
+                if host in self.disabled: raise ValueError('provider disabled')
+                stats=self.provider_stats.setdefault(host,dict(ok=0,errors=0,last_ms=0,last_ok=0))
+                started=time.monotonic()
+                try:
+                    res=await self.http.get(url,params=params,headers=headers)
+                    res.raise_for_status(); data=res.json()
+                except Exception:
+                    stats['errors']+=1
+                    raise
+                else:
+                    stats['ok']+=1; stats['last_ok']=time.time()
+                finally: stats['last_ms']=round((time.monotonic()-started)*1000)
             if len(self.cache)>4000: self.cache.clear()
             self.cache[key]=(time.monotonic(),data)
             return data
@@ -275,6 +306,18 @@ class Market:
             if data.get('error'): raise ValueError('Kraken unavailable')
             row=next(iter(data['result'].values()))
             return Quote(positive(row['c'][0]),'Kraken (last trade; fetched)',time.time(),None,optional_positive(row['h'][1]),optional_positive(row['l'][1]),'24h')
+    async def cached_rate(self,a,b):
+        key=(a,b)
+        old=self.quotes.get(key)
+        if old and time.monotonic()-old[0]<self.quote_ttl: return old[1]
+        lock=self.quote_locks.setdefault(key,asyncio.Lock())
+        async with lock:
+            old=self.quotes.get(key)
+            if old and time.monotonic()-old[0]<self.quote_ttl: return old[1]
+            quote=await self.rate(a,b)
+            if len(self.quotes)>=2000: self.quotes.pop(next(iter(self.quotes)))
+            self.quotes[key]=(time.monotonic(),quote)
+            return quote
     async def rate(self,a,b):
         if a==b: return Quote(D(1),'identity',time.time())
         if {a,b}=={'IRT','IRR'}: return Quote(D(10 if a=='IRT' else '0.1'),'unit conversion',time.time())

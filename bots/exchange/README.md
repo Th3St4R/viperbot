@@ -33,3 +33,13 @@ The renderer loads `assets/market-atlas.jpg` (3x3 fixed artwork atlas) when pres
 ## Fixed artwork update
 
 The central updater ships all 18 fixed artwork cards in assets/market-cards.tar.gz. Dedicated cards cover BTC, ETH, USDT, TON, SOL, TRX, DOGE, USD, EUR, GBP, AED, IRT/IRR, gold, Iranian coins, silver, Brent oil and Stars; OTHER is a neutral fallback. Price captions retain the time and High & Low, with only a short reference/last-market marker where needed. Source paragraphs and the support button have been removed. No fabricated highs, lows or OHLC data are used.
+
+
+## Market tools (central ViperBot updater)
+
+Run sudo viperbot, select Exchange then Update. Existing SQLite data is retained.
+- Private commands: /favadd BTC IRT, /favdel BTC IRT, /favorites; /alert BTC IRT > 1000000000, /alerts, /alertdel ID. Alerts are one-shot, checked approximately every 30 seconds; data older than 15 minutes is skipped. /holding BTC 0.1 50000000 records quantity and total acquisition cost in toman; /portfolio, /holdingdel BTC. This is a manual portfolio, not exchange account integration.
+- /chart 1H BTC USD: aggregates complete contiguous real bars only; timeframe availability depends on the provider history. No artificial OHLC. 
+- /marketadmin lists admin commands: warm cache, rate cache TTL, provider stats/enable-disable, user blocking, maintenance, verified channel scheduling and explicit-confirmation broadcast. /channeladd @channel 15 BTC,USD,GOLD18 posts separate cards every 15 minutes after the bot is granted channel posting rights. /channeldel removes the schedule. /broadcast replies to a message and requires confirmation.
+- Inline photo results reuse a recently uploaded Telegram photo file ID (otherwise textual inline results). No external image host or storage chat is required for this fallback.
+- /design retains text/button/emoji settings. Existing gift and NFT functionality remains; new default welcome buttons focus on markets. All provider freshness and actual Telegram delivery must be validated on the VPS.

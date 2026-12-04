@@ -202,3 +202,23 @@ class AppearanceTests(unittest.TestCase):
             self.assertIn('105,000',text)
             self.assertIn('@viperping',text)
             self.assertNotIn(r'\n',text)
+
+
+class MarketUpgradeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cached_rate(self):
+        from engine import Quote
+        from unittest.mock import AsyncMock
+        m=Market()
+        try:
+            m.rate=AsyncMock(return_value=Quote(Decimal(20),'fixture',100))
+            x,y=await __import__('asyncio').gather(m.cached_rate('BTC','USD'),m.cached_rate('BTC','USD'))
+            self.assertEqual(x.rate,y.rate)
+            self.assertEqual(m.rate.await_count,1)
+        finally: await m.close()
+    def test_aggregate_complete(self):
+        from engine import History, candle_rows, aggregate_history
+        bars=candle_rows([(3600+i*900,10+i,12+i,9+i,11+i) for i in range(8)])
+        h=aggregate_history(History(bars,'15m','fixture','available'),'1H')
+        self.assertEqual(len(h.candles),2)
+        self.assertEqual((h.candles[0].open,h.candles[0].high,h.candles[0].low,h.candles[0].close),(Decimal(10),Decimal(15),Decimal(9),Decimal(14)))
+        self.assertFalse(aggregate_history(History(bars[:-1],'15m','fixture','available'),'1H'))

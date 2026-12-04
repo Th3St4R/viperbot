@@ -1,4 +1,5 @@
 import asyncio, hashlib, html, logging, os, sqlite3, time, json, secrets, re
+from decimal import Decimal, InvalidOperation
 import httpx
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -7,10 +8,10 @@ from dotenv import load_dotenv
 load_dotenv()
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
-from aiogram.types import (Message, CallbackQuery, InlineQuery, InlineQueryResultArticle,
+from aiogram.types import (Message, CallbackQuery, InlineQuery, InlineQueryResultArticle, InlineQueryResultCachedPhoto,
     InputTextMessageContent, InlineKeyboardMarkup, InlineKeyboardButton, BufferedInputFile,
     InputMediaPhoto, MessageEntity)
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.utils.text_decorations import html_decoration
 from urllib.parse import urlsplit
 import jdatetime
@@ -25,8 +26,17 @@ db.execute('PRAGMA journal_mode=WAL')
 db.execute('CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
 db.execute('CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, last_seen REAL)')
 db.execute('CREATE TABLE IF NOT EXISTS requests (id INTEGER PRIMARY KEY, ts REAL)')
+db.execute('CREATE TABLE IF NOT EXISTS favorites (uid INTEGER, base TEXT, target TEXT, PRIMARY KEY(uid,base,target))')
+db.execute('CREATE TABLE IF NOT EXISTS alerts (id INTEGER PRIMARY KEY AUTOINCREMENT, uid INTEGER, base TEXT, target TEXT, direction TEXT, threshold TEXT, active INTEGER DEFAULT 1)')
+db.execute('CREATE TABLE IF NOT EXISTS holdings (uid INTEGER, base TEXT, amount TEXT, cost TEXT, PRIMARY KEY(uid,base))')
+db.execute('CREATE TABLE IF NOT EXISTS channels (chat TEXT PRIMARY KEY, pairs TEXT, minutes INTEGER, next_at REAL)')
+db.execute('CREATE TABLE IF NOT EXISTS blocked (uid INTEGER PRIMARY KEY)')
+db.execute('CREATE TABLE IF NOT EXISTS market_usage (base TEXT PRIMARY KEY, hits INTEGER NOT NULL)')
 db.commit()
 market=Market(); dp=Dispatcher()
+photo_cache=OrderedDict()
+broadcast_task=None
+latency=[]
 recent=OrderedDict(); limits=OrderedDict(); work=asyncio.Semaphore(4)
 text_edit={}
 gift_cache=(0,[])
@@ -41,14 +51,17 @@ def emoji(key, fallback, premium=True):
     eid=setting('emoji_'+key)
     return f'<tg-emoji emoji-id="{eid}">{fallback}</tg-emoji>' if premium and eid.isdigit() else fallback
 def allowed(uid):
+    if uid!=ADMIN and (setting('maintenance')=='1' or db.execute('SELECT 1 FROM blocked WHERE uid=?',(uid,)).fetchone()): return False
     now=time.monotonic()
     if now-limits.get(uid,0)<2: return False
     limits[uid]=now; limits.move_to_end(uid)
     while len(limits)>10000: limits.popitem(last=False)
     return True
-def track(uid):
+def track(uid,req=None):
     db.execute('INSERT OR REPLACE INTO users VALUES (?,?)',(uid,time.time()))
-    db.execute('INSERT INTO requests(ts) VALUES (?)',(time.time(),)); db.commit()
+    db.execute('INSERT INTO requests(ts) VALUES (?)',(time.time(),))
+    if req: db.execute('INSERT INTO market_usage VALUES (?,1) ON CONFLICT(base) DO UPDATE SET hits=hits+1',(req.base,))
+    db.commit()
 
 def styled_button(text, fallback, *, style=None, icon=None, premium=True, **action):
     eid=setting('emoji_'+icon) if icon and premium else ''
@@ -91,6 +104,13 @@ def text_payload(key,premium=True):
 # Appearance editor: existing settings/database are retained.
 FIELDS={
  'welcome':('خوش‌آمدگویی',''),
+ 'favorites':('ارزهای منتخب','⭐ <b>ارزهای منتخب</b>\n{content}'),
+ 'alerts':('هشدارهای قیمت','🔔 <b>هشدارهای قیمت</b>\n{content}'),
+ 'alert_hit':('اعلان قیمت','🔔 {base}/{target}\nقیمت: {price}\nآستانه: {threshold}\nزمان داده: {time}\nمنبع: {source}'),
+ 'portfolio':('سبد دارایی','💼 <b>سبد دارایی (تومان)</b>\n{content}'),
+ 'channel_post':('گزارش کانال','📊 <b>قیمت بازار</b>\n{content}\n\n@viperping'),
+ 'maintenance':('حالت تعمیرات','ربات موقتاً در حال به‌روزرسانی است.'),
+
  'quote':('قالب کامل قیمت','{header}\n\n{prices}\n{change}\n{ranges}\n\n{clock}\n{notice}\n\n{sponsor}'),
  'header':('عنوان ارز','{emoji} <b>{amount} {asset}</b>'),
  'price':('قیمت اصلی','{emoji} <b>{price} {unit}</b>'),
@@ -177,7 +197,7 @@ def default_buttons(scope):
     if scope=='welcome':
         return [item('نرخ دلار','quote:USD',1,'primary','money','💵'),item('نرخ بیتکوین','quote:BTC',1,'success','coin','₿'),
                 item('طلا ۱۸ عیار','quote:GOLD18',2,fallback='🪙'),item('سکه امامی','quote:EMAMI',2,fallback='🟡'),
-                item('گیفت‌های تلگرام','gifts',3,fallback='🎁'),item('Telegram Stars','stars',3,fallback='⭐'),
+                item('ارزهای منتخب','favorites',3,fallback='⭐'),item('هشدارهای قیمت','alerts',3,fallback='🔔'),
                 item('افزودن به گروه','group',4,fallback='➕'),item('Viper Ping','sponsor',5,icon='brand',fallback='🐍')]
     if scope=='quote':
         return [item(setting('sponsor_text','Viper Ping | سرویس پرسرعت و پایدار'),'sponsor',1,'success','brand','🐍'),
@@ -198,7 +218,7 @@ def valid_action(action,scope):
             return u.scheme=='https' and bool(u.hostname) and not u.username and not u.password and len(action)<=500
         except ValueError: return False
     if action.startswith('quote:'): return known_code(action[6:])
-    return action in ('group','sponsor','gifts','stars') or (scope=='quote' and action=='refresh') or (scope=='gifts' and action in ('prev','next')) or (scope=='nft' and action=='nft') or (scope=='collections' and action=='items')
+    return action in ('group','sponsor','gifts','stars','favorites','alerts','portfolio') or (scope=='quote' and action=='refresh') or (scope=='gifts' and action in ('prev','next')) or (scope=='nft' and action=='nft') or (scope=='collections' and action=='items')
 def public_keyboard(scope,username='',premium=True,key='',page=0,count=0,slug='',items=None,specs=None):
     rows={}
     for b in specs_for(scope) if specs is None else specs:
@@ -208,7 +228,7 @@ def public_keyboard(scope,username='',premium=True,key='',page=0,count=0,slug=''
         elif action=='group' and username: attrs={'url':'https://t.me/'+username+'?startgroup=true'}
         elif action=='sponsor': attrs={'url':setting('sponsor',os.getenv('SPONSOR','https://t.me/viperping'))}
         elif action=='refresh' and key: attrs={'callback_data':'r:'+key}
-        elif action in ('gifts','stars'): attrs={'callback_data':'w:'+action}
+        elif action in ('gifts','stars','favorites','alerts','portfolio'): attrs={'callback_data':'w:'+action}
         elif action=='prev' and page>0: attrs={'callback_data':f'g:p:{page-1}'}
         elif action=='next' and (page+1)*8<count: attrs={'callback_data':f'g:p:{page+1}'}
         elif action=='nft' and slug: attrs={'url':'https://t.me/nft/'+slug}
@@ -261,7 +281,7 @@ def begin(**kwargs):
 def confirm():
     return menu([[('✅ ذخیره','txt:save:'+text_edit['nonce']),('لغو','txt:cancel')]])
 def sample():
-    return dict(emoji='💎',amount='1',asset='BTC',price='100,000',unit='تومان',direction='🟢',change='+2.00%',period='۲۴ ساعت',high='105,000',low='95,000',time='1405/09/13 | 12:00:00',header='💎 <b>1 BTC</b>',prices='💵 <b>100,000 تومان</b>',ranges='📊 سقف: 105,000 / کف: 95,000',clock='⚡ 12:00:00',notice='',sponsor='اسپانسر: @viperping',content='نمونه داده‌های واقعی اینجا قرار می‌گیرند.',count='10',page='1',pages='2',name='Sample',id='123',number='10',value='Sample',rarity=' (5%)',issued='100',captured='50')
+    return dict(emoji='💎',amount='1',asset='BTC',price='100,000',unit='تومان',direction='🟢',change='+2.00%',period='۲۴ ساعت',high='105,000',low='95,000',time='1405/09/13 | 12:00:00',header='💎 <b>1 BTC</b>',prices='💵 <b>100,000 تومان</b>',ranges='📊 سقف: 105,000 / کف: 95,000',clock='⚡ 12:00:00',notice='',sponsor='اسپانسر: @viperping',content='نمونه داده‌های واقعی اینجا قرار می‌گیرند.',base='BTC',target='IRT',threshold='100,000',source='Sample',count='10',page='1',pages='2',name='Sample',id='123',number='10',value='Sample',rarity=' (5%)',issued='100',captured='50')
 
 
 def is_admin_private(m):
@@ -301,10 +321,10 @@ async def snapshot(req):
     target=req.target or ('USD' if req.base in ASSETS and ASSETS[req.base][3]=='USD' else 'IRT')
     secondary='IRT' if target=='USD' else 'USD'
     if not req.target and req.base!='USD':
-        q,other=await asyncio.gather(asyncio.wait_for(market.rate(req.base,target),10),
-            optional_market(market.rate(req.base,secondary),2.5))
+        q,other=await asyncio.gather(asyncio.wait_for(market.cached_rate(req.base,target),10),
+            optional_market(market.cached_rate(req.base,secondary),2.5))
         return target,q,[(secondary,other)] if other is not None else []
-    return target,await asyncio.wait_for(market.rate(req.base,target),10),[]
+    return target,await asyncio.wait_for(market.cached_rate(req.base,target),10),[]
 
 def caption(req,target,q,extra,premium=True,defaults=False):
     stamp=jdatetime.datetime.fromgregorian(datetime=datetime.fromtimestamp(q.ts,ZoneInfo('Asia/Tehran'))).strftime('%Y/%m/%d | %H:%M:%S')
@@ -375,7 +395,7 @@ async def welcome_quote(c:CallbackQuery,bot:Bot):
     if not req:
         await c.answer(plain('invalid_quote'),show_alert=True); return
     await c.answer(plain('loading'))
-    track(c.from_user.id)
+    track(c.from_user.id,req)
     await send_quote(c.message,bot,req)
 
 
@@ -499,7 +519,7 @@ async def admin(m:Message):
     if not m.from_user or m.from_user.id!=ADMIN or m.chat.type!='private': return
     users=db.execute('SELECT count(*) FROM users').fetchone()[0]
     requests=db.execute('SELECT count(*) FROM requests WHERE ts>?',(time.time()-86400,)).fetchone()[0]
-    await m.answer(f'Viper Exchange • Admin\nUsers: {users}\n24h requests: {requests}\n\n/setbrand نام\n/setsponsor https://t.me/...\n/setad متن تبلیغ\n/setemoji brand|coin|money|time ID (0 = reset)\n/emojiid (reply to custom emoji)\n/design مدیریت ظاهر، متن‌ها، ایموجی‌ها و دکمه‌ها\n/health',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='✏️ مدیریت متن‌ها',callback_data='txt:menu')]]))
+    await m.answer(f'Viper Exchange • Admin\nUsers: {users}\n24h requests: {requests}\n\n/setbrand نام\n/setsponsor https://t.me/...\n/setad متن تبلیغ\n/setemoji brand|coin|money|time ID (0 = reset)\n/emojiid (reply to custom emoji)\n/design مدیریت ظاهر، متن‌ها، ایموجی‌ها و دکمه‌ها\n/marketadmin امکانات بازار و مدیریت\n/health',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='✏️ مدیریت متن‌ها',callback_data='txt:menu')]]))
 @dp.message(Command('setbrand','setsponsor','setad','setemoji','emojiid','health'))
 async def config(m:Message):
     if not m.from_user or m.from_user.id!=ADMIN or m.chat.type!='private': return
@@ -603,7 +623,7 @@ async def text_action(c:CallbackQuery,bot:Bot):
         begin(stage='preview',scope=scope,setting='buttons_'+scope,value=json.dumps(specs,ensure_ascii=False))
         await m.answer('تغییر دکمه‌ها ذخیره شود؟',reply_markup=confirm()); return
     begin(stage='button_input',scope=scope,index=i)
-    await m.answer('چهار خط بفرستید:\n۱. متن دکمه (ایموجی پرمیوم در همین خط)\n۲. عملکرد: quote:BTC یا url:https://t.me/viperping یا group / sponsor / gifts / stars / refresh (قیمت) / prev / next (گیفت) / nft (NFT) / items (مجموعه‌ها، {name} نام مجموعه است)\n۳. رنگ: primary / success / danger / default\n۴. شماره ردیف (۱ تا ۲۴)\n\nمثال:\nنرخ نفت\nquote:BRENT\nsuccess\n2',reply_markup=menu([[('لغو','txt:cancel')]]))
+    await m.answer('چهار خط بفرستید:\n۱. متن دکمه (ایموجی پرمیوم در همین خط)\n۲. عملکرد: quote:BTC یا url:https://t.me/viperping یا group / sponsor / gifts / stars / favorites / alerts / portfolio / refresh (قیمت) / prev / next (گیفت) / nft (NFT) / items (مجموعه‌ها، {name} نام مجموعه است)\n۳. رنگ: primary / success / danger / default\n۴. شماره ردیف (۱ تا ۲۴)\n\nمثال:\nنرخ نفت\nquote:BRENT\nsuccess\n2',reply_markup=menu([[('لغو','txt:cancel')]]))
 
 async def capture_text(m,bot):
     if not is_admin_private(m) or not m.from_user or m.from_user.id!=ADMIN: return False
@@ -658,6 +678,252 @@ async def capture_text(m,bot):
     text_edit.update(stage='preview',setting='text_'+key,value=json.dumps(data,ensure_ascii=False))
     await m.answer('پیش‌نمایش بالا ذخیره شود؟',reply_markup=confirm()); return True
 
+
+# Persistent user market tools; only the owner can read or change their data.
+HOT_PAIRS=(('USD','IRT'),('EUR','IRT'),('USDT','IRT'),('BTC','IRT'),('ETH','USD'),('GOLD18','IRT'),('EMAMI','IRT'),('BRENT','USD'))
+def default_target(base):
+    return 'USD' if base in ASSETS and ASSETS[base][3]=='USD' else 'IRT'
+def pair_from(text):
+    req=parse(text)
+    if not req or req.amount!=1: raise ValueError('invalid currency pair')
+    return req.base,req.target or default_target(req.base)
+def number_arg(value,allow_zero=False):
+    from engine import norm
+    d=Decimal(norm(value).replace(',',''))
+    if not d.is_finite() or d<0 or (not allow_zero and not d) or d>Decimal('1e18'): raise ValueError('invalid amount')
+    return d
+def alert_met(direction,rate,threshold):
+    return rate>=threshold if direction=='>' else rate<=threshold
+def user_private(m):
+    return isinstance(m,Message) and m.chat.type=='private' and m.from_user and not m.from_user.is_bot and (m.from_user.id==ADMIN or not db.execute('SELECT 1 FROM blocked WHERE uid=?',(m.from_user.id,)).fetchone())
+def command_tail(m): return (m.text or '').partition(' ')[2].strip()
+def market_stamp(q): return datetime.fromtimestamp(q.ts,ZoneInfo('Asia/Tehran')).strftime('%Y-%m-%d %H:%M')
+async def rate_or_none(a,b):
+    return await optional_market(market.cached_rate(a,b),6)
+async def show_favorites(m,uid):
+    pairs=db.execute('SELECT base,target FROM favorites WHERE uid=? ORDER BY base,target',(uid,)).fetchall()
+    quotes=await asyncio.gather(*(rate_or_none(a,b) for a,b in pairs))
+    lines=[f'{esc(a)}/{esc(b)}: <b>{fmt(q.rate)}</b> · {market_stamp(q)}' if q else f'{esc(a)}/{esc(b)}: —' for (a,b),q in zip(pairs,quotes)]
+    await public_send(m,'favorites','\n'.join(lines) or 'هنوز ارزی اضافه نشده.\n/favadd BTC IRT')
+async def show_alerts(m,uid):
+    rows=db.execute('SELECT id,base,target,direction,threshold FROM alerts WHERE uid=? AND active=1 ORDER BY id',(uid,)).fetchall()
+    await public_send(m,'alerts','\n'.join(f'#{i} · {a}/{b} {esc(op)} {fmt(Decimal(v))}' for i,a,b,op,v in rows) or 'هشداری ثبت نشده.\n/alert BTC IRT > 1000000000')
+async def show_portfolio(m,uid):
+    rows=db.execute('SELECT base,amount,cost FROM holdings WHERE uid=? ORDER BY base',(uid,)).fetchall()
+    quotes=await asyncio.gather(*(rate_or_none(a,'IRT') for a,_,_ in rows))
+    total=Decimal(0); cost_total=Decimal(0); missing=0; lines=[]
+    for (a,n,cost),q in zip(rows,quotes):
+        n=Decimal(n); cost=Decimal(cost)
+        if not q: missing+=1; lines.append(f'{a}: {fmt(n)} · نرخ ناموجود'); continue
+        value=n*q.rate; total+=value; cost_total+=cost
+        lines.append(f'{a}: {fmt(n)} · {fmt(value)} تومان\nسود/زیان: {fmt(value-cost)}')
+    if rows: lines.append(f'\nارزش اقلام دارای نرخ: {fmt(total)} تومان\nسود/زیان همان اقلام: {fmt(total-cost_total)}'+(f'\n{missing} دارایی بدون نرخ' if missing else ''))
+    await public_send(m,'portfolio','\n'.join(lines) or 'دارایی ثبت نشده.\n/holding BTC 0.1 50000000\nعدد آخر کل هزینه خرید به تومان است.')
+@dp.message(Command('favorites','favadd','favdel','alerts','alert','alertdel','portfolio','holding','holdingdel','chart'))
+async def market_tools(m:Message,bot:Bot):
+    if not user_private(m): return
+    uid=m.from_user.id; cmd=m.text.split()[0].split('@')[0]; tail=command_tail(m)
+    if uid!=ADMIN and setting('maintenance')=='1': await public_send(m,'maintenance'); return
+    if not allowed(uid): return
+    try:
+        if cmd in ('/favadd','/favdel'):
+            a,b=pair_from(tail)
+            if cmd=='/favadd':
+                if db.execute('SELECT count(*) FROM favorites WHERE uid=?',(uid,)).fetchone()[0]>=20: raise ValueError('limit')
+                db.execute('INSERT OR IGNORE INTO favorites VALUES (?,?,?)',(uid,a,b))
+            else: db.execute('DELETE FROM favorites WHERE uid=? AND base=? AND target=?',(uid,a,b))
+            db.commit()
+        elif cmd=='/alert':
+            match=re.fullmatch(r'(.+?)\s*([<>])\s*([^\s]+)',tail)
+            if not match: raise ValueError('format')
+            a,b=pair_from(match[1]); threshold=number_arg(match[3])
+            if a==STARS_CODE or b==STARS_CODE: raise ValueError('reference only')
+            if db.execute('SELECT count(*) FROM alerts WHERE uid=? AND active=1',(uid,)).fetchone()[0]>=20: raise ValueError('limit')
+            if db.execute('SELECT count(*) FROM alerts WHERE active=1').fetchone()[0]>=500: raise ValueError('global limit')
+            db.execute('INSERT INTO alerts(uid,base,target,direction,threshold) VALUES (?,?,?,?,?)',(uid,a,b,match[2],str(threshold))); db.commit()
+        elif cmd=='/alertdel':
+            db.execute('DELETE FROM alerts WHERE uid=? AND id=?',(uid,int(tail))); db.commit()
+        elif cmd=='/holding':
+            symbol,n,cost=tail.split()
+            if not known_code(symbol.upper()): raise ValueError('symbol')
+            amount=number_arg(n); value=number_arg(cost,True)
+            if db.execute('SELECT count(*) FROM holdings WHERE uid=?',(uid,)).fetchone()[0]>=30 and not db.execute('SELECT 1 FROM holdings WHERE uid=? AND base=?',(uid,symbol.upper())).fetchone(): raise ValueError('limit')
+            db.execute('INSERT OR REPLACE INTO holdings VALUES (?,?,?,?)',(uid,symbol.upper(),str(amount),str(value))); db.commit()
+        elif cmd=='/holdingdel':
+            db.execute('DELETE FROM holdings WHERE uid=? AND base=?',(uid,tail.upper())); db.commit()
+        elif cmd=='/chart':
+            interval,_,pair=tail.partition(' ')
+            a,b=pair_from(pair)
+            q=await rate_or_none(a,b)
+            if not q: raise ValueError('rate')
+            h=await optional_market(market.chart(a,b,q),4,History())
+            from engine import aggregate_history
+            h=aggregate_history(h,interval.upper())
+            if not h:
+                await m.answer('داده کافی برای این تایم‌فریم و جفت ارز موجود نیست.'); return
+            pic=await asyncio.to_thread(render,a,b,q,h,setting('brand',BRAND))
+            await m.answer_photo(BufferedInputFile(pic,'chart.jpg'),caption=f'{a}/{b} • {h.interval} • {h.source}')
+            return
+        if cmd.startswith('/fav'): await show_favorites(m,uid)
+        elif cmd.startswith('/alert'): await show_alerts(m,uid)
+        else: await show_portfolio(m,uid)
+    except (ValueError,InvalidOperation,OverflowError):
+        await m.answer('ورودی نامعتبر یا سقف تعداد ثبت‌ها.\n/favadd BTC IRT\n/alert BTC IRT > 1000000000\n/holding BTC 0.1 50000000\n/chart 1H BTC USD')
+@dp.callback_query(F.data.in_({'w:favorites','w:alerts','w:portfolio'}))
+async def market_shortcut(c:CallbackQuery):
+    await c.answer()
+    m=c.message
+    if not isinstance(m,Message) or m.chat.type!='private' or m.chat.id!=c.from_user.id or not allowed(c.from_user.id): return
+    await {'w:favorites':show_favorites,'w:alerts':show_alerts,'w:portfolio':show_portfolio}[c.data](m,c.from_user.id)
+
+async def warm_loop():
+    while True:
+        if setting('warm_cache','1')=='1':
+            await asyncio.gather(*(rate_or_none(a,b) for a,b in HOT_PAIRS))
+        await asyncio.sleep(15)
+async def alerts_loop(bot):
+    while True:
+        try:
+            rows=db.execute('SELECT id,uid,base,target,direction,threshold FROM alerts WHERE active=1 ORDER BY id').fetchall()
+            pairs=sorted({(a,b) for _,_,a,b,_,_ in rows})
+            quotes={}
+            for i in range(0,len(pairs),12):
+                batch=pairs[i:i+12]
+                quotes.update(zip(batch,await asyncio.gather(*(rate_or_none(a,b) for a,b in batch))))
+            for aid,uid,a,b,op,t in rows:
+                q=quotes.get((a,b))
+                if not q or time.time()-q.ts>900 or q.ts>time.time()+300 or not alert_met(op,q.rate,Decimal(t)): continue
+                if not db.execute('SELECT 1 FROM alerts WHERE id=? AND active=1',(aid,)).fetchone(): continue
+                if db.execute('SELECT 1 FROM blocked WHERE uid=?',(uid,)).fetchone(): continue
+                vals=dict(base=esc(a),target=esc(b),price=fmt(q.rate),threshold=fmt(Decimal(t)),time=market_stamp(q),source=esc(q.source))
+                try:
+                    await bot.send_message(uid,tmpl('alert_hit',vals,False),parse_mode='HTML')
+                except TelegramForbiddenError: pass
+                except TelegramRetryAfter as e:
+                    await asyncio.sleep(min(e.retry_after,60)); continue
+                except Exception: continue
+                db.execute('UPDATE alerts SET active=0 WHERE id=?',(aid,)); db.commit()
+        except Exception as e: logging.warning('Alert worker: %s',type(e).__name__)
+        await asyncio.sleep(30)
+async def channels_loop(bot):
+    while True:
+        try:
+            rows=db.execute('SELECT chat,pairs,minutes FROM channels WHERE next_at<=?',(time.time(),)).fetchall()
+            for chat,raw,minutes in rows:
+                # Reserve the next slot before sending; avoid duplicate posts on restart.
+                db.execute('UPDATE channels SET next_at=? WHERE chat=?',(time.time()+minutes*60,chat)); db.commit()
+                pairs=json.loads(raw)
+                for a,b in pairs:
+                    try:
+                        req=Request(Decimal(1),a,b)
+                        target,q,extra,pic=await produce(req)
+                        text=tmpl('channel_post',{'content':caption(req,target,q,extra,False)},False)
+                        if len(html.unescape(re.sub(r'<[^>]*>','',text)))>1024: text=caption(req,target,q,extra,False)
+                        await bot.send_photo(chat if chat.startswith('@') else int(chat),BufferedInputFile(pic,'market.jpg'),caption=text,parse_mode='HTML')
+                    except Exception as e: logging.warning('Channel delivery failed: %s',type(e).__name__)
+                    await asyncio.sleep(1)
+        except Exception as e: logging.warning('Channel worker: %s',type(e).__name__)
+        await asyncio.sleep(20)
+
+def admin_tools_text():
+    top=db.execute('SELECT base,hits FROM market_usage ORDER BY hits DESC LIMIT 10').fetchall()
+    active=db.execute('SELECT count(*) FROM users WHERE last_seen>?',(time.time()-86400,)).fetchone()[0]
+    alerts=db.execute('SELECT count(*) FROM alerts WHERE active=1').fetchone()[0]
+    avg=f'{sum(latency)/len(latency):.2f}s' if latency else '—'
+    return ('کاربران فعال ۲۴ ساعت: '+str(active)+'\nهشدارهای فعال: '+str(alerts)+'\nمیانگین زمان ارسال: '+avg+
+            '\nارزهای محبوب: '+', '.join(f'{a}: {n}' for a,n in top)+
+            '\n\n/maintenance on|off\n/block ID\n/unblock ID\n/cache 5..60\n/warm on|off\n/providers\n/provider HOST on|off\n/channeladd @channel 15 BTC,USD,GOLD18\n/channeldel @channel\n/channels\n/broadcast (reply to a message)\n/broadcastcancel')
+async def broadcast_run(bot,source,mid):
+    delivered=0; failed=0
+    try:
+        rows=db.execute('SELECT id FROM users WHERE id NOT IN (SELECT uid FROM blocked)').fetchall()
+        for (uid,) in rows:
+            try: await bot.copy_message(uid,source,mid); delivered+=1
+            except TelegramRetryAfter as e:
+                await asyncio.sleep(min(e.retry_after,60))
+                try: await bot.copy_message(uid,source,mid); delivered+=1
+                except Exception: failed+=1
+            except Exception: failed+=1
+            await asyncio.sleep(.08)
+    finally:
+        try: await bot.send_message(ADMIN,f'ارسال همگانی: موفق {delivered}، ناموفق {failed}')
+        except Exception: pass
+
+@dp.message(Command('marketadmin','maintenance','block','unblock','cache','warm','providers','provider','channeladd','channeldel','channels','broadcast','broadcastcancel'))
+async def market_admin(m:Message,bot:Bot):
+    global broadcast_task
+    if not is_admin_private(m) or not m.from_user or m.from_user.id!=ADMIN: return
+    cmd=m.text.split()[0].split('@')[0]; tail=command_tail(m)
+    try:
+        if cmd=='/marketadmin': await m.answer(admin_tools_text()); return
+        if cmd in ('/maintenance','/warm'):
+            if tail not in ('on','off'): raise ValueError('switch')
+            save('maintenance' if cmd=='/maintenance' else 'warm_cache','1' if tail=='on' else '0')
+        elif cmd in ('/block','/unblock'):
+            uid=int(tail)
+            if uid==ADMIN or uid<=0: raise ValueError('id')
+            if cmd=='/block': db.execute('INSERT OR IGNORE INTO blocked VALUES (?)',(uid,))
+            else: db.execute('DELETE FROM blocked WHERE uid=?',(uid,))
+            db.commit()
+        elif cmd=='/cache':
+            seconds=int(tail)
+            if not 5<=seconds<=60: raise ValueError('ttl')
+            market.quote_ttl=seconds; save('quote_ttl',str(seconds)); market.quotes.clear()
+        elif cmd=='/providers':
+            lines=[f'{host} {"OFF" if host in market.disabled else "ON"} · OK {v["ok"]} · ERR {v["errors"]} · {v["last_ms"]}ms' for host,v in sorted(market.provider_stats.items())]
+            await m.answer('\n'.join(lines) or 'هنوز درخواستی ثبت نشده.'); return
+        elif cmd=='/provider':
+            host,switch=tail.split()
+            if host not in market.provider_stats or switch not in ('on','off'): raise ValueError('provider')
+            if switch=='on': market.disabled.discard(host)
+            else: market.disabled.add(host)
+            market.cache.clear(); market.quotes.clear(); save('disabled_providers',json.dumps(sorted(market.disabled)))
+        elif cmd=='/channeladd':
+            chat,minutes,assets=tail.split(maxsplit=2); minutes=int(minutes)
+            if not re.fullmatch(r'@[A-Za-z0-9_]{5,32}|-100[0-9]{5,18}',chat) or not 5<=minutes<=1440: raise ValueError('channel')
+            target_chat=chat if chat.startswith('@') else int(chat)
+            info=await bot.get_chat(target_chat)
+            if info.type!='channel': raise ValueError('not channel')
+            me=await bot.get_chat_member(info.id,(await bot.me()).id)
+            if me.status!='administrator' or not getattr(me,'can_post_messages',False): raise ValueError('permission')
+            pairs=[pair_from(t.strip()) for t in assets.split(',')]
+            if not 1<=len(pairs)<=8: raise ValueError('pairs')
+            db.execute('INSERT OR REPLACE INTO channels VALUES (?,?,?,?)',(str(info.id),json.dumps(pairs),minutes,time.time()+minutes*60)); db.commit()
+            await m.answer(f'کانال {info.id} ثبت شد؛ انتشار از چرخه بعد آغاز می‌شود.'); return
+        elif cmd=='/channeldel':
+            chat=tail
+            if chat.startswith('@'): chat=str((await bot.get_chat(chat)).id)
+            db.execute('DELETE FROM channels WHERE chat=?',(chat,)); db.commit()
+        elif cmd=='/channels':
+            rows=db.execute('SELECT chat,pairs,minutes FROM channels').fetchall()
+            await m.answer('\n'.join(f'{c}: {p} / {n}min' for c,p,n in rows) or 'کانالی ثبت نشده.'); return
+        elif cmd=='/broadcast':
+            if not m.reply_to_message: raise ValueError('reply')
+            if broadcast_task and not broadcast_task.done(): await m.answer('ارسال در جریان است.'); return
+            nonce=secrets.token_urlsafe(10)
+            save('broadcast_draft',json.dumps(dict(nonce=nonce,mid=m.reply_to_message.message_id,expires=time.time()+300)))
+            await m.answer('پیام ریپلای‌شده برای کاربران ثبت‌شده ارسال شود؟',reply_markup=menu([[('تأیید ارسال','bc:'+nonce),('لغو','bc:cancel')]])); return
+        elif cmd=='/broadcastcancel':
+            save('broadcast_draft','')
+            if broadcast_task and not broadcast_task.done(): broadcast_task.cancel()
+        await m.answer('✅ ذخیره شد')
+    except (ValueError,InvalidOperation,TelegramBadRequest,TelegramForbiddenError):
+        await m.answer('ورودی یا دسترسی نامعتبر.\n/marketadmin')
+@dp.callback_query(F.data.startswith('bc:'))
+async def broadcast_confirm(c:CallbackQuery,bot:Bot):
+    global broadcast_task
+    if c.from_user.id!=ADMIN or not is_admin_private(c.message): await c.answer(); return
+    await c.answer()
+    raw=setting('broadcast_draft')
+    if not raw: return
+    draft=json.loads(raw)
+    if c.data=='bc:cancel': save('broadcast_draft',''); await c.message.answer('لغو شد'); return
+    if c.data!='bc:'+draft['nonce'] or time.time()>draft['expires']: return
+    if broadcast_task and not broadcast_task.done(): return
+    save('broadcast_draft','')
+    broadcast_task=asyncio.create_task(broadcast_run(bot,ADMIN,draft['mid']))
+    await c.message.answer('ارسال همگانی شروع شد.')
+
 @dp.message(F.text)
 async def quote_message(m:Message,bot:Bot):
     if await capture_text(m,bot): return
@@ -673,18 +939,28 @@ async def quote_message(m:Message,bot:Bot):
         if allowed(m.from_user.id): await collection_lookup(m,text.partition(' ')[2])
         return
     req=parse(text)
-    if not req or not allowed(m.from_user.id): return
-    track(m.from_user.id)
+    if not req: return
+    if m.from_user.id!=ADMIN and setting('maintenance')=='1':
+        await public_send(m,'maintenance'); return
+    if not allowed(m.from_user.id): return
+    track(m.from_user.id,req)
     await send_quote(m,bot,req)
 
 async def send_quote(m:Message,bot:Bot,req):
+    started=time.monotonic()
     try:
         target,q,extra,pic=await produce(req)
         me=await bot.me(); key=remember(req); kb=keyboard(key,me.username)
         try:
-            await m.reply_photo(BufferedInputFile(pic,'viper-rate.jpg'),caption=caption(req,target,q,extra),parse_mode='HTML',reply_markup=kb)
+            sent=await m.reply_photo(BufferedInputFile(pic,'viper-rate.jpg'),caption=caption(req,target,q,extra),parse_mode='HTML',reply_markup=kb)
         except TelegramBadRequest:
-            await m.reply_photo(BufferedInputFile(pic,'viper-rate.jpg'),caption=caption(req,target,q,extra,False),parse_mode='HTML',reply_markup=keyboard(key,me.username,False))
+            sent=await m.reply_photo(BufferedInputFile(pic,'viper-rate.jpg'),caption=caption(req,target,q,extra,False),parse_mode='HTML',reply_markup=keyboard(key,me.username,False))
+        if sent.photo:
+            photo_cache[(req.base,req.target)]=(time.monotonic(),sent.photo[-1].file_id)
+            photo_cache.move_to_end((req.base,req.target))
+            while len(photo_cache)>256: photo_cache.popitem(last=False)
+        latency.append(time.monotonic()-started)
+        if len(latency)>200: del latency[:-200]
     except Exception as e:
         logging.warning('Quote failed: %s',type(e).__name__)
         if req.base==STARS_CODE or req.target==STARS_CODE:
@@ -711,6 +987,10 @@ async def inline(i:InlineQuery):
     if not req or not allowed(i.from_user.id): await i.answer([],cache_time=1,is_personal=True); return
     try:
         target,q,extra=await snapshot(req)
+        cached=photo_cache.get((req.base,req.target))
+        if cached and time.monotonic()-cached[0]<12:
+            result=InlineQueryResultCachedPhoto(id=hashlib.sha256((i.query+'photo').encode()).hexdigest()[:32],photo_file_id=cached[1],caption=caption(req,target,q,extra,False),parse_mode='HTML')
+            await i.answer([result],cache_time=1,is_personal=True); return
         await i.answer([InlineQueryResultArticle(id=hashlib.sha256(i.query.encode()).hexdigest()[:32],title=html.unescape(re.sub(r'<[^>]*>','',tmpl('inline_title',dict(amount=fmt(req.amount),asset=esc(req.base),price=fmt(req.amount*q.rate),unit=esc(target)),False)))[:256],input_message_content=InputTextMessageContent(message_text=caption(req,target,q,extra,False),parse_mode='HTML'))],cache_time=10,is_personal=True)
     except Exception: await i.answer([],cache_time=1,is_personal=True)
 async def catalog_loop():
@@ -720,8 +1000,14 @@ async def catalog_loop():
         await asyncio.sleep(3600)
 async def main():
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
-    bot=Bot(TOKEN); task=asyncio.create_task(catalog_loop())
-    try: await dp.start_polling(bot,allowed_updates=dp.resolve_used_update_types())
+    bot=Bot(TOKEN)
+    market.quote_ttl=int(setting('quote_ttl','12'))
+    market.disabled=set(json.loads(setting('disabled_providers','[]')))
+    tasks=[asyncio.create_task(fn) for fn in (catalog_loop(),warm_loop(),alerts_loop(bot),channels_loop(bot))]
+    try: await dp.start_polling(bot,allowed_updates=dp.resolve_used_update_types(),close_bot_session=False)
     finally:
-        task.cancel(); await asyncio.gather(task,return_exceptions=True); await market.close(); db.close()
+        if broadcast_task: tasks.append(broadcast_task)
+        for task in tasks: task.cancel()
+        await asyncio.gather(*tasks,return_exceptions=True)
+        await market.close(); await bot.session.close(); db.close()
 if __name__=='__main__': asyncio.run(main())
