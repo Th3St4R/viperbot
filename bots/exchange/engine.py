@@ -148,9 +148,14 @@ def finite_change(v):
         return x if math.isfinite(x) else None
     except (ValueError,TypeError,OverflowError): return None
 
+def valid_range(high,low):
+    return high is not None and low is not None and high>=low>0
+
 def with_chart_range(q,h):
-    if q.high is None and q.low is None and h and h.period=='24h':
-        return Quote(q.rate,q.source,q.ts,q.change,max(c.high for c in h.candles),min(c.low for c in h.candles),'24h chart ('+h.source+')')
+    if valid_range(q.high,q.low): return q
+    if h and h.period in ('24h','available'):
+        label=('24h chart' if h.period=='24h' else 'available chart')+' ('+h.source+')'
+        return Quote(q.rate,q.source,q.ts,q.change,max(c.high for c in h.candles),min(c.low for c in h.candles),label)
     return q
 
 def positive(v):
@@ -222,6 +227,7 @@ class Market:
         row=data['stats'][sym+'-rls']
         # Nobitex market stats rls is IRR, not toman.
         hi,lo=optional_positive(row.get('dayHigh')),optional_positive(row.get('dayLow'))
+        if not valid_range(hi,lo): hi=lo=None
         return Quote(positive(row['latest'])/10,'Nobitex (last trade; fetched)',time.time(),finite_change(row.get('dayChange')),hi/10 if hi else None,lo/10 if lo else None,'24h')
     async def usd(self,code):
         if code=='USD': return Quote(D(1),'USD',time.time())
@@ -242,10 +248,20 @@ class Market:
             return Quote(1/positive(rates[code]),'ExchangeRate-API (reference)',ts)
         cid=COINS[code][0]
         try:
+            rows=await self.get(('cg-market',cid),'https://api.coingecko.com/api/v3/coins/markets',{'ids':cid,'vs_currency':'usd','sparkline':'false'},ttl=40,headers=self.cgheaders())
+            row=next(r for r in rows if r.get('id')==cid)
+            ts=timestamp(row['last_updated'])
+            if not -300<=time.time()-ts<=900: raise ValueError('stale crypto')
+            hi,lo=optional_positive(row.get('high_24h')),optional_positive(row.get('low_24h'))
+            if not valid_range(hi,lo): hi=lo=None
+            return Quote(positive(row['current_price']),'CoinGecko',ts,finite_change(row.get('price_change_percentage_24h')),hi,lo,'24h')
+        except (httpx.HTTPError,KeyError,ValueError,TypeError,StopIteration,InvalidOperation):
+            pass
+        try:
             row=(await self.get(('cg',cid),'https://api.coingecko.com/api/v3/simple/price',{'ids':cid,'vs_currencies':'usd','include_24hr_change':'true','include_last_updated_at':'true'},ttl=40,headers=self.cgheaders()))[cid]
             ts=float(row['last_updated_at'])
             if time.time()-ts>900: raise ValueError('stale crypto')
-            return Quote(positive(row['usd']),'CoinGecko',ts,row.get('usd_24h_change'))
+            return Quote(positive(row['usd']),'CoinGecko',ts,finite_change(row.get('usd_24h_change')))
         except (httpx.HTTPError,KeyError,ValueError,InvalidOperation):
             # Kraken USD markets only; no USDT=USD assumption.
             pair=('XBT' if code=='BTC' else code)+'USD'

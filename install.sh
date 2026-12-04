@@ -88,7 +88,7 @@ update_bot(){
   local stage="$TMP/repo/bots/$folder" save="$TMP/old-$svc" testenv="$TMP/test-$svc" active=0 f ok=1
   local -a items
   if [[ "$folder" == cloud-manager ]]; then items=(app requirements.txt README.md)
-  else items=(bot.py engine.py renderer.py requirements.txt README.md tests manage.sh); fi
+  else items=(bot.py engine.py renderer.py requirements.txt README.md tests manage.sh assets); fi
   rm -rf -- "$testenv" "$save"
   python3 -m venv "$testenv" || return 1
   "$testenv/bin/python" -m pip install --disable-pip-version-check -r "$stage/requirements.txt" || return 1

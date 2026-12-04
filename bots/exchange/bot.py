@@ -152,11 +152,12 @@ def caption(req,target,q,extra,premium=True):
         lines.append(f'{"🟢" if q.change>=0 else "🔴"} {q.change:+.2f}%  |  {period}')
     ranges=[]
     for code,x in [(target,q),*extra]:
-        if x.high is not None and x.low is not None and x.high>=x.low:
+        if x.high is not None and x.low is not None and x.high>=x.low>0:
             label='جلسه بازار' if x.period=='market session' else 'بازه نمودار' if x.period and 'chart' in x.period else '۲۴ ساعت'
-            ranges.append(f'<b>{esc(unit_name(code))}</b> ({label})\n{fmt(x.high)} / {fmt(x.low)}')
-    if ranges:
-        lines.extend(['','<blockquote>📊 <b>High &amp; Low</b> | هر واحد\n\n'+'\n\n'.join(ranges)+'</blockquote>'])
+            ranges.append(f'<b>{esc(unit_name(code))}</b> · {label}\n↑ {fmt(x.high)}  /  ↓ {fmt(x.low)}')
+        else:
+            ranges.append(f'<b>{esc(unit_name(code))}</b>\nداده معتبر سقف و کف موجود نیست.')
+    lines.extend(['','<blockquote>↗️ <b>High &amp; Low</b> 📉\\n<i>قیمت هر واحد</i>\\n\\n'+'\n\n'.join(ranges)+'</blockquote>'])
     lines.extend(['',f'{emoji("time","⚡",premium)} {stamp}',
                   f'منبع: {esc(q.source)}'])
     if extra:

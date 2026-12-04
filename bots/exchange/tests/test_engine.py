@@ -70,3 +70,29 @@ class NewMarkets(unittest.IsolatedAsyncioTestCase):
             m.get=AsyncMock(return_value={'prices':[[1,2],[2,3]]})
             self.assertFalse(await m.chart('BTC','USD'))
         finally: await m.close()
+
+
+class MarketRangeTests(unittest.IsolatedAsyncioTestCase):
+    async def test_coingecko_direct_range(self):
+        from datetime import datetime, timezone
+        from unittest.mock import AsyncMock
+        m=Market()
+        try:
+            m.get=AsyncMock(return_value=[{'id':'bitcoin','current_price':100,'high_24h':115,'low_24h':90,'price_change_percentage_24h':2,'last_updated':datetime.now(timezone.utc).isoformat()}])
+            q=await m.usd('BTC')
+            self.assertEqual((q.high,q.low),(Decimal(115),Decimal(90)))
+            self.assertIn('/coins/markets',m.get.call_args.args[1])
+        finally: await m.close()
+    def test_partial_range_fallback(self):
+        from engine import Quote, History, candle_rows, with_chart_range
+        q=Quote(Decimal(12),'fixture',300,None,Decimal(13),None)
+        bars=candle_rows([(100,10,12,9,11),(200,11,14,10,12)])
+        result=with_chart_range(q,History(bars,'15m','fixture','available'))
+        self.assertEqual((result.high,result.low),(Decimal(14),Decimal(9)))
+        self.assertIn('available chart',result.period)
+    def test_blank_card_asset_mapping(self):
+        from renderer import blank_card, artwork_index
+        self.assertEqual(artwork_index('BTC'),0)
+        self.assertEqual(artwork_index('GOLD18'),6)
+        self.assertIsNone(artwork_index('XRP'))
+        self.assertEqual(blank_card('BTC').size,(1800,1012))

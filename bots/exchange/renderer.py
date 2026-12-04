@@ -3,6 +3,7 @@ import colorsys, hashlib
 from datetime import datetime, timezone
 from functools import lru_cache
 from io import BytesIO
+from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 from engine import fmt, COINS, ASSETS, History
 
@@ -53,38 +54,61 @@ def fit(draw,text,max_width,size,bold=True):
     return font(size,bold)
 def short_number(x):
     return fmt(x)
-def render(base,target,quote,points,brand='Viper Exchange'):
+# Source artwork is a fixed 3 x 3 atlas of blank themed backgrounds.
+ASSET_DIR=Path(__file__).resolve().parent/'assets'
+ATLAS=ASSET_DIR/'market-atlas.jpg'
+TILES={'BTC':0,'ETH':1,'USDT':2,'TON':3,'SOL':4,'USD':5,'USD_FREE':5,'XTR':8}
+def artwork_index(base):
+    if base in GOLD: return 6
+    if base in SILVER: return 7
+    return TILES.get(base)
+
+@lru_cache(maxsize=32)
+def blank_card(base):
     w,h=1800,1012
     accent,pale,symbol=theme(base); dark,light=rgb(accent),rgb(pale)
-    im=Image.new('RGB',(w,h)); d=ImageDraw.Draw(im)
-    for y in range(h):
-        d.line((0,y,w,y),fill=blend(dark,light,y/h*.86),width=1)
-    # Motifs: large asset medallions and a restrained engraved pattern, not extra fake market bars.
-    motif=blend(dark,light,.36)
-    for x,y,r in ((85,85,155),(1690,128,240),(1660,850,225),(65,895,180)):
-        d.ellipse((x-r,y-r,x+r,y+r),outline=motif,width=10)
-        d.ellipse((x-r+15,y-r+15,x+r-15,y+r-15),outline=motif,width=3)
-        d.text((x,y),symbol,font=fit(d,symbol,int(r*1.6),int(r*1.18)),anchor='mm',fill=motif)
-    for j in range(8):
-        d.arc((1110-j*27,-390+j*35,2140+j*60,640+j*36),25,185,fill=blend(dark,light,.57),width=3)
+    index=artwork_index(base)
+    if index is not None and ATLAS.is_file():
+        with Image.open(ATLAS) as source:
+            sw,sh=source.size
+            col,row=index%3,index//3
+            # Trim the atlas seams; preserve each original tile's aspect.
+            crop=source.crop((round(col*sw/3)+2,round(row*sh/3)+2,round((col+1)*sw/3)-2,round((row+1)*sh/3)-2))
+            im=crop.convert('RGB').resize((w,h),Image.Resampling.LANCZOS)
+    else:
+        # Never use the artwork/logo of an unrelated asset.
+        im=Image.new('RGB',(w,h)); d=ImageDraw.Draw(im)
+        for y in range(h):
+            d.line((0,y,w,y),fill=blend(dark,light,y/h*.65),width=1)
+        for r in (220,196,180):
+            d.ellipse((1540-r,350-r,1540+r,350+r),outline=blend(dark,light,.65),width=6)
+        d.text((1540,350),symbol,font=fit(d,symbol,310,170),anchor='mm',fill=pale)
     shadow=Image.new('RGBA',(w,h)); sd=ImageDraw.Draw(shadow)
-    sd.rounded_rectangle((74,69,1734,950),radius=64,fill=(10,15,23,105))
-    im=Image.alpha_composite(im.convert('RGBA'),shadow.filter(ImageFilter.GaussianBlur(24))).convert('RGB'); d=ImageDraw.Draw(im)
-    d.rounded_rectangle((68,53,1732,923),radius=62,fill='#FAF9F5',outline='#FFFFFF',width=4)
-    d.rounded_rectangle((85,70,1715,907),radius=49,outline='#E5E3DE',width=2)
+    sd.rounded_rectangle((62,64,1265,950),radius=60,fill=(4,9,15,145))
+    im=Image.alpha_composite(im.convert('RGBA'),shadow.filter(ImageFilter.GaussianBlur(24))).convert('RGB')
+    d=ImageDraw.Draw(im)
+    d.rounded_rectangle((50,48,1252,925),radius=54,fill='#FAF9F6',outline='#FFFFFF',width=3)
+    d.rounded_rectangle((64,62,1238,911),radius=43,outline='#E5E3DE',width=2)
+    return im
+
+def render(base,target,quote,points,brand='Viper Exchange'):
+    # Clone the cached, fixed artwork before adding changing text and OHLC.
+    w,h=1800,1012
+    accent,pale,symbol=theme(base); dark,light=rgb(accent),rgb(pale)
+    im=blank_card(base).copy(); d=ImageDraw.Draw(im)
     ink='#151B25'; muted='#68717D'; green='#099963'; red='#D83E4C'
-    d.ellipse((125,108,231,214),fill=accent)
-    d.ellipse((132,115,224,207),outline=blend(dark,(255,255,255),.56),width=2)
-    d.text((178,161),symbol,font=fit(d,symbol,82,52),anchor='mm',fill='white')
+    d.ellipse((103,102,197,196),fill=accent)
+    d.ellipse((109,108,191,190),outline=blend(dark,(255,255,255),.56),width=2)
+    d.text((150,149),symbol,font=fit(d,symbol,75,47),anchor='mm',fill='white')
     name=ASSETS[base][1] if base in ASSETS else 'Telegram Stars' if base=='XTR' else COINS.get(base,(base,''))[0].replace('-',' ').title()
-    d.text((253,113),name.upper(),font=fit(d,name.upper(),950,40),fill=ink)
-    d.text((254,166),'UNIT PRICE  •  '+base,font=font(23),fill=muted)
+    d.text((220,108),name.upper(),font=fit(d,name.upper(),665,36),fill=ink)
+    d.text((221,155),'UNIT PRICE  •  '+base,font=font(21),fill=muted)
     pair=f'{base} / {target}'
-    d.rounded_rectangle((1310,112,1666,177),radius=32,fill='#EAEAE7')
-    d.text((1488,144),pair,font=fit(d,pair,320,28),anchor='mm',fill='#47515D')
+    d.rounded_rectangle((914,105,1198,164),radius=27,fill='#EAEAE7')
+    d.text((1056,134),pair,font=fit(d,pair,260,25),anchor='mm',fill='#47515D')
     price=('$' if target=='USD' else '')+fmt(quote.rate)
-    d.text((124,224),price,font=fit(d,price,1470,110),fill=ink)
-    d.text((130,352),target,font=font(25,True),fill=muted)
+    d.text((103,216),price,font=fit(d,price,1090,104),fill=ink)
+    d.text((108,340),target,font=font(25,True),fill=muted)
     if quote.change is not None:
         color=green if quote.change>=0 else red
         label=f'{quote.change:+.2f}%'
@@ -94,13 +118,13 @@ def render(base,target,quote,points,brand='Viper Exchange'):
     else:
         d.text((300,369),'CHANGE UNAVAILABLE',font=font(21),anchor='lm',fill=muted)
     history=points if isinstance(points,History) else History()
-    d.line((125,425,1670,425),fill='#E0E2E2',width=2)
-    d.text((128,451),'PRICE HISTORY',font=font(26,True),fill=ink)
+    d.line((103,420,1198,420),fill='#E0E2E2',width=2)
+    d.text((106,448),'PRICE HISTORY',font=font(24,True),fill=ink)
     if history:
         bars=history.candles
         tag=history.interval+' OHLC  •  '+history.source
-        d.text((1662,466),tag,font=fit(d,tag,900,23,False),anchor='ra',fill=muted)
-        x0,y0,x1,y1=335,530,1645,790
+        d.text((1193,460),tag,font=fit(d,tag,730,22,False),anchor='ra',fill=muted)
+        x0,y0,x1,y1=295,515,1188,802
         lo=min(c.low for c in bars); hi=max(c.high for c in bars)
         span=hi-lo
         pad=span*type(span)('0.06') if span else max(abs(hi)*type(span)('0.002'),type(span)('0.000000000001'))
@@ -123,9 +147,9 @@ def render(base,target,quote,points,brand='Viper Exchange'):
         d.text((x0,824),stamp(bars[0].ts)+' UTC',font=font(19),fill=muted)
         d.text((x1,824),stamp(bars[-1].ts)+' UTC',font=font(19),anchor='ra',fill=muted)
     else:
-        d.rounded_rectangle((126,510,1668,843),radius=28,fill='#F0F1EF',outline='#E0E2E2',width=2)
-        d.text((897,655),'OHLC HISTORY UNAVAILABLE',font=font(35,True),anchor='mm',fill=muted)
-        d.text((897,710),'No simulated candles  •  Price from the stated provider',font=font(22),anchor='mm',fill=muted)
+        d.rounded_rectangle((104,510,1198,843),radius=28,fill='#F0F1EF',outline='#E0E2E2',width=2)
+        d.text((650,655),'OHLC HISTORY UNAVAILABLE',font=font(32,True),anchor='mm',fill=muted)
+        d.text((650,710),'No simulated candles  •  Price from the stated provider',font=font(20),anchor='mm',fill=muted)
     footer=brand.upper()+'  •  POWERED BY VIPER PING'
-    d.text((900,969),footer,font=fit(d,footer,1500,28),anchor='mm',fill='#FFFFFF')
+    d.text((650,970),footer,font=fit(d,footer,1150,26),anchor='mm',fill='#FFFFFF',stroke_width=1,stroke_fill='#17202B')
     out=BytesIO(); im.save(out,format='PNG',optimize=True); return out.getvalue()
