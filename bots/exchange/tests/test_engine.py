@@ -222,3 +222,25 @@ class MarketUpgradeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(h.candles),2)
         self.assertEqual((h.candles[0].open,h.candles[0].high,h.candles[0].low,h.candles[0].close),(Decimal(10),Decimal(15),Decimal(9),Decimal(14)))
         self.assertFalse(aggregate_history(History(bars[:-1],'15m','fixture','available'),'1H'))
+
+
+class ButtonNavigationTests(unittest.TestCase):
+    def test_menu_actions(self):
+        # Reuse the bot module while isolating its temporary database.
+        import importlib, os, tempfile, asyncio
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root:
+            with patch.dict(os.environ,{'BOT_TOKEN':'123456:TEST_TOKEN','ADMIN_ID':'1','DATA_DIR':root}):
+                b=importlib.import_module('bot')
+                # Other tests may already have imported/closed this module.
+                kb=b.market_menu()
+                actions={v.callback_data for row in kb.inline_keyboard for v in row}
+                self.assertTrue({'w:favorites','w:alerts','w:portfolio','w:charts'}<=actions)
+                a=b.admin_home_controls()
+                self.assertIn('a:providers',{v.callback_data for row in a.inline_keyboard for v in row})
+                k=b.market_controls('fav',[('BTC','IRT')])
+                self.assertIn('u:del:fav:BTC:IRT',{v.callback_data for row in k.inline_keyboard for v in row})
+                b.set_flow(123,'asset_alert')
+                self.assertEqual(b.flow(123)['stage'],'asset_alert')
+                self.assertIsNone(b.flow(456))
+                b.ui_state.pop(123,None)

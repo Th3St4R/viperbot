@@ -43,3 +43,7 @@ Run sudo viperbot, select Exchange then Update. Existing SQLite data is retained
 - /marketadmin lists admin commands: warm cache, rate cache TTL, provider stats/enable-disable, user blocking, maintenance, verified channel scheduling and explicit-confirmation broadcast. /channeladd @channel 15 BTC,USD,GOLD18 posts separate cards every 15 minutes after the bot is granted channel posting rights. /channeldel removes the schedule. /broadcast replies to a message and requires confirmation.
 - Inline photo results reuse a recently uploaded Telegram photo file ID (otherwise textual inline results). No external image host or storage chat is required for this fallback.
 - /design retains text/button/emoji settings. Existing gift and NFT functionality remains; new default welcome buttons focus on markets. All provider freshness and actual Telegram delivery must be validated on the VPS.
+
+
+## Button navigation
+Private /start includes Market Tools and (only for the configured administrator) Admin Panel, even with a customized welcome layout. Favorites, alerts, portfolio and chart selection have inline menus and guided inputs, including confirmation before deletion. Admin panel includes source controls, cache, health, statistics, channel registration, user blocking, broadcast with confirmation and appearance editing. Legacy commands remain usable. Fixed navigation/control buttons are not part of the customizable public keyboard; main welcome buttons can still be edited. Chart timeframes still depend on source data.

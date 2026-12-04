@@ -37,6 +37,7 @@ market=Market(); dp=Dispatcher()
 photo_cache=OrderedDict()
 broadcast_task=None
 latency=[]
+ui_state=OrderedDict()
 recent=OrderedDict(); limits=OrderedDict(); work=asyncio.Semaphore(4)
 text_edit={}
 gift_cache=(0,[])
@@ -198,7 +199,8 @@ def default_buttons(scope):
         return [item('نرخ دلار','quote:USD',1,'primary','money','💵'),item('نرخ بیتکوین','quote:BTC',1,'success','coin','₿'),
                 item('طلا ۱۸ عیار','quote:GOLD18',2,fallback='🪙'),item('سکه امامی','quote:EMAMI',2,fallback='🟡'),
                 item('ارزهای منتخب','favorites',3,fallback='⭐'),item('هشدارهای قیمت','alerts',3,fallback='🔔'),
-                item('افزودن به گروه','group',4,fallback='➕'),item('Viper Ping','sponsor',5,icon='brand',fallback='🐍')]
+                item('سبد دارایی','portfolio',4,fallback='💼'),item('نمودار','charts',4,fallback='📈'),
+                item('افزودن به گروه','group',5,fallback='➕'),item('Viper Ping','sponsor',6,icon='brand',fallback='🐍')]
     if scope=='quote':
         return [item(setting('sponsor_text','Viper Ping | سرویس پرسرعت و پایدار'),'sponsor',1,'success','brand','🐍'),
                 item('به‌روزرسانی','refresh',2,'primary','time','🔄'),item('افزودن به گروه','group',3,fallback='➕')]
@@ -218,7 +220,7 @@ def valid_action(action,scope):
             return u.scheme=='https' and bool(u.hostname) and not u.username and not u.password and len(action)<=500
         except ValueError: return False
     if action.startswith('quote:'): return known_code(action[6:])
-    return action in ('group','sponsor','gifts','stars','favorites','alerts','portfolio') or (scope=='quote' and action=='refresh') or (scope=='gifts' and action in ('prev','next')) or (scope=='nft' and action=='nft') or (scope=='collections' and action=='items')
+    return action in ('group','sponsor','gifts','stars','favorites','alerts','portfolio','charts','market') or (scope=='quote' and action=='refresh') or (scope=='gifts' and action in ('prev','next')) or (scope=='nft' and action=='nft') or (scope=='collections' and action=='items')
 def public_keyboard(scope,username='',premium=True,key='',page=0,count=0,slug='',items=None,specs=None):
     rows={}
     for b in specs_for(scope) if specs is None else specs:
@@ -228,7 +230,7 @@ def public_keyboard(scope,username='',premium=True,key='',page=0,count=0,slug=''
         elif action=='group' and username: attrs={'url':'https://t.me/'+username+'?startgroup=true'}
         elif action=='sponsor': attrs={'url':setting('sponsor',os.getenv('SPONSOR','https://t.me/viperping'))}
         elif action=='refresh' and key: attrs={'callback_data':'r:'+key}
-        elif action in ('gifts','stars','favorites','alerts','portfolio'): attrs={'callback_data':'w:'+action}
+        elif action in ('gifts','stars','favorites','alerts','portfolio','charts','market'): attrs={'callback_data':'w:'+action}
         elif action=='prev' and page>0: attrs={'callback_data':f'g:p:{page-1}'}
         elif action=='next' and (page+1)*8<count: attrs={'callback_data':f'g:p:{page+1}'}
         elif action=='nft' and slug: attrs={'url':'https://t.me/nft/'+slug}
@@ -245,13 +247,14 @@ def public_keyboard(scope,username='',premium=True,key='',page=0,count=0,slug=''
         else: rows.setdefault((b['row'],0),[]).append(InlineKeyboardButton(text=label,**attrs))
     return InlineKeyboardMarkup(inline_keyboard=[rows[k] for k in sorted(rows)]) if rows else None
 
-async def public_send(m,key,content='',scope=None,slug='',page=0,count=0,items=None,edit=False):
+async def public_send(m,key,content='',scope=None,slug='',page=0,count=0,items=None,edit=False,controls=None):
     username=(await m.bot.me()).username if scope else ''
     for premium in (True,False):
         text=tmpl(key,{'content':content},premium)
         # Dynamic content may contain custom emoji from its own editable sections.
         if not premium: text=re.sub(r'</?tg-emoji\b[^>]*>','',text)
         kb=public_keyboard(scope,username,premium,slug=slug,page=page,count=count,items=items) if scope else None
+        if controls is not None: kb=controls
         try:
             if edit: return await m.edit_text(text,parse_mode='HTML',reply_markup=kb)
             return await m.answer(text,parse_mode='HTML',reply_markup=kb)
@@ -262,7 +265,7 @@ async def public_send(m,key,content='',scope=None,slug='',page=0,count=0,items=N
 def menu(rows):
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=a) for t,a in row] for row in rows])
 def text_menu():
-    return menu([[('📝 متن‌ها و قالب قیمت','txt:list:0')],[('💎 ایموجی ارزها','txt:asset')],[('🎛 دکمه‌ها','txt:buttons')],[('لغو','txt:cancel')]])
+    return menu([[('📝 متن‌ها و قالب قیمت','txt:list:0')],[('💎 ایموجی ارزها','txt:asset')],[('🎛 دکمه‌ها','txt:buttons')],[('بازگشت به مدیریت','a:home')]])
 def fields_menu(page):
     keys=list(FIELDS); page=max(0,min(page,(len(keys)-1)//8))
     rows=[[(FIELDS[k][0]+(' ✅' if setting('text_'+k) else ''),'txt:field:'+k)] for k in keys[page*8:(page+1)*8]]
@@ -289,12 +292,21 @@ def is_admin_private(m):
 
 async def send_welcome(m,bot,preview=None):
     me=await bot.me()
+    def controls(premium=True):
+        kb=welcome_keyboard(me.username,premium)
+        rows=list(kb.inline_keyboard) if kb else []
+        if m.chat.type=='private':
+            if not any(b.callback_data=='w:market' for row in rows for b in row):
+                rows.append([InlineKeyboardButton(text='📊 امکانات بازار',callback_data='w:market')])
+            if m.chat.id==ADMIN:
+                rows.append([InlineKeyboardButton(text='⚙️ پنل مدیریت',callback_data='a:home')])
+        return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
     try:
         payload=text_payload('welcome') if preview is None else preview
-        await m.answer(**payload,reply_markup=welcome_keyboard(me.username))
+        await m.answer(**payload,reply_markup=controls())
     except TelegramBadRequest:
         if preview is not None: raise
-        await m.answer(**text_payload('welcome',False),reply_markup=welcome_keyboard(me.username,False))
+        await m.answer(**text_payload('welcome',False),reply_markup=controls(False))
 
 def welcome_keyboard(username,premium=True):
     return public_keyboard('welcome',username,premium)
@@ -382,6 +394,7 @@ def remember(req):
 
 @dp.message(Command('start','help'))
 async def start(m:Message,bot:Bot):
+    if m.from_user: ui_state.pop(m.from_user.id,None)
     if m.chat.type=='private' and m.from_user and m.from_user.id==ADMIN: text_edit.clear()
     await send_welcome(m,bot)
 
@@ -517,9 +530,8 @@ async def collection_lookup(m,query):
 @dp.message(Command('admin'))
 async def admin(m:Message):
     if not m.from_user or m.from_user.id!=ADMIN or m.chat.type!='private': return
-    users=db.execute('SELECT count(*) FROM users').fetchone()[0]
-    requests=db.execute('SELECT count(*) FROM requests WHERE ts>?',(time.time()-86400,)).fetchone()[0]
-    await m.answer(f'Viper Exchange • Admin\nUsers: {users}\n24h requests: {requests}\n\n/setbrand نام\n/setsponsor https://t.me/...\n/setad متن تبلیغ\n/setemoji brand|coin|money|time ID (0 = reset)\n/emojiid (reply to custom emoji)\n/design مدیریت ظاهر، متن‌ها، ایموجی‌ها و دکمه‌ها\n/marketadmin امکانات بازار و مدیریت\n/health',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='✏️ مدیریت متن‌ها',callback_data='txt:menu')]]))
+    ui_state.pop(ADMIN,None); text_edit.clear()
+    await show_admin_home(m)
 @dp.message(Command('setbrand','setsponsor','setad','setemoji','emojiid','health'))
 async def config(m:Message):
     if not m.from_user or m.from_user.id!=ADMIN or m.chat.type!='private': return
@@ -547,7 +559,7 @@ async def config(m:Message):
 @dp.message(Command('texts','design','buttons','emojis'))
 async def texts(m:Message):
     if not is_admin_private(m) or not m.from_user or m.from_user.id!=ADMIN: return
-    text_edit.clear()
+    ui_state.pop(ADMIN,None); text_edit.clear()
     cmd=m.text.split('@')[0].split()[0]
     if cmd=='/buttons': await m.answer('مدیریت دکمه‌ها',reply_markup=scope_menu()); return
     if cmd=='/emojis':
@@ -561,7 +573,7 @@ async def text_action(c:CallbackQuery,bot:Bot):
     await c.answer()
     m=c.message; p=c.data.split(':'); action=p[1]; key=p[2] if len(p)>2 else ''
     if action in ('menu','cancel'):
-        text_edit.clear(); await m.answer('پنل طراحی ربات',reply_markup=text_menu()); return
+        ui_state.pop(ADMIN,None); text_edit.clear(); await m.answer('پنل طراحی ربات',reply_markup=text_menu()); return
     if action=='list':
         await m.answer('متن موردنظر را انتخاب کنید.',reply_markup=fields_menu(int(key))); return
     if action=='asset':
@@ -623,7 +635,7 @@ async def text_action(c:CallbackQuery,bot:Bot):
         begin(stage='preview',scope=scope,setting='buttons_'+scope,value=json.dumps(specs,ensure_ascii=False))
         await m.answer('تغییر دکمه‌ها ذخیره شود؟',reply_markup=confirm()); return
     begin(stage='button_input',scope=scope,index=i)
-    await m.answer('چهار خط بفرستید:\n۱. متن دکمه (ایموجی پرمیوم در همین خط)\n۲. عملکرد: quote:BTC یا url:https://t.me/viperping یا group / sponsor / gifts / stars / favorites / alerts / portfolio / refresh (قیمت) / prev / next (گیفت) / nft (NFT) / items (مجموعه‌ها، {name} نام مجموعه است)\n۳. رنگ: primary / success / danger / default\n۴. شماره ردیف (۱ تا ۲۴)\n\nمثال:\nنرخ نفت\nquote:BRENT\nsuccess\n2',reply_markup=menu([[('لغو','txt:cancel')]]))
+    await m.answer('چهار خط بفرستید:\n۱. متن دکمه (ایموجی پرمیوم در همین خط)\n۲. عملکرد: quote:BTC یا url:https://t.me/viperping یا group / sponsor / gifts / stars / favorites / alerts / portfolio / charts / market / refresh (قیمت) / prev / next (گیفت) / nft (NFT) / items (مجموعه‌ها، {name} نام مجموعه است)\n۳. رنگ: primary / success / danger / default\n۴. شماره ردیف (۱ تا ۲۴)\n\nمثال:\nنرخ نفت\nquote:BRENT\nsuccess\n2',reply_markup=menu([[('لغو','txt:cancel')]]))
 
 async def capture_text(m,bot):
     if not is_admin_private(m) or not m.from_user or m.from_user.id!=ADMIN: return False
@@ -704,10 +716,10 @@ async def show_favorites(m,uid):
     pairs=db.execute('SELECT base,target FROM favorites WHERE uid=? ORDER BY base,target',(uid,)).fetchall()
     quotes=await asyncio.gather(*(rate_or_none(a,b) for a,b in pairs))
     lines=[f'{esc(a)}/{esc(b)}: <b>{fmt(q.rate)}</b> · {market_stamp(q)}' if q else f'{esc(a)}/{esc(b)}: —' for (a,b),q in zip(pairs,quotes)]
-    await public_send(m,'favorites','\n'.join(lines) or 'هنوز ارزی اضافه نشده.\n/favadd BTC IRT')
+    await public_send(m,'favorites','\n'.join(lines) or 'هنوز ارزی اضافه نشده.',controls=market_controls('fav',pairs))
 async def show_alerts(m,uid):
     rows=db.execute('SELECT id,base,target,direction,threshold FROM alerts WHERE uid=? AND active=1 ORDER BY id',(uid,)).fetchall()
-    await public_send(m,'alerts','\n'.join(f'#{i} · {a}/{b} {esc(op)} {fmt(Decimal(v))}' for i,a,b,op,v in rows) or 'هشداری ثبت نشده.\n/alert BTC IRT > 1000000000')
+    await public_send(m,'alerts','\n'.join(f'#{i} · {a}/{b} {esc(op)} {fmt(Decimal(v))}' for i,a,b,op,v in rows) or 'هشداری ثبت نشده.',controls=market_controls('alert',rows))
 async def show_portfolio(m,uid):
     rows=db.execute('SELECT base,amount,cost FROM holdings WHERE uid=? ORDER BY base',(uid,)).fetchall()
     quotes=await asyncio.gather(*(rate_or_none(a,'IRT') for a,_,_ in rows))
@@ -718,13 +730,17 @@ async def show_portfolio(m,uid):
         value=n*q.rate; total+=value; cost_total+=cost
         lines.append(f'{a}: {fmt(n)} · {fmt(value)} تومان\nسود/زیان: {fmt(value-cost)}')
     if rows: lines.append(f'\nارزش اقلام دارای نرخ: {fmt(total)} تومان\nسود/زیان همان اقلام: {fmt(total-cost_total)}'+(f'\n{missing} دارایی بدون نرخ' if missing else ''))
-    await public_send(m,'portfolio','\n'.join(lines) or 'دارایی ثبت نشده.\n/holding BTC 0.1 50000000\nعدد آخر کل هزینه خرید به تومان است.')
+    await public_send(m,'portfolio','\n'.join(lines) or 'دارایی ثبت نشده.',controls=market_controls('holding',rows))
 @dp.message(Command('favorites','favadd','favdel','alerts','alert','alertdel','portfolio','holding','holdingdel','chart'))
 async def market_tools(m:Message,bot:Bot):
     if not user_private(m): return
     uid=m.from_user.id; cmd=m.text.split()[0].split('@')[0]; tail=command_tail(m)
+    ui_state.pop(uid,None)
+    await run_market(m,uid,cmd,tail)
+
+async def run_market(m,uid,cmd,tail,throttle=True):
     if uid!=ADMIN and setting('maintenance')=='1': await public_send(m,'maintenance'); return
-    if not allowed(uid): return
+    if throttle and not allowed(uid): return
     try:
         if cmd in ('/favadd','/favdel'):
             a,b=pair_from(tail)
@@ -760,21 +776,128 @@ async def market_tools(m:Message,bot:Bot):
             from engine import aggregate_history
             h=aggregate_history(h,interval.upper())
             if not h:
-                await m.answer('داده کافی برای این تایم‌فریم و جفت ارز موجود نیست.'); return
+                await m.answer('داده کافی برای این تایم‌فریم و جفت ارز موجود نیست.',reply_markup=chart_controls()); return
             pic=await asyncio.to_thread(render,a,b,q,h,setting('brand',BRAND))
-            await m.answer_photo(BufferedInputFile(pic,'chart.jpg'),caption=f'{a}/{b} • {h.interval} • {h.source}')
+            await m.answer_photo(BufferedInputFile(pic,'chart.jpg'),caption=f'{a}/{b} • {h.interval} • {h.source}',reply_markup=chart_controls())
             return
         if cmd.startswith('/fav'): await show_favorites(m,uid)
         elif cmd.startswith('/alert'): await show_alerts(m,uid)
         else: await show_portfolio(m,uid)
     except (ValueError,InvalidOperation,OverflowError):
-        await m.answer('ورودی نامعتبر یا سقف تعداد ثبت‌ها.\n/favadd BTC IRT\n/alert BTC IRT > 1000000000\n/holding BTC 0.1 50000000\n/chart 1H BTC USD')
-@dp.callback_query(F.data.in_({'w:favorites','w:alerts','w:portfolio'}))
-async def market_shortcut(c:CallbackQuery):
-    await c.answer()
+        await m.answer('ورودی نامعتبر است یا به سقف تعداد ثبت‌ها رسیده‌اید.',reply_markup=market_menu())
+
+def market_menu():
+    return menu([[('⭐ ارزهای منتخب','w:favorites'),('🔔 هشدار قیمت','w:alerts')],[('💼 سبد دارایی','w:portfolio'),('📈 نمودار','w:charts')],[('🏠 خانه','u:home')]])
+def chart_controls():
+    return menu([[('۱۵ دقیقه','u:chart:15M'),('۳۰ دقیقه','u:chart:30M'),('۱ ساعت','u:chart:1H')],
+                 [('۴ ساعت','u:chart:4H'),('روزانه','u:chart:1D'),('هفتگی','u:chart:1W')],[('بازگشت','w:market')]])
+def market_controls(kind,rows):
+    data=[]
+    if kind=='fav':
+        data.append([('➕ افزودن ارز','u:add:fav'),('🔄 تازه‌سازی','w:favorites')])
+        data.extend([[(f'🗑 {a}/{b}',f'u:del:fav:{a}:{b}')] for a,b in rows])
+    elif kind=='alert':
+        data.append([('➕ هشدار جدید','u:add:alert'),('🔄 تازه‌سازی','w:alerts')])
+        data.extend([[(f'🗑 #{i} {a}/{b}',f'u:del:alert:{i}')] for i,a,b,_,_ in rows])
+    else:
+        data.append([('➕ ثبت / ویرایش دارایی','u:add:holding'),('🔄 تازه‌سازی','w:portfolio')])
+        data.extend([[(f'🗑 {a}',f'u:del:holding:{a}')] for a,_,_ in rows])
+    return menu(data+[[('بازگشت','w:market')]])
+def set_flow(uid,stage,**data):
+    ui_state[uid]=dict(stage=stage,expires=time.monotonic()+600,**data)
+    ui_state.move_to_end(uid)
+    while len(ui_state)>1000: ui_state.popitem(last=False)
+def flow(uid):
+    d=ui_state.get(uid)
+    if d and d['expires']>time.monotonic(): return d
+    ui_state.pop(uid,None); return None
+def cancel_controls(admin=False):
+    return menu([[('لغو','a:home' if admin else 'w:market')]])
+def user_callback(c):
     m=c.message
-    if not isinstance(m,Message) or m.chat.type!='private' or m.chat.id!=c.from_user.id or not allowed(c.from_user.id): return
-    await {'w:favorites':show_favorites,'w:alerts':show_alerts,'w:portfolio':show_portfolio}[c.data](m,c.from_user.id)
+    return isinstance(m,Message) and m.chat.type=='private' and m.chat.id==c.from_user.id and (c.from_user.id==ADMIN or not db.execute('SELECT 1 FROM blocked WHERE uid=?',(c.from_user.id,)).fetchone())
+def asset_code(value):
+    code=value.strip().upper()
+    if known_code(code): return code
+    req=parse(value)
+    if req and req.amount==1 and not req.target: return req.base
+    raise ValueError('asset')
+@dp.callback_query(F.data.in_({'w:favorites','w:alerts','w:portfolio','w:charts','w:market'}) | F.data.startswith('u:'))
+async def market_shortcut(c:CallbackQuery,bot:Bot):
+    if not user_callback(c): await c.answer('این بخش فقط در پیوی ربات فعال است.',show_alert=True); return
+    uid=c.from_user.id; m=c.message; action=c.data
+    if uid!=ADMIN and setting('maintenance')=='1': await c.answer(plain('maintenance')[:200],show_alert=True); return
+    await c.answer()
+    if action=='w:market':
+        ui_state.pop(uid,None); await m.answer('امکانات بازار',reply_markup=market_menu()); return
+    if action=='u:home':
+        ui_state.pop(uid,None); await send_welcome(m,bot); return
+    if action in ('w:favorites','w:alerts','w:portfolio'):
+        ui_state.pop(uid,None)
+        if not allowed(uid): return
+        await {'w:favorites':show_favorites,'w:alerts':show_alerts,'w:portfolio':show_portfolio}[action](m,uid); return
+    if action=='w:charts':
+        ui_state.pop(uid,None); await m.answer('تایم‌فریم نمودار را انتخاب کنید.',reply_markup=chart_controls()); return
+    if action.startswith('u:add:'):
+        kind=action.split(':')[-1]
+        if kind not in ('fav','alert','holding'): return
+        set_flow(uid,'asset_'+kind)
+        await m.answer('نام ارز یا جفت ارز را بفرستید؛ مثال: بیت‌کوین، نفت، BTC USD.' if kind!='holding' else 'نام یا کد دارایی را بفرستید؛ مثال: طلا یا BTC.',reply_markup=cancel_controls()); return
+    if action.startswith('u:chart:'):
+        interval=action.split(':')[-1]
+        if interval not in ('15M','30M','1H','4H','1D','1W'): return
+        set_flow(uid,'chart_pair',interval=interval)
+        await m.answer('نام ارز یا جفت ارز را بفرستید؛ مثال BTC USD یا دلار.',reply_markup=cancel_controls()); return
+    if action in ('u:dir:up','u:dir:down'):
+        d=flow(uid)
+        if not d or d['stage']!='alert_dir': return
+        set_flow(uid,'alert_threshold',pair=d['pair'],direction='>' if action.endswith('up') else '<')
+        await m.answer('قیمت هدف را به '+d['pair'][1]+' وارد کنید.',reply_markup=cancel_controls()); return
+    if action.startswith('u:del:'):
+        if len(action)>64: return
+        set_flow(uid,'delete',payload=action[6:])
+        await m.answer('این مورد حذف شود؟',reply_markup=menu([[('✅ حذف','u:confirmdel'),('لغو','w:market')]])); return
+    if action=='u:confirmdel':
+        d=flow(uid)
+        if not d or d['stage']!='delete': return
+        p=d['payload'].split(':'); ui_state.pop(uid,None)
+        if p[0]=='fav' and len(p)==3 and all(known_code(v) for v in p[1:]): await run_market(m,uid,'/favdel',' '.join(p[1:]),False)
+        elif p[0]=='alert' and len(p)==2 and p[1].isdigit(): await run_market(m,uid,'/alertdel',p[1],False)
+        elif p[0]=='holding' and len(p)==2 and known_code(p[1]): await run_market(m,uid,'/holdingdel',p[1],False)
+        return
+async def capture_market_ui(m,bot):
+    if not m.from_user or m.chat.type!='private' or m.from_user.id!=m.chat.id: return False
+    uid=m.from_user.id; d=flow(uid)
+    if not d: return False
+    if not user_private(m) or (uid!=ADMIN and setting('maintenance')=='1'): ui_state.pop(uid,None); return True
+    stage=d['stage']; value=(m.text or '').strip()
+    if stage.startswith('admin_'):
+        if uid!=ADMIN: ui_state.pop(uid,None); return True
+        return await capture_admin_ui(m,bot,d)
+    if not value: return True
+    try:
+        if stage=='asset_fav':
+            a,b=pair_from(value); ui_state.pop(uid,None); await run_market(m,uid,'/favadd',a+' '+b,False)
+        elif stage=='asset_alert':
+            a,b=pair_from(value)
+            if STARS_CODE in (a,b): raise ValueError('reference')
+            set_flow(uid,'alert_dir',pair=(a,b))
+            await m.answer('جهت هشدار را انتخاب کنید.',reply_markup=menu([[('📈 بیشتر یا مساوی','u:dir:up'),('📉 کمتر یا مساوی','u:dir:down')],[('لغو','w:market')]]))
+        elif stage=='alert_threshold':
+            n=number_arg(value); ui_state.pop(uid,None); await run_market(m,uid,'/alert',' '.join(d['pair'])+' '+d['direction']+' '+str(n),False)
+        elif stage=='asset_holding':
+            a=asset_code(value); set_flow(uid,'holding_amount',asset=a); await m.answer('تعداد یا مقدار دارایی را وارد کنید.',reply_markup=cancel_controls())
+        elif stage=='holding_amount':
+            n=number_arg(value); set_flow(uid,'holding_cost',asset=d['asset'],amount=str(n)); await m.answer('کل مبلغ خرید این دارایی به تومان را وارد کنید (نه قیمت هر واحد).',reply_markup=cancel_controls())
+        elif stage=='holding_cost':
+            cost=number_arg(value,True); ui_state.pop(uid,None); await run_market(m,uid,'/holding',d['asset']+' '+d['amount']+' '+str(cost),False)
+        elif stage=='chart_pair':
+            a,b=pair_from(value); ui_state.pop(uid,None); await run_market(m,uid,'/chart',d['interval']+' '+a+' '+b,False)
+        else:
+            await m.answer('لطفاً یکی از دکمه‌ها را انتخاب کنید.',reply_markup=cancel_controls()); return True
+    except (ValueError,InvalidOperation,OverflowError):
+        await m.answer('مقدار یا نام ارز معتبر نیست؛ دوباره وارد کنید.',reply_markup=cancel_controls())
+    return True
 
 async def warm_loop():
     while True:
@@ -853,9 +976,14 @@ async def broadcast_run(bot,source,mid):
 async def market_admin(m:Message,bot:Bot):
     global broadcast_task
     if not is_admin_private(m) or not m.from_user or m.from_user.id!=ADMIN: return
+    ui_state.pop(ADMIN,None)
     cmd=m.text.split()[0].split('@')[0]; tail=command_tail(m)
+    await run_admin(m,bot,cmd,tail)
+
+async def run_admin(m,bot,cmd,tail):
+    global broadcast_task
     try:
-        if cmd=='/marketadmin': await m.answer(admin_tools_text()); return
+        if cmd=='/marketadmin': await show_admin_home(m); return
         if cmd in ('/maintenance','/warm'):
             if tail not in ('on','off'): raise ValueError('switch')
             save('maintenance' if cmd=='/maintenance' else 'warm_cache','1' if tail=='on' else '0')
@@ -889,7 +1017,7 @@ async def market_admin(m:Message,bot:Bot):
             pairs=[pair_from(t.strip()) for t in assets.split(',')]
             if not 1<=len(pairs)<=8: raise ValueError('pairs')
             db.execute('INSERT OR REPLACE INTO channels VALUES (?,?,?,?)',(str(info.id),json.dumps(pairs),minutes,time.time()+minutes*60)); db.commit()
-            await m.answer(f'کانال {info.id} ثبت شد؛ انتشار از چرخه بعد آغاز می‌شود.'); return
+            await m.answer(f'کانال {info.id} ثبت شد؛ انتشار از چرخه بعد آغاز می‌شود.',reply_markup=admin_home_controls()); return
         elif cmd=='/channeldel':
             chat=tail
             if chat.startswith('@'): chat=str((await bot.get_chat(chat)).id)
@@ -906,9 +1034,9 @@ async def market_admin(m:Message,bot:Bot):
         elif cmd=='/broadcastcancel':
             save('broadcast_draft','')
             if broadcast_task and not broadcast_task.done(): broadcast_task.cancel()
-        await m.answer('✅ ذخیره شد')
+        await m.answer('✅ ذخیره شد',reply_markup=admin_home_controls())
     except (ValueError,InvalidOperation,TelegramBadRequest,TelegramForbiddenError):
-        await m.answer('ورودی یا دسترسی نامعتبر.\n/marketadmin')
+        await m.answer('ورودی یا دسترسی نامعتبر.',reply_markup=admin_home_controls())
 @dp.callback_query(F.data.startswith('bc:'))
 async def broadcast_confirm(c:CallbackQuery,bot:Bot):
     global broadcast_task
@@ -922,10 +1050,157 @@ async def broadcast_confirm(c:CallbackQuery,bot:Bot):
     if broadcast_task and not broadcast_task.done(): return
     save('broadcast_draft','')
     broadcast_task=asyncio.create_task(broadcast_run(bot,ADMIN,draft['mid']))
-    await c.message.answer('ارسال همگانی شروع شد.')
+    await c.message.answer('ارسال همگانی شروع شد.',reply_markup=admin_home_controls())
+
+
+def admin_home_controls():
+    return menu([[('🎨 طراحی و متن‌ها','txt:menu'),('📊 آمار','a:stats')],
+                 [('⚡ سرعت و کش','a:speed'),('🌐 منابع قیمت','a:providers')],
+                 [('📢 کانال‌ها','a:channels'),('📣 ارسال همگانی','a:broadcast')],
+                 [('👥 کاربران','a:users'),('🛠 تعمیرات','a:maintenance')],
+                 [('🏷 برند و اسپانسر','a:brand'),('🩺 سلامت API','a:health')],
+                 [('🏠 خانه','u:home')]])
+async def show_admin_home(m):
+    if not is_admin_private(m): return
+    await m.answer('⚙️ پنل مدیریت Viper Exchange',reply_markup=admin_home_controls())
+def admin_back():
+    return menu([[('بازگشت','a:home')]])
+def stats_text():
+    total=db.execute('SELECT count(*) FROM users').fetchone()[0]
+    return 'کل کاربران: '+str(total)+'\n'+admin_tools_text().split('\n\n/maintenance')[0]
+def speed_controls():
+    return menu([[('کش ۵ ثانیه','a:ttl:5'),('۱۲ ثانیه','a:ttl:12'),('۳۰ ثانیه','a:ttl:30')],
+                 [('۶۰ ثانیه','a:ttl:60'),('مدت دلخواه','a:input:cache')],
+                 [('فعال‌سازی کش گرم','a:warm:on'),('غیرفعال‌سازی','a:warm:off')],[('بازگشت','a:home')]])
+async def show_channels_admin(m):
+    rows=db.execute('SELECT chat,pairs,minutes FROM channels ORDER BY chat').fetchall()
+    text='\n'.join(f'{c}: '+', '.join(a+'/'+b for a,b in json.loads(p))+f' | {n} دقیقه' for c,p,n in rows) or 'کانالی ثبت نشده.'
+    kb=[[('➕ افزودن کانال','a:input:channel')]]+[[(f'🗑 {c}','a:channeldelete:'+c)] for c,_,_ in rows[:50]]+[[('بازگشت','a:home')]]
+    await m.answer(text,reply_markup=menu(kb))
+async def show_providers_admin(m):
+    hosts=sorted(set(market.provider_stats)|market.disabled)
+    rows=[]; lines=[]
+    for i,host in enumerate(hosts[:30]):
+        v=market.provider_stats.get(host,dict(ok=0,errors=0,last_ms=0))
+        off=host in market.disabled
+        lines.append(f'{i+1}. {host} | {"خاموش" if off else "روشن"} | OK {v["ok"]} / ERR {v["errors"]} / {v["last_ms"]}ms')
+        rows.append([(f'{i+1}. {"فعال" if off else "غیرفعال"} کردن',f'a:provider:{i}')])
+    set_flow(ADMIN,'admin_provider_list',hosts=hosts[:30])
+    await m.answer('\n'.join(lines) or 'هنوز درخواستی ثبت نشده.',reply_markup=menu(rows+[[('🔄 تازه‌سازی','a:providers'),('بازگشت','a:home')]]))
+@dp.callback_query(F.data.startswith('a:'))
+async def admin_ui(c:CallbackQuery,bot:Bot):
+    if c.from_user.id!=ADMIN or not is_admin_private(c.message): await c.answer('دسترسی غیرمجاز',show_alert=True); return
+    await c.answer(); m=c.message; action=c.data[2:]; p=action.split(':')
+    if action=='home':
+        ui_state.pop(ADMIN,None); text_edit.clear(); await show_admin_home(m); return
+    if action=='stats':
+        ui_state.pop(ADMIN,None); await m.answer(stats_text(),reply_markup=admin_back()); return
+    if action=='speed':
+        ui_state.pop(ADMIN,None); await m.answer(f'کش قیمت: {market.quote_ttl} ثانیه\nکش گرم: '+('فعال' if setting('warm_cache','1')=='1' else 'غیرفعال'),reply_markup=speed_controls()); return
+    if action=='providers': await show_providers_admin(m); return
+    if action=='channels':
+        ui_state.pop(ADMIN,None); await show_channels_admin(m); return
+    if action=='users':
+        ui_state.pop(ADMIN,None)
+        rows=db.execute('SELECT uid FROM blocked ORDER BY uid LIMIT 50').fetchall()
+        await m.answer('کاربران مسدود: '+str(db.execute('SELECT count(*) FROM blocked').fetchone()[0]),reply_markup=menu([[('🚫 مسدود کردن','a:input:block'),('✅ رفع مسدودی','a:input:unblock')]]+[[(f'رفع مسدودی {uid}','a:unblock:'+str(uid))] for (uid,) in rows]+[[('بازگشت','a:home')]])); return
+    if action=='maintenance':
+        ui_state.pop(ADMIN,None)
+        await m.answer('حالت تعمیرات: '+('فعال' if setting('maintenance')=='1' else 'غیرفعال'),reply_markup=menu([[('فعال','a:maint:on'),('غیرفعال','a:maint:off')],[('بازگشت','a:home')]])); return
+    if action=='brand':
+        ui_state.pop(ADMIN,None)
+        await m.answer('تنظیمات برند و تبلیغات',reply_markup=menu([[('نام برند','a:input:brand'),('لینک اسپانسر','a:input:sponsor')],[('متن تبلیغ','a:input:ad'),('ایموجی عمومی','a:emoji')],[('بازگشت','a:home')]])); return
+    if action=='emoji':
+        await m.answer('بخش ایموجی را انتخاب کنید.',reply_markup=menu([[('برند','a:em:brand'),('عنوان ارز','a:em:coin')],[('قیمت','a:em:money'),('زمان','a:em:time')],[('بازگشت','a:brand')]])); return
+    if action=='health':
+        ui_state.pop(ADMIN,None)
+        async def check(name,call):
+            try: await asyncio.wait_for(call(),6); return name+': OK'
+            except Exception: return name+': unavailable'
+        lines=await asyncio.gather(check('Nobitex',lambda:market.nob('USDT')),check('CoinGecko/Kraken',lambda:market.usd('BTC')),check('Forex',market.fx))
+        await m.answer('\n'.join(lines),reply_markup=admin_back()); return
+    if action=='broadcast':
+        ui_state.pop(ADMIN,None)
+        await m.answer('ارسال همگانی فقط پس از تأیید شما انجام می‌شود.',reply_markup=menu([[('➕ ارسال جدید','a:input:broadcast'),('توقف ارسال','a:stopbroadcast')],[('بازگشت','a:home')]])); return
+    if action=='stopbroadcast': await run_admin(m,bot,'/broadcastcancel',''); return
+    if len(p)==2 and p[0]=='ttl' and p[1] in ('5','12','30','60'):
+        await run_admin(m,bot,'/cache',p[1]); return
+    if len(p)==2 and p[0] in ('warm','maint') and p[1] in ('on','off'):
+        await run_admin(m,bot,'/warm' if p[0]=='warm' else '/maintenance',p[1]); return
+    if len(p)==2 and p[0]=='unblock' and p[1].isdigit():
+        await run_admin(m,bot,'/unblock',p[1]); return
+    if len(p)==2 and p[0]=='provider' and p[1].isdigit():
+        d=flow(ADMIN); i=int(p[1])
+        if not d or d['stage']!='admin_provider_list' or i>=len(d['hosts']): return
+        host=d['hosts'][i]; await run_admin(m,bot,'/provider',host+' '+('on' if host in market.disabled else 'off')); return
+    if len(p)==2 and p[0]=='channeldelete' and re.fullmatch(r'-100[0-9]{5,18}',p[1]):
+        set_flow(ADMIN,'admin_channel_delete',chat=p[1]); await m.answer('انتشار خودکار این کانال حذف شود؟',reply_markup=menu([[('✅ حذف','a:confirmchannel'),('لغو','a:channels')]])); return
+    if action=='confirmchannel':
+        d=flow(ADMIN)
+        if d and d['stage']=='admin_channel_delete':
+            ui_state.pop(ADMIN,None); await run_admin(m,bot,'/channeldel',d['chat']); await show_channels_admin(m)
+        return
+    if len(p)==2 and p[0]=='em' and p[1] in ('brand','coin','money','time'):
+        set_flow(ADMIN,'admin_emoji',key=p[1]); text_edit.clear(); await m.answer('ایموجی پرمیوم را بفرستید؛ برای حذف عدد 0 را وارد کنید.',reply_markup=cancel_controls(True)); return
+    if len(p)==2 and p[0]=='input':
+        prompts={'cache':'مدت کش را بین ۵ تا ۶۰ ثانیه وارد کنید.','block':'شناسه عددی کاربر را وارد کنید.','unblock':'شناسه عددی کاربر را وارد کنید.',
+                 'channel':'آیدی کانال یا شناسه عددی آن را وارد کنید. ربات باید ادمین کانال باشد.',
+                 'broadcast':'متن، عکس یا پیام موردنظر برای ارسال همگانی را بفرستید.',
+                 'brand':'نام برند را وارد کنید.','sponsor':'لینک https://t.me/... را بفرستید.','ad':'متن دکمه تبلیغ را بفرستید.'}
+        if p[1] not in prompts: return
+        text_edit.clear(); set_flow(ADMIN,'admin_'+p[1]); await m.answer(prompts[p[1]],reply_markup=cancel_controls(True))
+async def capture_admin_ui(m,bot,d):
+    stage=d['stage']; value=(m.text or '').strip()
+    try:
+        if stage=='admin_broadcast':
+            if broadcast_task and not broadcast_task.done(): await m.answer('ارسال دیگری در جریان است.',reply_markup=admin_back()); return True
+            nonce=secrets.token_urlsafe(10); save('broadcast_draft',json.dumps(dict(nonce=nonce,mid=m.message_id,expires=time.time()+300)))
+            ui_state.pop(ADMIN,None)
+            await m.answer('این پیام برای کاربران ثبت‌شده ارسال شود؟',reply_markup=menu([[('✅ تأیید ارسال','bc:'+nonce),('لغو','bc:cancel')]])); return True
+        if stage=='admin_channel':
+            if not re.fullmatch(r'@[A-Za-z0-9_]{5,32}|-100[0-9]{5,18}',value): raise ValueError('channel')
+            set_flow(ADMIN,'admin_channel_minutes',chat=value); await m.answer('فاصله انتشار بر حسب دقیقه (۵ تا ۱۴۴۰) را وارد کنید.',reply_markup=cancel_controls(True)); return True
+        if stage=='admin_channel_minutes':
+            n=int(value)
+            if not 5<=n<=1440: raise ValueError('minutes')
+            set_flow(ADMIN,'admin_channel_assets',chat=d['chat'],minutes=n); await m.answer('حداکثر ۸ ارز را با ویرگول جدا کنید؛ مثال BTC,USD,GOLD18',reply_markup=cancel_controls(True)); return True
+        if stage=='admin_channel_assets':
+            pairs=[pair_from(t.strip()) for t in value.replace('،',',').split(',')]
+            if not 1<=len(pairs)<=8: raise ValueError('assets')
+            ui_state.pop(ADMIN,None); await run_admin(m,bot,'/channeladd',d['chat']+' '+str(d['minutes'])+' '+','.join(a+' '+b for a,b in pairs)); return True
+        if stage=='admin_emoji':
+            data=custom_data(m)
+            if value=='0': eid=''
+            elif data and data['id'].isdigit(): eid=data['id']
+            else: raise ValueError('emoji')
+            save('emoji_'+d['key'],eid)
+        elif stage in ('admin_brand','admin_ad'):
+            if not 1<=len(value)<=60: raise ValueError('text')
+            save('brand' if stage=='admin_brand' else 'sponsor_text',value)
+        elif stage=='admin_sponsor':
+            if not value.startswith('https://t.me/') or len(value)>200: raise ValueError('url')
+            save('sponsor',value)
+        elif stage in ('admin_cache','admin_block','admin_unblock'):
+            n=int(value)
+            if stage=='admin_cache' and not 5<=n<=60: raise ValueError('ttl')
+            if stage!='admin_cache' and (n<=0 or n==ADMIN): raise ValueError('uid')
+            ui_state.pop(ADMIN,None); await run_admin(m,bot,'/'+stage[6:],str(n)); return True
+        else: return False
+        ui_state.pop(ADMIN,None); await m.answer('✅ ذخیره شد',reply_markup=admin_home_controls())
+    except (ValueError,InvalidOperation,OverflowError):
+        await m.answer('ورودی نامعتبر؛ دوباره وارد کنید.',reply_markup=cancel_controls(True))
+    return True
+
+@dp.message(F.photo | F.video | F.document | F.animation | F.audio | F.voice | F.sticker)
+async def broadcast_media_input(m:Message,bot:Bot):
+    if is_admin_private(m) and m.from_user and m.from_user.id==ADMIN:
+        d=flow(ADMIN)
+        if d and d['stage']=='admin_broadcast': await capture_admin_ui(m,bot,d)
+
 
 @dp.message(F.text)
 async def quote_message(m:Message,bot:Bot):
+    if await capture_market_ui(m,bot): return
     if await capture_text(m,bot): return
     if not m.from_user or m.from_user.is_bot: return
     text=m.text.strip()
