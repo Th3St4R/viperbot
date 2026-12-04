@@ -94,10 +94,12 @@ update_bot(){
     if ! rm -rf -- "$root/$f" || ! cp -a "$stage/$f" "$root/" || ! chmod -R a+rX "$root/$f"; then ok=0; break; fi
   done
   if [[ $ok == 1 ]]; then
-    "$root/.venv/bin/python" -m pip install --disable-pip-version-check -r "$root/requirements.txt" || ok=0
+    (umask 022; "$root/.venv/bin/python" -m pip install --disable-pip-version-check -r "$root/requirements.txt") || ok=0
+    chmod 0755 "$root" || ok=0
+    chmod -R a+rX "$root/.venv" || ok=0
   fi
-  if [[ $ok == 1 && $active == 1 ]]; then
-    systemctl start "$svc" && sleep 4 && systemctl is-active --quiet "$svc" || ok=0
+  if [[ $ok == 1 ]]; then
+    systemctl daemon-reload && systemctl reset-failed "$svc" && systemctl start "$svc" && sleep 8 && systemctl is-active --quiet "$svc" || ok=0
   fi
   if [[ $ok == 0 ]]; then
     echo 'Update failed. Restoring source and attempting dependency recovery.'
@@ -106,11 +108,14 @@ update_bot(){
       rm -rf -- "$root/$f"
       [[ ! -e "$save/$f" ]] || cp -a "$save/$f" "$root/" || return 1
     done
-    "$root/.venv/bin/python" -m pip install -r "$root/requirements.txt" || { echo 'Dependency recovery failed; service left stopped.'; return 1; }
-    [[ $active == 0 ]] || systemctl start "$svc" || true
+    (umask 022; "$root/.venv/bin/python" -m pip install -r "$root/requirements.txt") || { echo 'Dependency recovery failed; service left stopped.'; return 1; }
+    chmod 0755 "$root" && chmod -R a+rX "$root/.venv" || return 1
+    for f in "${items[@]}"; do [[ ! -e "$root/$f" ]] || chmod -R a+rX "$root/$f" || return 1; done
+    if [[ $active == 1 ]]; then systemctl reset-failed "$svc" && systemctl start "$svc" || true; fi
+    show_logs
     return 1
   fi
-  echo 'Updated; existing settings and database retained.'
+  echo 'Updated and started; existing settings and database retained.'
 }
 edit_config(){
   installed && [[ -f "$conf" ]] || return 1
@@ -147,11 +152,38 @@ uninstall_bot(){
   install -m 600 "$unit" "$disabled" && rm -f "$unit" && systemctl daemon-reload || return 1
   echo 'Service removed; data retained.'
 }
+pause_menu(){
+  read -r -p 'Press Enter to return to menu...' _ <&3 || true
+}
+show_logs(){
+  printf '\n--- Recent logs: %s ---\n' "$svc"
+  # Mask common token formats; review before sharing any output.
+  journalctl -u "$svc.service" -n 100 --no-pager -o short-iso |
+    sed -E 's/[0-9]{5,}:[A-Za-z0-9_-]{20,}/[REDACTED-TELEGRAM-TOKEN]/g; s/([Aa]uthorization:[[:space:]]*[Bb]earer[[:space:]]+)[A-Za-z0-9_-]+/\1[REDACTED]/g' ||
+    echo 'Could not read service journal.'
+  printf '\n'
+  pause_menu
+}
+repair_bot(){
+  installed && [[ -f "$conf" && -x "$root/.venv/bin/python" ]] || { echo 'No complete installation; no files changed.'; return 1; }
+  echo 'Repairing application permissions and restarting service; configuration/database are untouched.'
+  chmod 0755 "$root" || return 1
+  chmod -R a+rX "$root/.venv" || return 1
+  if [[ "$folder" == cloud-manager ]]; then
+    chmod -R a+rX "$root/app" || return 1
+  else
+    chmod a+r "$root/bot.py" "$root/engine.py" "$root/renderer.py" || return 1
+  fi
+  systemctl daemon-reload && systemctl reset-failed "$svc" && systemctl restart "$svc" || return 1
+  sleep 8
+  if systemctl is-active --quiet "$svc"; then echo 'Service is active.'; else echo 'Service is not active.'; fi
+  show_logs
+}
 bot_menu(){
   local action was
   while true; do
     printf '\n--- %s | %s ---\n' "$svc" "$(status_line)"
-    printf '1 Install / restore\n2 Update\n3 Start\n4 Stop\n5 Restart\n6 Status\n7 Logs\n8 Change configuration\n9 Backup\n10 Uninstall (keep data)\n0 Back\n'
+    printf '1 Install / restore\n2 Update\n3 Start\n4 Stop\n5 Restart\n6 Status\n7 Logs\n8 Change configuration\n9 Backup\n10 Uninstall (keep data)\n11 Repair / recover service\n0 Back\n'
     read -r -p 'Choose: ' action <&3 || return
     case "$action" in
       1) install_bot || echo 'Install failed; inspect output.';;
@@ -159,8 +191,8 @@ bot_menu(){
       3) systemctl enable --now "$svc" || true;;
       4) systemctl stop "$svc" || true;;
       5) systemctl restart "$svc" || true;;
-      6) systemctl status "$svc" --no-pager || true;;
-      7) journalctl -u "$svc" -n 100 --no-pager || true;;
+      6) systemctl status "$svc" --no-pager || true; pause_menu;;
+      7) show_logs;;
       8) edit_config || echo 'Configuration action failed.';;
       9) if installed; then
            was=0; systemctl is-active --quiet "$svc" && was=1 || true
@@ -168,6 +200,7 @@ bot_menu(){
            [[ $was == 0 ]] || systemctl start "$svc" || true
          else echo 'Not installed'; fi;;
       10) uninstall_bot || echo 'Removal failed.';;
+      11) repair_bot || { echo 'Repair failed; check logs.'; pause_menu; };;
       0) return;;
       *) echo 'Invalid option';;
     esac
