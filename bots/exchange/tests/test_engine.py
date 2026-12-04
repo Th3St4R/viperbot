@@ -91,11 +91,12 @@ class MarketRangeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((result.high,result.low),(Decimal(14),Decimal(9)))
         self.assertIn('available chart',result.period)
     def test_blank_card_asset_mapping(self):
-        from renderer import blank_card, artwork_index
-        self.assertEqual(artwork_index('BTC'),0)
-        self.assertEqual(artwork_index('GOLD18'),6)
-        self.assertIsNone(artwork_index('XRP'))
-        self.assertEqual(blank_card('BTC').size,(1800,1012))
+        from renderer import blank_card, card_key
+        self.assertEqual(card_key('BTC'),'BTC')
+        self.assertEqual(card_key('GOLD18'),'GOLD')
+        self.assertEqual(card_key('XRP'),'OTHER')
+        self.assertEqual(blank_card(card_key('BTC')).size,(1800,1012))
+        self.assertEqual(blank_card(card_key('XRP')).size,(1800,1012))
 
 
 class ArtworkTests(unittest.TestCase):
