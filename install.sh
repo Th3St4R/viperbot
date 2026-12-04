@@ -30,6 +30,24 @@ choose(){
   disabled=/etc/$svc/disabled.service
 }
 installed(){ [[ -f "$unit" ]]; }
+cloud_idle(){
+  [[ "$folder" == cloud-manager ]] || return 0
+  python3 - "$conf" <<'PY'
+import pathlib, sqlite3, sys
+try:
+    cfg = dict(line.split('=', 1) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if '=' in line and not line.startswith('#'))
+    db = pathlib.Path(cfg.get('DB_PATH', '/var/lib/viper-cloud-manager/viper.sqlite3'))
+    if db.exists():
+        with sqlite3.connect(db.resolve().as_uri()+'?mode=ro', uri=True, timeout=5) as conn:
+            table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone()
+            if table and conn.execute("SELECT 1 FROM jobs WHERE state='running' LIMIT 1").fetchone():
+                print('A DNS operation is running or interrupted. Inspect its status before maintenance.')
+                sys.exit(1)
+except (OSError, sqlite3.Error):
+    print('Could not inspect the database; maintenance aborted.')
+    sys.exit(1)
+PY
+}
 status_line(){
   if installed; then systemctl is-active "$svc" 2>/dev/null || true
   elif [[ -f "$disabled" ]]; then echo 'uninstalled / data preserved'
@@ -65,6 +83,7 @@ backup_bot(){
 }
 update_bot(){
   installed && [[ -f "$conf" && -x "$root/.venv/bin/python" ]] || { echo 'No complete installation.'; return 1; }
+  cloud_idle || return 1
   source_tree || return 1
   local stage="$TMP/repo/bots/$folder" save="$TMP/old-$svc" testenv="$TMP/test-$svc" active=0 f ok=1
   local -a items
@@ -84,8 +103,13 @@ update_bot(){
     [[ ! -e "$root/$f" ]] || cp -a "$root/$f" "$save/" || return 1
     [[ -e "$stage/$f" ]] || { echo "Missing file: $f"; return 1; }
   done
+  cloud_idle || return 1
   systemctl is-active --quiet "$svc" && active=1 || true
   systemctl stop "$svc" || return 1
+  if ! cloud_idle; then
+    [[ $active == 0 ]] || systemctl start "$svc" || true
+    return 1
+  fi
   if ! backup_bot; then
     [[ $active == 0 ]] || systemctl start "$svc"
     return 1
@@ -99,7 +123,10 @@ update_bot(){
     chmod -R a+rX "$root/.venv" || ok=0
   fi
   if [[ $ok == 1 ]]; then
-    systemctl daemon-reload && systemctl reset-failed "$svc" && systemctl start "$svc" && sleep 8 && systemctl is-active --quiet "$svc" || ok=0
+    systemctl daemon-reload && systemctl reset-failed "$svc" || ok=0
+    if [[ $ok == 1 && $active == 1 ]]; then
+      systemctl start "$svc" && sleep 8 && systemctl is-active --quiet "$svc" || ok=0
+    fi
   fi
   if [[ $ok == 0 ]]; then
     echo 'Update failed. Restoring source and attempting dependency recovery.'
@@ -115,34 +142,126 @@ update_bot(){
     show_logs
     return 1
   fi
-  echo 'Updated and started; existing settings and database retained.'
+  echo 'Updated; existing settings, database and previous service state retained.'
 }
 edit_config(){
   installed && [[ -f "$conf" ]] || return 1
-  local value key pattern opt
-  printf '1 Telegram token\n2 Admin ID\n3 Other settings (local editor)\n'
-  read -r -p 'Choose: ' opt <&3
-  case "$opt" in
-    1) key=$token; pattern='^[0-9]+:[A-Za-z0-9_-]+$'; read -rs -p 'New token: ' value <&3; echo;;
-    2) key=$admin; pattern='^[1-9][0-9]*$'
-       [[ "$folder" != cloud-manager ]] || pattern='^[1-9][0-9]*(,[1-9][0-9]*)*$'
-       read -r -p 'New numeric ID(s): ' value <&3;;
-    3) "${EDITOR:-nano}" "$conf" <&3 || return 1; chmod 600 "$conf"; systemctl restart "$svc"; return;;
-    *) return 0;;
-  esac
-  [[ "$value" =~ $pattern ]] || { echo 'Invalid format.'; return 1; }
-  printf '%s\n' "$value" | python3 -c 'import sys,os,tempfile
-p,k=sys.argv[1:]; v=sys.stdin.readline().rstrip("\n")
-with open(p) as f: lines=f.read().splitlines()
-lines=[s for s in lines if s.split("=",1)[0].strip()!=k]
-fd,t=tempfile.mkstemp(dir=os.path.dirname(p))
-with os.fdopen(fd,"w") as f: f.write("\n".join(lines+[k+"="+v])+"\n")
-os.chmod(t,0o600); os.replace(t,p)' "$conf" "$key" || return 1
-  unset value
-  systemctl restart "$svc"
+  cloud_idle || return 1
+  local tmp old active=0 rc=0
+  tmp=$(mktemp "$(dirname "$conf")/.config-new.XXXXXXXX") || return 1
+  python3 - "$folder" "$conf" "$tmp" <<'PY' || rc=$?
+import getpass, json, pathlib, re, sys, urllib.request
+folder, source, target = sys.argv[1:]
+lines = pathlib.Path(source).read_text().splitlines()
+cfg = dict(line.split('=',1) for line in lines if '=' in line and not line.startswith('#'))
+if folder == 'cloud-manager':
+    fields = [('TELEGRAM_BOT_TOKEN','Telegram bot token',True),
+              ('CLOUDFLARE_API_TOKEN','Cloudflare API token',True),
+              ('ADMIN_IDS','Admin numeric IDs (comma separated)',False),
+              ('READ_ONLY_IDS','Read-only IDs (subset of admins; blank clears)',False),
+              ('MONITOR_SECONDS','DNS monitoring interval (0 or >=300 seconds)',False),
+              ('BACKUP_SECONDS','Backup interval (0 or >=3600 seconds)',False)]
+else:
+    fields = [('BOT_TOKEN','Telegram bot token',True),
+              ('ADMIN_ID','Admin numeric ID',False),
+              ('COINGECKO_KEY','CoinGecko API key (optional; blank clears)',True),
+              ('FX_KEY','ExchangeRate API key (optional; blank clears)',True)]
+def valid(ok):
+    if not ok:
+        raise ValueError('invalid')
+def ids(v):
+    valid(not v or re.fullmatch(r'[1-9][0-9]*(,[1-9][0-9]*)*',v))
+    return set(v.split(',')) if v else set()
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def request(url, headers=None):
+    with opener.open(urllib.request.Request(url,headers=headers or {}),timeout=20) as response:
+        return json.load(response)
+with open('/dev/tty','r') as inp, open('/dev/tty','w') as out:
+    out.write('\n--- Credentials & settings ---\n\n')
+    for n,(k,label,secret) in enumerate(fields,1):
+        value = ('******** (configured)' if cfg.get(k) else '(empty)') if secret else cfg.get(k,'(empty)')
+        out.write(f'  {n}  {label}: {value}\n')
+    out.write('\n  0  Back\n\nChoose: '); out.flush()
+    pick = inp.readline().strip()
+    if pick not in [str(n) for n in range(1,len(fields)+1)]:
+        sys.exit(2)
+    k,label,secret = fields[int(pick)-1]
+    if secret:
+        value = getpass.getpass('New '+label+': ',stream=out)
+    else:
+        out.write('New '+label+': '); out.flush()
+        value = inp.readline().strip().replace(' ','')
+    cfg[k] = value
+    try:
+        valid(not any(c in value for c in '\r\n\x00'))
+        tgkey = 'TELEGRAM_BOT_TOKEN' if folder == 'cloud-manager' else 'BOT_TOKEN'
+        valid(re.fullmatch(r'[0-9]+:[A-Za-z0-9_-]+',cfg[tgkey]))
+        if folder == 'cloud-manager':
+            valid(re.fullmatch(r'[A-Za-z0-9_-]+',cfg['CLOUDFLARE_API_TOKEN']))
+            admins = ids(cfg['ADMIN_IDS'])
+            valid(admins and ids(cfg.get('READ_ONLY_IDS','')) <= admins)
+            for name,minimum in [('MONITOR_SECONDS',300),('BACKUP_SECONDS',3600)]:
+                seconds=int(cfg.get(name,'0'))
+                valid(seconds==0 or seconds>=minimum)
+        else:
+            valid(re.fullmatch(r'[1-9][0-9]*',cfg['ADMIN_ID']))
+            for name in ['COINGECKO_KEY','FX_KEY']:
+                valid(re.fullmatch(r'[A-Za-z0-9_-]*',cfg.get(name,'')))
+        if k == tgkey:
+            base = 'https://api.telegram.org/bot'+value+'/'
+            valid(request(base+'getMe').get('ok'))
+            hook = request(base+'getWebhookInfo')
+            valid(hook.get('ok') and not hook['result'].get('url'))
+        if k == 'CLOUDFLARE_API_TOKEN':
+            base = 'https://api.cloudflare.com/client/v4/'
+            headers = {'Authorization':'Bearer '+value}
+            result = request(base+'user/tokens/verify',headers)
+            valid(result.get('success') and result['result']['status']=='active')
+            zones = request(base+'zones?per_page=1',headers)
+            valid(zones.get('success') and zones['result'])
+            valid(request(base+'zones/'+zones['result'][0]['id']+'/dns_records?per_page=1',headers).get('success'))
+    except Exception:
+        out.write('Invalid settings or API connection failed. No changes saved.\n')
+        sys.exit(1)
+    out.write('Save new value and restart if running? [y/N]: '); out.flush()
+    if inp.readline().strip().lower()!='y':
+        sys.exit(2)
+    output=[]; seen=False
+    for line in lines:
+        if line.startswith(k+'='):
+            if not seen: output.append(k+'='+value); seen=True
+        else: output.append(line)
+    if not seen: output.append(k+'='+value)
+    pathlib.Path(target).write_text('\n'.join(output)+'\n')
+PY
+  if [[ $rc != 0 ]]; then
+    rm -f "$tmp"
+    if [[ $rc == 2 ]]; then return 0; else return 1; fi
+  fi
+  cloud_idle || { rm -f "$tmp"; return 1; }
+  old=$(mktemp "$(dirname "$conf")/.config-old.XXXXXXXX") || { rm -f "$tmp"; return 1; }
+  cp -p "$conf" "$old" || { rm -f "$old" "$tmp"; return 1; }
+  if systemctl is-active --quiet "$svc"; then active=1; fi
+  if [[ $active == 1 ]]; then
+    systemctl stop "$svc" || { rm -f "$old" "$tmp"; return 1; }
+  fi
+  if ! cloud_idle || ! chmod 600 "$tmp" || ! mv -f "$tmp" "$conf"; then
+    [[ $active == 0 ]] || systemctl start "$svc" || true
+    rm -f "$tmp" "$old"; return 1
+  fi
+  if [[ $active == 1 ]] && ! { systemctl start "$svc" && sleep 8 && systemctl is-active --quiet "$svc"; }; then
+    systemctl stop "$svc" || true
+    mv -f "$old" "$conf" || { echo "Restore previous settings from $old"; return 1; }
+    systemctl start "$svc" || true
+    echo 'New configuration failed to start; previous settings restored.'
+    return 1
+  fi
+  rm -f "$old"
+  echo 'Settings saved. Secrets are hidden; previous service state preserved.'
 }
 uninstall_bot(){
   installed || return 1
+  cloud_idle || return 1
   local yes
   echo 'Removes the service; keeps source, credentials and database. Install can restore it.'
   read -r -p "Type REMOVE to confirm $svc: " yes <&3
@@ -166,6 +285,7 @@ show_logs(){
 }
 repair_bot(){
   installed && [[ -f "$conf" && -x "$root/.venv/bin/python" ]] || { echo 'No complete installation; no files changed.'; return 1; }
+  cloud_idle || return 1
   echo 'Repairing application permissions and restarting service; configuration/database are untouched.'
   chmod 0755 "$root" || return 1
   chmod -R a+rX "$root/.venv" || return 1
@@ -189,12 +309,12 @@ bot_menu(){
       1) install_bot || echo 'Install failed; inspect output.';;
       2) update_bot || echo 'Update failed; inspect output.';;
       3) systemctl enable --now "$svc" || true;;
-      4) systemctl stop "$svc" || true;;
-      5) systemctl restart "$svc" || true;;
+      4) cloud_idle && systemctl stop "$svc" || true;;
+      5) cloud_idle && systemctl restart "$svc" || true;;
       6) systemctl status "$svc" --no-pager || true; pause_menu;;
       7) show_logs;;
       8) edit_config || echo 'Configuration action failed.';;
-      9) if installed; then
+      9) if installed && cloud_idle; then
            was=0; systemctl is-active --quiet "$svc" && was=1 || true
            if systemctl stop "$svc"; then backup_bot || echo 'Backup failed'; fi
            [[ $was == 0 ]] || systemctl start "$svc" || true
