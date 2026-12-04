@@ -33,8 +33,8 @@ class Bot:
     def __init__(self,tg,cf,store,admins,read_only=(),monitor=0,backup_interval=0):
         self.backup_interval=backup_interval; self.tg=tg; self.cf=cf; self.store=store; self.engine=Engine(cf,store); self.admins=set(admins); self.read_only=set(read_only); self.sessions={}; self.locks=collections.defaultdict(asyncio.Lock); self.tasks=set(); self.monitor=monitor; self.cache=None; self.cache_time=0
     def session(self,u): return self.sessions.setdefault(u,Session())
-    async def screen(self,u,title,body,rows=(),back=None):
-        s=self.session(u); s.data.pop('watch',None); s.actions={}; s.input=None; s.expiry=time.time()+900; keyboard=[]
+    async def screen(self,u,title,body,rows=(),back=None,custom=None):
+        s=self.session(u); s.data.pop('watch',None); s.data.pop('rich_input',None); s.actions={}; s.input=None; s.expiry=time.time()+900; keyboard=[]
         rows=list(rows)
         nav=[]
         if back: nav.append(('‹ بازگشت',back))
@@ -46,10 +46,18 @@ class Bot:
                 key=secrets.token_urlsafe(12); s.actions[key]=fn; buttons.append({'text':str(label)[:60],'callback_data':key})
             keyboard.append(buttons)
         payload={'chat_id':u,'text':head(title,body),'parse_mode':'HTML','link_preview_options':{'is_disabled':True},'reply_markup':{'inline_keyboard':keyboard}}
+        if custom:
+            payload.pop('parse_mode',None)
+            payload.update(text=custom['text'],entities=custom['entities'])
         if s.message:
             try: await self.tg.call('editMessageText',message_id=s.message,**payload); return
             except RuntimeError: pass
-        s.message=(await self.tg.call('sendMessage',**payload))['message_id']
+        try:
+            s.message=(await self.tg.call('sendMessage',**payload))['message_id']
+        except RuntimeError:
+            if not custom or not any(e.get('type')=='custom_emoji' for e in custom['entities']): raise
+            payload['entities']=[e for e in custom['entities'] if e.get('type')!='custom_emoji']
+            s.message=(await self.tg.call('sendMessage',**payload))['message_id']
     async def ask(self,u,title,body,handler,back):
         await self.screen(u,title,body,back=back); self.session(u).input=handler
     async def inventory(self,force=False):
@@ -66,7 +74,7 @@ class Bot:
             [('⚡ مدیریت IP سرورها',lambda:self.quick(u))],
             [('🛠 عملیات گروهی',lambda:self.bulk(u))],
             [('📁 گزارش‌ها و پشتیبان',lambda:self.storage_menu(u)),('⚙️ تنظیمات',lambda:self.settings(u))]
-        ])
+        ],custom=self.store.kv_get('ui_welcome'))
     async def dns_menu(self,u):
         await self.screen(u,'دامنه‌ها و DNS','مشاهده دامنه‌ها و مدیریت رکوردهای هر دامنه.',[
             [('🌐 فهرست دامنه‌ها',lambda:self.zones(u))],
@@ -97,7 +105,47 @@ class Bot:
         body=(f'<b>اتصال Cloudflare</b>\nوضعیت توکن: {conn}\nسطح دسترسی: {access}\n\n'
               f'<b>خدمات خودکار</b>\nپایش DNS: {monitoring}\nپشتیبان‌گیری: {backup}\n\n'
               '<i>تغییر توکن، مدیران و زمان‌بندی‌ها از منوی مدیریت روی سرور انجام می‌شود.</i>')
-        await self.screen(u,'تنظیمات',body,[[('↻ بررسی اتصال',lambda:self.settings(u))]])
+        rows=[[('↻ بررسی اتصال',lambda:self.settings(u))]]
+        if u not in self.read_only: rows.append([('✏️ مدیریت متن‌ها',lambda:self.text_menu(u))])
+        await self.screen(u,'تنظیمات',body,rows)
+    async def text_menu(self,u):
+        if u in self.read_only: raise ValueError('دسترسی فقط خواندن است.')
+        await self.screen(u,'مدیریت متن‌ها','متن منوی اصلی را همراه با قالب‌بندی تلگرام و ایموجی دلخواه تغییر دهید.',[
+            [('ویرایش متن خوش‌آمدگویی',lambda:self.edit_welcome(u))],
+            [('نمایش متن فعلی',lambda:self.home(u))],
+            [('بازگردانی متن پیش‌فرض',lambda:self.reset_welcome(u))]
+        ],back=lambda:self.settings(u))
+    async def edit_welcome(self,u):
+        if u in self.read_only: raise ValueError('دسترسی فقط خواندن است.')
+        await self.screen(u,'ویرایش متن','متن جدید را به صورت یک پیام ارسال کنید.\n\nقالب‌بندی و ایموجی پرمیوم را مستقیماً در تلگرام انتخاب کنید.',back=lambda:self.text_menu(u))
+        self.session(u).data['rich_input']=True
+    async def preview_welcome(self,u,m):
+        if u in self.read_only: raise ValueError('دسترسی فقط خواندن است.')
+        text=m.get('text','')
+        if not text.strip() or len(text.encode('utf-16-le'))//2>3500:
+            await self.tg.call('sendMessage',chat_id=u,text='یک پیام متنی حداکثر ۳۵۰۰ کاراکتری بفرستید.'); return
+        draft={'text':text,'entities':m.get('entities',[])}
+        try:
+            await self.tg.call('sendMessage',chat_id=u,**draft,link_preview_options={'is_disabled':True})
+        except RuntimeError:
+            await self.tg.call('sendMessage',chat_id=u,text='تلگرام پیش‌نمایش را نپذیرفت. مجوز ایموجی یا قالب‌بندی را بررسی کنید.'); return
+        async def confirm():
+            if u not in self.admins or u in self.read_only: raise ValueError('دسترسی غیرمجاز')
+            self.store.kv_set('ui_welcome',draft)
+            await self.home(u)
+        await self.screen(u,'ذخیره متن','پیش‌نمایش در پیام جدید نمایش داده شد. متن جدید ذخیره شود؟',[
+            [('✅ ذخیره',confirm),('لغو',lambda:self.text_menu(u))]
+        ],back=lambda:self.edit_welcome(u))
+    async def reset_welcome(self,u):
+        if u in self.read_only: raise ValueError('دسترسی فقط خواندن است.')
+        async def confirm():
+            if u not in self.admins or u in self.read_only: raise ValueError('دسترسی غیرمجاز')
+            self.store.kv_set('ui_welcome',None)
+            await self.home(u)
+        await self.screen(u,'بازگردانی متن','متن سفارشی با متن پیش‌فرض جایگزین شود؟',[
+            [('تأیید بازگردانی',confirm),('لغو',lambda:self.text_menu(u))]
+        ],back=lambda:self.text_menu(u))
+
     def page(self,items,p,fn,nav,size=6):
         n=max(1,(len(items)+size-1)//size); p=max(0,min(p,n-1)); rows=[[fn(x)] for x in items[p*size:(p+1)*size]]
         buttons=[]
@@ -402,6 +450,8 @@ class Bot:
                     text=m.get('text','').strip()
                     if text in ('/start','/cancel','/menu'):
                         s.data.pop('watch',None); await self.home(u)
+                    elif s.data.get('rich_input') and time.time()<s.expiry:
+                        await self.preview_welcome(u,m)
                     elif s.input and time.time()<s.expiry and text:
                         await s.input(text)
                     else: await self.home(u)
