@@ -1,4 +1,5 @@
-import asyncio, hashlib, html, logging, os, sqlite3, time, json, secrets
+import asyncio, hashlib, html, logging, os, sqlite3, time, json, secrets, re
+import httpx
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from collections import OrderedDict
@@ -11,7 +12,7 @@ from aiogram.types import (Message, CallbackQuery, InlineQuery, InlineQueryResul
     InputMediaPhoto, MessageEntity)
 from aiogram.exceptions import TelegramBadRequest
 import jdatetime
-from engine import Market, parse, fmt, Request
+from engine import Market, parse, fmt, Request, ASSETS, COINS, STARS_CODE, with_chart_range
 from renderer import render
 
 TOKEN=os.environ['BOT_TOKEN']; ADMIN=int(os.environ['ADMIN_ID'])
@@ -26,6 +27,7 @@ db.commit()
 market=Market(); dp=Dispatcher()
 recent=OrderedDict(); limits=OrderedDict(); work=asyncio.Semaphore(4)
 text_edit={}
+gift_cache=(0,[])
 
 def setting(k,default=''):
     row=db.execute('SELECT value FROM settings WHERE key=?',(k,)).fetchone()
@@ -62,11 +64,14 @@ def welcome_text(premium=True):
         '<b>با ما قیمت همه چیز کف دستته. 😎</b>\n\n'
         '<blockquote>💰 <b>ارزهای دیجیتال:</b> از بیت‌کوین و اتریوم...\n'
         '💵 <b>ارز کشورها:</b> دلار، یورو، پوند و...\n'
-        '🎁 <b>گیفت و NFT:</b> هنوز در دسترس نیست.</blockquote>\n\n'
+        '🪙 <b>طلا و سکه:</b> طلا ۱۸ و ۲۴ عیار، سکه، نیم‌سکه و ربع‌سکه.\n'
+        '🥈 <b>فلزات گران‌بها:</b> نقره، اونس طلا و نقره، پلاتین و پالادیوم.\n'
+        '🎁 <b>Telegram:</b> فهرست گیفت‌ها، اطلاعات NFT و نرخ مرجع Stars در صورت دسترسی.</blockquote>\n\n'
         '<b>چرا ما؟ چون...</b> 🤔\n\n'
         '<blockquote>⚡️ <b>سرعت!</b> استعلام آسان و سریع.\n'
         '🎯 <b>نرخ‌های به‌روز!</b> همراه با منبع و زمان دریافت.\n'
-        '📈 <b>نمودار قیمت!</b> روند بازار را بررسی کن.</blockquote>\n\n'
+        '📈 <b>نمودار کندلی!</b> با داده واقعی بازار، هر جا تاریخچه معتبر موجود باشد.</blockquote>\n\n'
+        '<b>مثلاً بنویس:</b> ۲ گرم طلا، ۱ سکه امامی، ۱۰ تتر، ۱۰۰ استارز\n\n'
         'می‌تونی ربات رو به گروهت اضافه کنی یا توی پیوی ازش استفاده کنی!\n\n'
         'اسپانسر: @viperping'
     )
@@ -104,6 +109,8 @@ def welcome_keyboard(username,premium=True):
     return InlineKeyboardMarkup(inline_keyboard=[
         [styled_button('نرخ دلار','💵',style='primary',icon='money',premium=premium,callback_data='w:usd'),
          styled_button('نرخ بیتکوین','₿',style='success',icon='coin',premium=premium,callback_data='w:btc')],
+        [styled_button('طلا ۱۸ عیار','🪙',callback_data='w:gold'),styled_button('سکه امامی','🟡',callback_data='w:coin')],
+        [styled_button('گیفت‌های تلگرام','🎁',callback_data='w:gifts'),styled_button('Telegram Stars','⭐',callback_data='w:stars')],
         [styled_button('افزودن به گروه','➕',url='https://t.me/'+username+'?startgroup=true')],
         [styled_button('Viper Ping','🐍',icon='brand',premium=premium,url=setting('sponsor',os.getenv('SPONSOR','https://t.me/viperping')))]
     ])
@@ -114,6 +121,14 @@ def keyboard(key,username,premium=True):
         [styled_button('به‌روزرسانی','🔄',style='primary',icon='time',premium=premium,callback_data='r:'+key),InlineKeyboardButton(text='پشتیبانی',url=os.getenv('SUPPORT','https://t.me/vipersupp'))],
         [InlineKeyboardButton(text='➕ افزودن به گروه',url='https://t.me/'+username+'?startgroup=true')]
     ])
+def unit_name(code):
+    return {'IRT':'تومان','IRR':'ریال','USD':'دلار','XTR':'Stars'}.get(code,code)
+
+def asset_name(code):
+    if code in ASSETS:
+        return ASSETS[code][2].split('|')[0]
+    return 'Telegram Stars' if code==STARS_CODE else code
+
 async def snapshot(req):
     target=req.target or 'IRT'
     q=await market.rate(req.base,target)
@@ -122,25 +137,51 @@ async def snapshot(req):
         try: extra.append(('USD',await market.rate(req.base,'USD')))
         except Exception: pass
     return target,q,extra
+
 def caption(req,target,q,extra,premium=True):
     stamp=jdatetime.datetime.fromgregorian(datetime=datetime.fromtimestamp(q.ts,ZoneInfo('Asia/Tehran'))).strftime('%Y/%m/%d | %H:%M:%S')
-    lines=[f'{emoji("coin","💎",premium)} <b>{fmt(req.amount)} {esc(req.base)}</b>',
-           f'{emoji("money","💵",premium)} <b>{fmt(req.amount*q.rate)} {esc("تومان" if target=="IRT" else target)}</b>']
+    unit=''
+    if req.base in ASSETS:
+        unit={'gram':' گرم','coin':' عدد','mesghal':' مثقال','troy_ounce':' اونس تروا','barrel':' بشکه'}.get(ASSETS[req.base][4],'')
+    lines=[f'{emoji("coin","💎",premium)} <b>{fmt(req.amount)}{unit} {esc(asset_name(req.base))}</b>','',
+           f'{emoji("money","💵",premium)} <b>{fmt(req.amount*q.rate)} {esc(unit_name(target))}</b>']
     for code,x in extra:
-        lines.append(f'💲 {fmt(req.amount*x.rate)} {code}')
-    if q.change is not None: lines.append(f'📊 {q.change:+.2f}% | 24h')
-    lines.extend([f'{emoji("time","⚡",premium)} {stamp} (زمان نرخ/دریافت)',
-                  f'منبع: {esc(q.source)}',
-                  'نرخ مرجع یا محاسباتی؛ نه تضمین معامله.' if 'reference' in q.source or 'estimate' in q.source or ' / ' in q.source else '',
-                  'Sponsored by Viper Ping'])
-    return '\n\n'.join(x for x in lines if x)
+        lines.append(f'💲 <b>{fmt(req.amount*x.rate)} {esc(unit_name(code))}</b>')
+    if q.change is not None:
+        period='جلسه بازار' if q.period=='market session' else '۲۴ ساعت'
+        lines.append(f'{"🟢" if q.change>=0 else "🔴"} {q.change:+.2f}%  |  {period}')
+    ranges=[]
+    for code,x in [(target,q),*extra]:
+        if x.high is not None and x.low is not None and x.high>=x.low:
+            label='جلسه بازار' if x.period=='market session' else 'بازه نمودار' if x.period and 'chart' in x.period else '۲۴ ساعت'
+            ranges.append(f'<b>{esc(unit_name(code))}</b> ({label})\n{fmt(x.high)} / {fmt(x.low)}')
+    if ranges:
+        lines.extend(['','<blockquote>📊 <b>High &amp; Low</b> | هر واحد\n\n'+'\n\n'.join(ranges)+'</blockquote>'])
+    lines.extend(['',f'{emoji("time","⚡",premium)} {stamp}',
+                  f'منبع: {esc(q.source)}'])
+    if extra:
+        lines.append('منبع دلار: '+esc(extra[0][1].source))
+    if req.base==STARS_CODE or 'estimate' in q.source or 'reference' in q.source or 'last market quote' in q.source:
+        lines.append('نرخ مرجع/آخرین ثبت بازار؛ نه تضمین معامله.')
+    lines.extend(['','اسپانسر: @viperping'])
+    return '\n'.join(lines)
 
 async def produce(req):
     async with work:
         target,q,extra=await snapshot(req)
-        points=await market.chart(req.base,target)
-        pic=await asyncio.to_thread(render,req.base,target,q,points,setting('brand',BRAND))
+        primary=await market.chart(req.base,target,q)
+        q=with_chart_range(q,primary)
+        image_target,image_quote,history=target,q,primary
+        if extra:
+            code,x=extra[0]
+            other=await market.chart(req.base,code,x)
+            x=with_chart_range(x,other)
+            extra[0]=(code,x)
+            if other and (req.base in COINS or not primary):
+                image_target,image_quote,history=code,x,other
+        pic=await asyncio.to_thread(render,req.base,image_target,image_quote,history,setting('brand',BRAND))
         return target,q,extra,pic
+
 def remember(req):
     key=hashlib.sha256(str(req).encode()).hexdigest()[:20]
     recent[key]=(req,time.time()); recent.move_to_end(key)
@@ -152,18 +193,147 @@ async def start(m:Message,bot:Bot):
     if m.chat.type=='private' and m.from_user and m.from_user.id==ADMIN: text_edit.clear()
     await send_welcome(m,bot)
 
-@dp.callback_query(F.data.in_({'w:usd','w:btc'}))
+@dp.callback_query(F.data.in_({'w:usd','w:btc','w:gold','w:coin'}))
 async def welcome_quote(c:CallbackQuery,bot:Bot):
     if not isinstance(c.message,Message):
         await c.answer('درخواست خود را در چت ربات بنویسید.',show_alert=True); return
     if not allowed(c.from_user.id):
         await c.answer('کمی صبر کنید'); return
-    req=parse('1 USD' if c.data=='w:usd' else '1 BTC')
+    req=parse({'w:usd':'1 USD','w:btc':'1 BTC','w:gold':'1 GOLD18','w:coin':'1 EMAMI'}[c.data])
     if not req:
         await c.answer('لطفاً ارز را در پیام بنویسید.',show_alert=True); return
     await c.answer('در حال دریافت نرخ')
     track(c.from_user.id)
     await send_quote(c.message,bot,req)
+
+def gift_button_page(page,n):
+    rows=[]
+    if page: rows.append(InlineKeyboardButton(text='‹ قبلی',callback_data=f'g:p:{page-1}'))
+    if (page+1)*8<n: rows.append(InlineKeyboardButton(text='بعدی ›',callback_data=f'g:p:{page+1}'))
+    return InlineKeyboardMarkup(inline_keyboard=([rows] if rows else [])+[
+        [InlineKeyboardButton(text='⭐ نرخ مرجع Stars',callback_data='w:stars')],
+        [InlineKeyboardButton(text='بازار گیفت‌های کلکسیونی',url='https://fragment.com/gifts')]
+    ])
+
+async def gift_catalog(bot,page=0):
+    global gift_cache
+    if time.monotonic()-gift_cache[0]>120 or not gift_cache[1]:
+        available=await bot.get_available_gifts()
+        gift_cache=(time.monotonic(),list(available.gifts))
+    gifts=gift_cache[1]
+    page=max(0,min(page,max(0,(len(gifts)-1)//8)))
+    lines=['🎁 <b>گیفت‌های تلگرام</b>','',
+           'قیمت رسمی گیفت‌های قابل ارسال با ربات، به Stars.',
+           f'تعداد: {len(gifts)}  |  صفحه {page+1} از {max(1,(len(gifts)+7)//8)}','']
+    for g in gifts[page*8:(page+1)*8]:
+        icon=getattr(g.sticker,'emoji',None) or '🎁'
+        label=getattr(g,'title',None) or getattr(g,'name',None) or icon
+        if label!=icon: label=icon+' '+str(label)
+        lines.append(f'{esc(label)}  ·  <b>{g.star_count:,} ⭐</b>')
+        remaining=getattr(g,'remaining_count',None)
+        upgrade=getattr(g,'upgrade_star_count',None)
+        detail=[]
+        if remaining is not None: detail.append(f'موجودی: {remaining:,}')
+        if upgrade is not None: detail.append(f'ارتقا: {upgrade:,} Stars')
+        if detail: lines.append('  |  '.join(detail))
+        lines.append('ID: <code>'+esc(g.id)+'</code>')
+        lines.append('')
+    if not gifts: lines.append('در حال حاضر گیفتی در دسترس نیست.')
+    lines.append('قیمت فروش مجدد NFT با قیمت کاتالوگ فرق دارد.')
+    return '\n'.join(lines),gift_button_page(page,len(gifts))
+
+async def send_gifts(m,bot,page=0,edit=False):
+    try:
+        text,kb=await gift_catalog(bot,page)
+        if edit:
+            try: await m.edit_text(text,parse_mode='HTML',reply_markup=kb); return
+            except TelegramBadRequest: pass
+        await m.answer(text,parse_mode='HTML',reply_markup=kb)
+    except Exception:
+        await m.answer('فهرست رسمی گیفت‌ها فعلاً در دسترس نیست.')
+
+@dp.message(Command('gifts'))
+async def gifts_command(m:Message,bot:Bot):
+    if m.from_user and allowed(m.from_user.id): await send_gifts(m,bot)
+
+@dp.callback_query(F.data=='w:gifts')
+async def gifts_shortcut(c:CallbackQuery,bot:Bot):
+    await c.answer()
+    if isinstance(c.message,Message) and allowed(c.from_user.id): await send_gifts(c.message,bot)
+
+@dp.callback_query(F.data.startswith('g:p:'))
+async def gifts_page(c:CallbackQuery,bot:Bot):
+    await c.answer()
+    if isinstance(c.message,Message) and allowed(c.from_user.id):
+        try: page=int(c.data.rsplit(':',1)[1])
+        except ValueError: return
+        await send_gifts(c.message,bot,page,True)
+
+async def send_stars(m):
+    text='⭐ <b>Telegram Stars</b>\n\nقیمت خرید به بسته، کشور و روش پرداخت بستگی دارد.'
+    try:
+        q=await market.stars_reference()
+        stamp=datetime.fromtimestamp(q.ts,ZoneInfo('UTC')).strftime('%Y-%m-%d')
+        text+=f'\n\nآخرین نرخ مشاهده‌شده Fragment: <b>{fmt(q.rate)} USD / Star</b>\nتاریخ مشاهده: {stamp} UTC\n<i>داده مرجع، نه قیمت لحظه‌ای یا نرخ فروش مجدد.</i>'
+        if time.time()-q.ts>7*86400: text+='\n⚠️ این مشاهده قدیمی است و در تبدیل ارز استفاده نمی‌شود.'
+    except Exception: text+='\n\nنرخ مرجع قابل تأیید فعلاً در دسترس نیست.'
+    await m.answer(text,parse_mode='HTML',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='مشاهده قیمت خرید در Fragment',url='https://fragment.com/stars/buy')]]))
+
+@dp.message(Command('stars'))
+async def stars_command(m:Message):
+    if m.from_user and allowed(m.from_user.id): await send_stars(m)
+
+@dp.callback_query(F.data=='w:stars')
+async def stars_shortcut(c:CallbackQuery):
+    await c.answer()
+    if isinstance(c.message,Message) and allowed(c.from_user.id): await send_stars(c.message)
+
+def nft_slug(text):
+    m=re.fullmatch(r'(?:https://t\.me/nft/)?([A-Za-z0-9]{2,80}-[0-9]{1,14})',text.strip(),re.I)
+    return m.group(1) if m else None
+
+async def nft_info(m,slug):
+    if not slug:
+        await m.answer('لینک کامل NFT تلگرام را بفرستید؛ مانند https://t.me/nft/PlushPepe-123'); return
+    try:
+        async with httpx.AsyncClient(timeout=12,trust_env=False) as client:
+            response=await client.post('https://api.telegram.org/bot'+TOKEN+'/getUniqueGift',json={'name':slug})
+            data=response.json()
+        if not data.get('ok'): raise ValueError('gift lookup failed')
+        g=data['result']
+        lines=['🎁 <b>'+esc(g.get('base_name',slug))+' #'+esc(g.get('number',''))+'</b>','']
+        for field,label in [('model','مدل'),('symbol','نماد'),('backdrop','پس‌زمینه')]:
+            obj=g.get(field,{})
+            if isinstance(obj,dict):
+                val=obj.get('name')
+                rarity=obj.get('rarity_per_mille')
+                if val: lines.append(label+': '+esc(val)+(f' ({rarity/10:g}%)' if isinstance(rarity,int) else ''))
+        lines.extend(['','منبع: Telegram Bot API','قیمت بازار فروش مجدد در این API ارائه نمی‌شود.'])
+        await m.answer('\n'.join(lines),parse_mode='HTML',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='مشاهده NFT',url='https://t.me/nft/'+slug)]]))
+    except Exception:
+        await m.answer('اطلاعات NFT از API رسمی دریافت نشد.',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='باز کردن NFT',url='https://t.me/nft/'+slug)]]))
+
+@dp.message(Command('nft'))
+async def nft_command(m:Message):
+    if m.from_user and allowed(m.from_user.id):
+        await nft_info(m,nft_slug((m.text or '').partition(' ')[2]))
+
+async def collection_lookup(m,query):
+    try:
+        rows=await market.get('gift-collections','https://raw.githubusercontent.com/gift-club/telegram-gifts-dataset/main/data/gift-collections.json',ttl=3600)
+        q=re.sub(r'[^a-z0-9]','',query.lower())
+        if not q: raise ValueError('empty search')
+        matches=[x for x in rows if q in re.sub(r'[^a-z0-9]','',str(x.get('slug','')).lower()) or q in re.sub(r'[^a-z0-9]','',str(x.get('name','')).lower())][:8]
+        if not matches: await m.answer('مجموعه‌ای با این نام پیدا نشد. نام انگلیسی را امتحان کنید.'); return
+        lines=['🎁 <b>مجموعه‌های کلکسیونی</b>','اطلاعات ثبت‌شده، نه قیمت لحظه‌ای.','']
+        buttons=[]
+        for x in matches:
+            slug=str(x.get('slug',''))
+            if not re.fullmatch(r'[a-z0-9]+',slug): continue
+            lines.append(f'<b>{esc(x.get("name",slug))}</b>\nتعداد ثبت‌شده: {esc(x.get("issued","—"))} | {esc(x.get("captured","—"))}')
+            buttons.append([InlineKeyboardButton(text=str(x.get('name',slug))[:60],url='https://fragment.com/gifts/'+slug)])
+        await m.answer('\n\n'.join(lines),parse_mode='HTML',reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    except Exception: await m.answer('فهرست مجموعه‌ها فعلاً در دسترس نیست.')
 
 @dp.message(Command('admin'))
 async def admin(m:Message):
@@ -252,8 +422,19 @@ async def capture_text(m,bot):
 @dp.message(F.text)
 async def quote_message(m:Message,bot:Bot):
     if await capture_text(m,bot): return
-    req=parse(m.text)
-    if not req or not m.from_user or m.from_user.is_bot or not allowed(m.from_user.id): return
+    if not m.from_user or m.from_user.is_bot: return
+    text=m.text.strip()
+    if text in ('گیفت','گیفت های تلگرام','گیفت‌های تلگرام','gifts'):
+        if allowed(m.from_user.id): await send_gifts(m,bot)
+        return
+    if text.lower().startswith('https://t.me/nft/'):
+        if allowed(m.from_user.id): await nft_info(m,nft_slug(text))
+        return
+    if text.lower().startswith(('gift ','گیفت ')):
+        if allowed(m.from_user.id): await collection_lookup(m,text.partition(' ')[2])
+        return
+    req=parse(text)
+    if not req or not allowed(m.from_user.id): return
     track(m.from_user.id)
     await send_quote(m,bot,req)
 
@@ -267,7 +448,10 @@ async def send_quote(m:Message,bot:Bot,req):
             await m.reply_photo(BufferedInputFile(pic,'viper-rate.png'),caption=caption(req,target,q,extra,False),parse_mode='HTML',reply_markup=keyboard(key,me.username,False))
     except Exception as e:
         logging.warning('Quote failed: %s',type(e).__name__)
-        await m.reply('⚠️ نرخ معتبر برای این تبدیل در دسترس نیست. کمی بعد دوباره امتحان کنید.')
+        if req.base==STARS_CODE or req.target==STARS_CODE:
+            await send_stars(m)
+        else:
+            await m.reply('⚠️ نرخ معتبر برای این تبدیل در دسترس نیست. کمی بعد دوباره امتحان کنید.')
 @dp.callback_query(F.data.startswith('r:'))
 async def refresh(c:CallbackQuery,bot:Bot):
     item=recent.get(c.data[2:])

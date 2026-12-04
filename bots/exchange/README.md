@@ -16,3 +16,13 @@ Admin commands: /setbrand, /setsponsor, /setad, /setemoji coin|money|time ID, /e
 Initial release: no Redis, WebSocket streaming, alerts, photographic inline mode, or full interactive admin dashboard yet. Live connectivity must be validated on target server.
 
 Data: /var/lib/viper-exchange. Secrets: /etc/viper-exchange/bot.env. Backup archives contain secrets; keep private. Exchange rates by https://www.exchangerate-api.com .
+
+
+## Market card and assets update
+
+- 1800×1012 PNG cards, asset-specific palettes and medallions. The chart is genuine OHLC, not a reconstruction from sampled closing prices. Crypto: Nobitex IRT and CoinGecko/Kraken USD; domestic precious metals, coins and selected free-market currencies: daily source-origin OHLC from Iran Market Data/TGJU public JSON snapshots. Gold/coin/silver prices use explicitly verified units and recorded timestamps, not the intrinsic gold value of a coin. The public feed publishes snapshots around every 30 minutes and daily archives; last trading-session prices can be old on holidays. Stale/flagged or unavailable data is rejected. Cross rates are estimates, and unsupported chart pairs show "OHLC history unavailable".
+- Try: ۲ گرم طلا، طلای ۲۴ عیار، سکه امامی، سکه بهار آزادی، نیم سکه، ربع سکه، سکه گرمی، نقره، نقره ۹۲۵، اونس طلا، اونس نقره، پلاتین، پالادیوم، نفت برنت، دلار آزاد.
+- Caption includes requested amount, converted values, native High & Low per unit where available, timestamp and source. Do not treat reference or cross rates as executable market prices.
+- /gifts: current official Telegram Bot API sendable-gift catalog, prices in Stars and availability; paginated. /nft followed by a t.me/nft link or just paste the link for unique gift metadata via getUniqueGift. "gift Plush Pepe" searches a dated collection directory. This is not a marketplace floor-price or sale-history feed; no fabricated resale prices. /stars shows a dated Fragment purchase-price observation, and conversion only uses a reference no older than seven days. It does not represent a universal purchase/sale price. No purchases are made by these features.
+- If a custom welcome message has already been saved, use /texts → restore default or edit it to include the new features; saved custom content is not overwritten.
+- Sources: https://github.com/iran-market/iran-market.github.io ; https://github.com/gift-club/telegram-gifts-dataset ; https://core.telegram.org/bots/api ; https://docs.coingecko.com ; https://github.com/nobitex/docs-api . Provider availability and live Telegram rendering must be tested on the VPS.
