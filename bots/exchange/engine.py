@@ -1,4 +1,5 @@
-import asyncio, os, re, time, unicodedata
+import asyncio, os, re, time, unicodedata, math
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 import httpx
@@ -19,6 +20,31 @@ COINS = {
  'LINK': ('chainlink','چین لینک'), 'DAI': ('dai','دای'),
 }
 FIAT = set(list_currencies()) | {'IRT'}
+# Native units, not approximations of the intrinsic gold content of a coin.
+IRAN_FEED = 'https://raw.githubusercontent.com/iran-market/iran-market.github.io/main/data/'
+ASSETS = {
+ 'GOLD18': ('GOLD_18K_IRR','Gold 18K / gram','طلا|طلای 18 عیار|طلا 18 عیار|گرم طلا|گرم طلای 18 عیار','IRT','gram'),
+ 'GOLD24': ('GOLD_24K_IRR','Gold 24K / gram','طلای 24 عیار|طلا 24 عیار|گرم طلای 24 عیار','IRT','gram'),
+ 'GOLDUSED': ('GOLD_USED_IRR','Used gold / gram','طلای دست دوم|طلا دست دوم','IRT','gram'),
+ 'MESGHAL': ('GOLD_MESGHAL_IRR','Gold / mesghal','مثقال طلا|طلای آبشده|آبشده|مثقال طلای آبشده','IRT','mesghal'),
+ 'EMAMI': ('COIN_EMAMI_IRR','Emami coin','سکه|سکه امامی|تمام سکه امامی','IRT','coin'),
+ 'BAHAR': ('COIN_BAHAR_IRR','Bahar Azadi coin','سکه بهار آزادی|بهار آزادی','IRT','coin'),
+ 'HALF': ('COIN_HALF_IRR','Half gold coin','نیم سکه|نیم سکه بهار آزادی','IRT','coin'),
+ 'QUARTER': ('COIN_QUARTER_IRR','Quarter gold coin','ربع سکه|ربع سکه بهار آزادی','IRT','coin'),
+ 'GERAMI': ('COIN_GRAMI_IRR','Gram gold coin','سکه گرمی','IRT','coin'),
+ 'SILVER999': ('SILVER_999_IRR','Silver 999 / gram','نقره|نقره 999|گرم نقره|گرم نقره 999','IRT','gram'),
+ 'SILVER925': ('SILVER_925_IRR','Silver 925 / gram','نقره 925|گرم نقره 925','IRT','gram'),
+ 'XAU': ('XAU_USD','Gold / troy oz','انس طلا|اونس طلا|انس جهانی طلا|اونس جهانی طلا','USD','troy_ounce'),
+ 'XAG': ('SILVER','Silver / troy oz','انس نقره|اونس نقره|انس جهانی نقره','USD','troy_ounce'),
+ 'XPT': ('PLATINUM','Platinum / troy oz','پلاتین|انس پلاتین|اونس پلاتین','USD','troy_ounce'),
+ 'XPD': ('PALLADIUM','Palladium / troy oz','پالادیوم|انس پالادیوم','USD','troy_ounce'),
+ 'BRENT': ('BRENT_USD','Brent oil / barrel','نفت برنت|بشکه نفت برنت','USD','barrel'),
+ 'USD_FREE': ('USD_IRR_FREE','US Dollar / free market','دلار بازار آزاد|دلار آزاد','IRT','unit'),
+ 'EUR_FREE': ('EUR_IRR_FREE','Euro / free market','یورو بازار آزاد|یورو آزاد','IRT','unit'),
+ 'GBP_FREE': ('GBP_IRR_FREE','British Pound / free market','پوند بازار آزاد|پوند آزاد','IRT','unit'),
+}
+STARS_CODE='XTR'
+
 ALIASES = {}
 def norm(s):
     s=unicodedata.normalize('NFKC',s).lower().translate(str.maketrans('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩يك','01234567890123456789یک'))
@@ -32,6 +58,11 @@ for code,(cid,names) in COINS.items():
     alias(code,[code,cid,*names.split('|')])
 for code,names in {'IRT':'تومان|تومن|تومن ایران|toman','IRR':'ریال|ریال ایران','USD':'دلار|دلار آمریکا|دلار امریکا','EUR':'یورو','GBP':'پوند|پوند انگلیس','AED':'درهم|درهم امارات','SAR':'ریال عربستان|ریال سعودی','TRY':'لیر|لیر ترکیه','RUB':'روبل|روبل روسیه','CNY':'یوان|یوان چین','JPY':'ین|ین ژاپن','INR':'روپیه هند','AFN':'افغانی','CAD':'دلار کانادا','AUD':'دلار استرالیا','CHF':'فرانک سوئیس','KWD':'دینار کویت','IQD':'دینار عراق','QAR':'ریال قطر','OMR':'ریال عمان','BHD':'دینار بحرین'}.items():
     for n in names.split('|'): ALIASES[norm(n)]=code
+for code,(_,name,aliases,_,_) in ASSETS.items():
+    for value in [code,name,*aliases.split('|')]:
+        ALIASES[norm(value)]=code
+for value in ['XTR','star','stars','telegram stars','استارز','استار','استار تلگرام','استارز تلگرام','ستاره تلگرام','ستاره های تلگرام']:
+    ALIASES[norm(value)]=STARS_CODE
 @dataclass(frozen=True)
 class Request:
     amount: Decimal
@@ -68,6 +99,59 @@ class Quote:
     source: str
     ts: float
     change: float|None=None
+    high: Decimal|None=None
+    low: Decimal|None=None
+    period: str|None=None
+
+@dataclass(frozen=True)
+class Candle:
+    ts: float
+    open: Decimal
+    high: Decimal
+    low: Decimal
+    close: Decimal
+
+@dataclass(frozen=True)
+class History:
+    candles: tuple[Candle,...]=()
+    interval: str=''
+    source: str=''
+    period: str=''
+    def __bool__(self): return len(self.candles)>=2
+
+def timestamp(value):
+    if isinstance(value,(int,float)): return float(value)
+    dt=datetime.fromisoformat(str(value).replace('Z','+00:00'))
+    if dt.tzinfo is None: raise ValueError('missing timestamp timezone')
+    return dt.timestamp()
+
+def candle_rows(rows,scale=D(1)):
+    """Reject malformed OHLC; never synthesize bars from a line series."""
+    out={}
+    for t,o,h,l,c in rows:
+        try:
+            t=timestamp(t)
+            o,h,l,c=(positive(v)*scale for v in (o,h,l,c))
+            if not math.isfinite(t) or t<=0 or h<max(o,c) or l>min(o,c) or l>h: continue
+            if not all(math.isfinite(float(x)) for x in (o,h,l,c)): continue
+            out[t]=Candle(t,o,h,l,c)
+        except (ValueError,TypeError,InvalidOperation,OverflowError): continue
+    return tuple(out[t] for t in sorted(out))
+
+def optional_positive(v):
+    try: return positive(v)
+    except (ValueError,InvalidOperation,TypeError): return None
+
+def finite_change(v):
+    try:
+        x=float(v)
+        return x if math.isfinite(x) else None
+    except (ValueError,TypeError,OverflowError): return None
+
+def with_chart_range(q,h):
+    if q.high is None and q.low is None and h and h.period=='24h':
+        return Quote(q.rate,q.source,q.ts,q.change,max(c.high for c in h.candles),min(c.low for c in h.candles),'24h chart ('+h.source+')')
+    return q
 
 def positive(v):
     x=D(str(v))
@@ -99,7 +183,7 @@ class Market:
         by={}
         for c in data: by.setdefault(c['symbol'].upper(),[]).append(c)
         for symbol,items in by.items():
-            if len(items)!=1 or symbol in FIAT or symbol in COINS: continue
+            if len(items)!=1 or symbol in FIAT or symbol in COINS or symbol in ASSETS or symbol==STARS_CODE: continue
             c=items[0]; COINS[symbol]=(c['id'],''); alias(symbol,[symbol,c['id'],c['name']])
     async def fx(self):
         key=os.getenv('FX_KEY')
@@ -109,15 +193,47 @@ class Market:
         ts=float(data['time_last_update_unix'])
         if time.time()-ts>3*86400: raise ValueError('FX stale')
         return data.get('conversion_rates',data.get('rates')),ts
+    async def market_rows(self):
+        data=await self.get('iran-market-snapshot',IRAN_FEED+'latest-toman.json',ttl=300)
+        categories=data['data']['categories']
+        return {r['symbol']:r for items in categories.values() for r in items}
+    async def asset(self,code):
+        symbol,_,_,currency,unit=ASSETS[code]
+        row=(await self.market_rows())[symbol]
+        if row.get('currency')!=currency or row.get('unit')!=unit or D(str(row.get('unit_size')))!=1:
+            raise ValueError('unexpected market unit')
+        ts=timestamp(row['timestamp'])
+        # Market closes on holidays. Show the real last quote, reject very old data.
+        if row.get('stale') or time.time()-ts>3*86400 or ts>time.time()+300 or 'spike' in (row.get('quality') or []):
+            raise ValueError('market data stale or flagged')
+        high,low=optional_positive(row.get('high')),optional_positive(row.get('low'))
+        if high is None or low is None or high<low: high=low=None
+        return Quote(positive(row['price']),'Iran Market Data / '+str(row.get('source','TGJU'))+' (last market quote)',ts,finite_change(row.get('change_pct')),high,low,'market session')
+    async def stars_reference(self):
+        # A dated third-party observation is not a live universal retail price.
+        data=await self.get('stars-fragment-reference','https://raw.githubusercontent.com/gift-club/telegram-gifts-dataset/main/data/stars-fragment.json',ttl=3600)
+        row=data['fragment']
+        ts=datetime.fromisoformat(row['checked']).replace(tzinfo=timezone.utc).timestamp()
+        return Quote(positive(row['usd_per_star']),'Gift Club dataset / Fragment (dated purchase reference)',ts)
     async def nob(self,code):
         if code not in COINS: raise ValueError('not crypto')
         sym=code.lower()
         data=await self.get(('nob',sym),'https://apiv2.nobitex.ir/market/stats',{'srcCurrency':sym,'dstCurrency':'rls'},ttl=15)
         row=data['stats'][sym+'-rls']
         # Nobitex market stats rls is IRR, not toman.
-        return Quote(positive(row['latest'])/10,'Nobitex (last trade; fetched)',time.time(),float(row['dayChange']) if row.get('dayChange') is not None else None)
+        hi,lo=optional_positive(row.get('dayHigh')),optional_positive(row.get('dayLow'))
+        return Quote(positive(row['latest'])/10,'Nobitex (last trade; fetched)',time.time(),finite_change(row.get('dayChange')),hi/10 if hi else None,lo/10 if lo else None,'24h')
     async def usd(self,code):
         if code=='USD': return Quote(D(1),'USD',time.time())
+        if code==STARS_CODE:
+            q=await self.stars_reference()
+            if time.time()-q.ts>7*86400 or q.ts>time.time()+300: raise ValueError('Stars reference is not recent')
+            return q
+        if code in ASSETS:
+            q=await self.asset(code)
+            if ASSETS[code][3]=='USD': return q
+            fx=await self.asset('USD_FREE')
+            return Quote(q.rate/fx.rate,q.source+' / USD free market (estimate)',min(q.ts,fx.ts))
         if code in ('IRR','IRT'):
             n,u=await asyncio.gather(self.nob('USDT'),self.usd('USDT'))
             return Quote(u.rate/n.rate/(10 if code=='IRR' else 1),'Nobitex USDT cross (estimate) + '+u.source,min(n.ts,u.ts))
@@ -136,33 +252,76 @@ class Market:
             data=await self.get(('kraken',pair),'https://api.kraken.com/0/public/Ticker',{'pair':pair},ttl=15)
             if data.get('error'): raise ValueError('Kraken unavailable')
             row=next(iter(data['result'].values()))
-            return Quote(positive(row['c'][0]),'Kraken (last trade; fetched)',time.time())
+            return Quote(positive(row['c'][0]),'Kraken (last trade; fetched)',time.time(),None,optional_positive(row['h'][1]),optional_positive(row['l'][1]),'24h')
     async def rate(self,a,b):
         if a==b: return Quote(D(1),'identity',time.time())
         if {a,b}=={'IRT','IRR'}: return Quote(D(10 if a=='IRT' else '0.1'),'unit conversion',time.time())
+        if a in ASSETS:
+            native=ASSETS[a][3]
+            if b==native or (native=='IRT' and b=='IRR'):
+                q=await self.asset(a); factor=D(10 if b=='IRR' else 1)
+                return Quote(q.rate*factor,q.source,q.ts,q.change,q.high*factor if q.high else None,q.low*factor if q.low else None,q.period)
+        if b in ASSETS and a==ASSETS[b][3]:
+            q=await self.asset(b)
+            return Quote(1/q.rate,q.source,q.ts)
         if a in COINS and b in ('IRT','IRR'):
             try:
                 q=await self.nob(a)
-                return Quote(q.rate*(10 if b=='IRR' else 1),q.source,q.ts,q.change)
+                factor=D(10 if b=='IRR' else 1)
+                return Quote(q.rate*factor,q.source,q.ts,q.change,q.high*factor if q.high else None,q.low*factor if q.low else None,q.period)
             except Exception: pass
         if b in COINS and a in ('IRT','IRR'):
             q=await self.rate(b,a)
             return Quote(1/q.rate,q.source,q.ts)
         x,y=await asyncio.gather(self.usd(a),self.usd(b))
-        return Quote(x.rate/y.rate,x.source+' / '+y.source,min(x.ts,y.ts),x.change if b=='USD' else None)
-    async def chart(self,a,b):
-        if a not in COINS: return []
+        return Quote(x.rate/y.rate,x.source+' / '+y.source,min(x.ts,y.ts),x.change if b=='USD' else None,x.high if b=='USD' else None,x.low if b=='USD' else None,x.period if b=='USD' else None)
+    async def chart(self,a,b,quote=None):
+        """Actual provider OHLC, in the same quote currency. No synthetic crosses."""
         try:
+            if a in ASSETS:
+                symbol,_,_,native,_=ASSETS[a]
+                if b!=native and not (native=='IRT' and b=='IRR'): return History()
+                data=await self.get(('daily',symbol),IRAN_FEED+'history/'+symbol+'.json',ttl=1800)
+                meta=data['meta']
+                if meta.get('currency')!=native or meta.get('interval')!='1d': return History()
+                candles=candle_rows(((r['t'],r['open'],r['high'],r['low'],r['close']) for r in data['data'][-60:] if r.get('origin')=='source' and not r.get('quality')),D(10 if b=='IRR' else 1))
+                if not candles or time.time()-candles[-1].ts>5*86400: return History()
+                return History(candles[-45:],'1D','Iran Market Data / '+str(meta.get('source','TGJU')),'daily')
+            if a not in COINS: return History()
             if b in ('IRT','IRR'):
+                if quote and not quote.source.startswith('Nobitex (last trade'): return History()
                 end=int(time.time())
-                data=await self.get(('chart-nob',a),'https://apiv2.nobitex.ir/market/udf/history',{'symbol':a+'IRT','resolution':'15','from':end-86400,'to':end},ttl=180)
-                if data.get('s')!='ok': return []
-                return [float(positive(x))*(10 if b=='IRR' else 1) for x in data['c']]
-            if b!='USD': return []
+                data=await self.get(('ohlc-nob',a),'https://apiv2.nobitex.ir/market/udf/history',{'symbol':a+'IRT','resolution':'15','from':end-86400,'to':end},ttl=120)
+                if data.get('s')!='ok': return History()
+                candles=candle_rows(zip(data['t'],data['o'],data['h'],data['l'],data['c']),D(10 if b=='IRR' else 1))
+                candles=tuple(c for c in candles if end-86400<=c.ts<=end and c.ts+900<=end)
+                if not candles or end-candles[-1].ts>3600: return History()
+                # Refuse a unit mismatch rather than guessing a rial/toman conversion.
+                if quote and not D('0.4')<=candles[-1].close/quote.rate<=D('2.5'): return History()
+                return History(candles[-96:],'15m','Nobitex','24h' if candles[-1].ts-candles[0].ts>=22*3600 else 'available')
+            if b!='USD': return History()
             cid=COINS[a][0]
-            data=await self.get(('chart-cg',cid),'https://api.coingecko.com/api/v3/coins/'+cid+'/market_chart',{'vs_currency':'usd','days':1},ttl=300,headers=self.cgheaders())
-            return [float(positive(p[1])) for p in data['prices']]
-        except Exception: return []
+            if not quote or 'CoinGecko' in quote.source:
+                try:
+                    data=await self.get(('ohlc-cg',cid),'https://api.coingecko.com/api/v3/coins/'+cid+'/ohlc',{'vs_currency':'usd','days':1},ttl=300,headers=self.cgheaders())
+                    candles=candle_rows((float(t)/1000,o,h,l,c) for t,o,h,l,c in data)
+                    now=time.time()
+                    candles=tuple(c for c in candles if now-86400<=c.ts<=now)
+                    if len(candles)>=2 and now-candles[-1].ts<=7200:
+                        return History(candles[-48:],'30m','CoinGecko','24h' if candles[-1].ts-candles[0].ts>=22*3600 else 'available')
+                except Exception: pass
+            pair=('XBT' if a=='BTC' else a)+'USD'
+            end=int(time.time())
+            data=await self.get(('ohlc-kraken',pair),'https://api.kraken.com/0/public/OHLC',{'pair':pair,'interval':15,'since':end-86400},ttl=120)
+            if data.get('error'): return History()
+            series=next(v for k,v in data['result'].items() if k!='last')
+            candles=candle_rows((row[0],row[1],row[2],row[3],row[4]) for row in series[:-1])
+            candles=tuple(c for c in candles if end-86400<=c.ts and c.ts+900<=end)
+            if not candles or end-candles[-1].ts>3600: return History()
+            return History(candles[-96:],'15m','Kraken','24h' if candles[-1].ts-candles[0].ts>=22*3600 else 'available')
+        except Exception:
+            return History()
+
 
 def fmt(x):
     x=D(x)
