@@ -72,7 +72,7 @@ def test_access_and_menu(tmp_path):
     tg=TG(); b=Bot(tg,Fake(),Store(tmp_path/'a.db'),[1]);
     def upd(u,kind='private'): return {'message':{'from':{'id':u},'chat':{'id':u,'type':kind},'text':'/start'}}
     run(b.handle(upd(2))); run(b.handle(upd(1,'group'))); assert not tg.calls
-    run(b.handle(upd(1))); assert 'VIPER CLOUD MANAGER' in tg.calls[-1][1]['text']; keyboard=tg.calls[-1][1]['reply_markup']['inline_keyboard']; assert any('IP' in x['text'] for row in keyboard for x in row); assert all(len(x['callback_data'].encode())<=64 for row in keyboard for x in row)
+    run(b.handle(upd(1))); assert '<b>VIPER CLOUD</b>' in tg.calls[-1][1]['text']; keyboard=tg.calls[-1][1]['reply_markup']['inline_keyboard']; assert any('IP' in x['text'] for row in keyboard for x in row); assert all(len(x['callback_data'].encode())<=64 for row in keyboard for x in row)
     run(b.handle({'callback_query':{'id':'a','from':{'id':1},'message':{'chat':{'id':1,'type':'private'},'message_id':7},'data':'invalid'}})); assert 'منقضی' in tg.calls[-1][1]['text']
 
 def test_backup(tmp_path):
