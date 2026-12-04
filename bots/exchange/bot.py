@@ -115,6 +115,10 @@ FIELDS={
  'gift_page':('صفحه گیفت‌ها','تعداد: {count} | صفحه {page} از {pages}'),
  'gift_empty':('گیفت موجود نیست','در حال حاضر گیفتی در دسترس نیست.'),
  'gift_footer':('پاورقی گیفت‌ها','قیمت فروش مجدد NFT با قیمت کاتالوگ فرق دارد.'),
+ 'gift_item':('قیمت هر گیفت','{name} · <b>{price} ⭐</b>'),
+ 'gift_remaining':('موجودی گیفت','موجودی: {count}'),
+ 'gift_upgrade':('ارتقای گیفت','ارتقا: {price} Stars'),
+ 'gift_id':('شناسه گیفت','ID: <code>{id}</code>'),
  'gifts_error':('خطای گیفت‌ها','فهرست رسمی گیفت‌ها فعلاً در دسترس نیست.'),
  'stars':('پیام استارز','{content}'),
  'stars_intro':('مقدمه استارز','⭐ <b>Telegram Stars</b>\n\nقیمت خرید به بسته، کشور و روش پرداخت بستگی دارد.'),
@@ -122,9 +126,19 @@ FIELDS={
  'stars_stale':('هشدار استارز','⚠️ این مشاهده قدیمی است و در تبدیل ارز استفاده نمی‌شود.'),
  'stars_error':('خطای استارز','نرخ مرجع قابل تأیید فعلاً در دسترس نیست.'),
  'nft':('پیام NFT','{content}'),
+ 'nft_title':('عنوان NFT','🎁 <b>{name} #{number}</b>'),
+ 'nft_model':('مدل NFT','مدل: {value}{rarity}'),
+ 'nft_symbol':('نماد NFT','نماد: {value}{rarity}'),
+ 'nft_backdrop':('پس‌زمینه NFT','پس‌زمینه: {value}{rarity}'),
+ 'nft_source':('منبع NFT','منبع: Telegram Bot API'),
+ 'nft_footer':('پاورقی NFT','قیمت بازار فروش مجدد در این API ارائه نمی‌شود.'),
  'nft_help':('راهنمای NFT','لینک کامل NFT تلگرام را بفرستید؛ مانند https://t.me/nft/PlushPepe-123'),
  'nft_error':('خطای NFT','اطلاعات NFT از API رسمی دریافت نشد.'),
  'collections':('پیام مجموعه‌ها','{content}'),
+ 'collection_title':('عنوان مجموعه‌ها','🎁 <b>مجموعه‌های کلکسیونی</b>'),
+ 'collection_intro':('توضیح مجموعه‌ها','اطلاعات ثبت‌شده، نه قیمت لحظه‌ای.'),
+ 'collection_item':('اطلاعات هر مجموعه','<b>{name}</b>\nتعداد ثبت‌شده: {issued} | تعداد گرفته‌شده: {captured}'),
+ 'inline_title':('عنوان جست‌وجوی Inline','{amount} {asset} = {price} {unit}'),
  'collections_empty':('مجموعه پیدا نشد','مجموعه‌ای با این نام پیدا نشد. نام انگلیسی را امتحان کنید.'),
  'collections_error':('خطای مجموعه‌ها','فهرست مجموعه‌ها فعلاً در دسترس نیست.'),
 }
@@ -247,7 +261,7 @@ def begin(**kwargs):
 def confirm():
     return menu([[('✅ ذخیره','txt:save:'+text_edit['nonce']),('لغو','txt:cancel')]])
 def sample():
-    return dict(emoji='💎',amount='1',asset='BTC',price='100,000',unit='تومان',direction='🟢',change='+2.00%',period='۲۴ ساعت',high='105,000',low='95,000',time='1405/09/13 | 12:00:00',header='💎 <b>1 BTC</b>',prices='💵 <b>100,000 تومان</b>',ranges='📊 سقف: 105,000 / کف: 95,000',clock='⚡ 12:00:00',notice='',sponsor='اسپانسر: @viperping',content='نمونه داده‌های واقعی اینجا قرار می‌گیرند.',count='10',page='1',pages='2')
+    return dict(emoji='💎',amount='1',asset='BTC',price='100,000',unit='تومان',direction='🟢',change='+2.00%',period='۲۴ ساعت',high='105,000',low='95,000',time='1405/09/13 | 12:00:00',header='💎 <b>1 BTC</b>',prices='💵 <b>100,000 تومان</b>',ranges='📊 سقف: 105,000 / کف: 95,000',clock='⚡ 12:00:00',notice='',sponsor='اسپانسر: @viperping',content='نمونه داده‌های واقعی اینجا قرار می‌گیرند.',count='10',page='1',pages='2',name='Sample',id='123',number='10',value='Sample',rarity=' (5%)',issued='100',captured='50')
 
 
 def is_admin_private(m):
@@ -377,14 +391,14 @@ async def gift_catalog(bot,page=0):
         icon=getattr(g.sticker,'emoji',None) or '🎁'
         label=getattr(g,'title',None) or getattr(g,'name',None) or icon
         if label!=icon: label=icon+' '+str(label)
-        lines.append(f'{esc(label)}  ·  <b>{g.star_count:,} ⭐</b>')
+        lines.append(tmpl('gift_item',dict(name=esc(label),price=f'{g.star_count:,}')))
         remaining=getattr(g,'remaining_count',None)
         upgrade=getattr(g,'upgrade_star_count',None)
         detail=[]
-        if remaining is not None: detail.append(f'موجودی: {remaining:,}')
-        if upgrade is not None: detail.append(f'ارتقا: {upgrade:,} Stars')
+        if remaining is not None: detail.append(tmpl('gift_remaining',dict(count=f'{remaining:,}')))
+        if upgrade is not None: detail.append(tmpl('gift_upgrade',dict(price=f'{upgrade:,}')))
         if detail: lines.append('  |  '.join(detail))
-        lines.append('ID: <code>'+esc(g.id)+'</code>')
+        lines.append(tmpl('gift_id',dict(id=esc(g.id))))
         lines.append('')
     if not gifts: lines.append(tmpl('gift_empty'))
     lines.append(tmpl('gift_footer'))
@@ -446,14 +460,14 @@ async def nft_info(m,slug):
             data=response.json()
         if not data.get('ok'): raise ValueError('gift lookup failed')
         g=data['result']
-        lines=['🎁 <b>'+esc(g.get('base_name',slug))+' #'+esc(g.get('number',''))+'</b>','']
-        for field,label in [('model','مدل'),('symbol','نماد'),('backdrop','پس‌زمینه')]:
+        lines=[tmpl('nft_title',dict(name=esc(g.get('base_name',slug)),number=esc(g.get('number','')))),'']
+        for field in ('model','symbol','backdrop'):
             obj=g.get(field,{})
             if isinstance(obj,dict):
                 val=obj.get('name')
                 rarity=obj.get('rarity_per_mille')
-                if val: lines.append(label+': '+esc(val)+(f' ({rarity/10:g}%)' if isinstance(rarity,int) else ''))
-        lines.extend(['','منبع: Telegram Bot API','قیمت بازار فروش مجدد در این API ارائه نمی‌شود.'])
+                if val: lines.append(tmpl('nft_'+field,dict(value=esc(val),rarity=f' ({rarity/10:g}%)' if isinstance(rarity,int) else '')))
+        lines.extend(['',tmpl('nft_source'),tmpl('nft_footer')])
         await public_send(m,'nft','\n'.join(lines),scope='nft',slug=slug)
     except Exception:
         await public_send(m,'nft_error',scope='nft',slug=slug)
@@ -470,12 +484,12 @@ async def collection_lookup(m,query):
         if not q: raise ValueError('empty search')
         matches=[x for x in rows if q in re.sub(r'[^a-z0-9]','',str(x.get('slug','')).lower()) or q in re.sub(r'[^a-z0-9]','',str(x.get('name','')).lower())][:8]
         if not matches: await public_send(m,'collections_empty'); return
-        lines=['🎁 <b>مجموعه‌های کلکسیونی</b>','اطلاعات ثبت‌شده، نه قیمت لحظه‌ای.','']
+        lines=[tmpl('collection_title'),tmpl('collection_intro'),'']
         buttons=[]
         for x in matches:
             slug=str(x.get('slug',''))
             if not re.fullmatch(r'[a-z0-9]+',slug): continue
-            lines.append(f'<b>{esc(x.get("name",slug))}</b>\nتعداد ثبت‌شده: {esc(x.get("issued","—"))} | {esc(x.get("captured","—"))}')
+            lines.append(tmpl('collection_item',dict(name=esc(x.get('name',slug)),issued=esc(x.get('issued','—')),captured=esc(x.get('captured','—')))))
             buttons.append([InlineKeyboardButton(text=str(x.get('name',slug))[:60],url='https://fragment.com/gifts/'+slug)])
         await public_send(m,'collections','\n\n'.join(lines),scope='collections',items=buttons)
     except Exception: await public_send(m,'collections_error')
@@ -697,7 +711,7 @@ async def inline(i:InlineQuery):
     if not req or not allowed(i.from_user.id): await i.answer([],cache_time=1,is_personal=True); return
     try:
         target,q,extra=await snapshot(req)
-        await i.answer([InlineQueryResultArticle(id=hashlib.sha256(i.query.encode()).hexdigest()[:32],title=f'{fmt(req.amount)} {req.base} = {fmt(req.amount*q.rate)} {target}',input_message_content=InputTextMessageContent(message_text=caption(req,target,q,extra,False),parse_mode='HTML'))],cache_time=10,is_personal=True)
+        await i.answer([InlineQueryResultArticle(id=hashlib.sha256(i.query.encode()).hexdigest()[:32],title=html.unescape(re.sub(r'<[^>]*>','',tmpl('inline_title',dict(amount=fmt(req.amount),asset=esc(req.base),price=fmt(req.amount*q.rate),unit=esc(target)),False)))[:256],input_message_content=InputTextMessageContent(message_text=caption(req,target,q,extra,False),parse_mode='HTML'))],cache_time=10,is_personal=True)
     except Exception: await i.answer([],cache_time=1,is_personal=True)
 async def catalog_loop():
     while True:
