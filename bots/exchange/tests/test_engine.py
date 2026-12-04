@@ -130,3 +130,75 @@ class DirectMarketTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await m.rate('BRENT','USD')).rate,Decimal(80))
             self.assertEqual((await m.rate('BRENT','IRT')).rate,Decimal(8000000))
         finally: await m.close()
+
+
+class AppearanceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import os, tempfile, importlib
+        from unittest.mock import patch
+        cls.tmp=tempfile.TemporaryDirectory()
+        with patch.dict(os.environ,{'BOT_TOKEN':'123456:TEST_TOKEN','ADMIN_ID':'1','DATA_DIR':cls.tmp.name}):
+            cls.bot=importlib.import_module('bot')
+    @classmethod
+    def tearDownClass(cls):
+        import asyncio
+        cls.bot.db.close()
+        asyncio.run(cls.bot.market.close())
+        cls.tmp.cleanup()
+
+    def test_quote_template_and_asset_emoji(self):
+        import json, time
+        from unittest.mock import patch
+        from engine import Quote, Request
+        b=self.bot
+        data={'text':'{emoji} {asset}: {price} {unit}','entities':[]}
+        settings={'text_quote':json.dumps(data),'asset_emoji_BTC':json.dumps({'id':'123456789','fallback':'💎'})}
+        with patch.object(b,'setting',side_effect=lambda k,d='':settings.get(k,d)):
+            q=Quote(Decimal('100000'),'fixture',time.time())
+            req=Request(Decimal(2),'BTC','IRT')
+            self.assertIn('<tg-emoji emoji-id="123456789">💎</tg-emoji>',b.caption(req,'IRT',q,[]))
+            self.assertIn('200,000 تومان',b.caption(req,'IRT',q,[]))
+            self.assertNotIn('tg-emoji',b.caption(req,'IRT',q,[],False))
+
+    def test_template_preserves_utf16_entities(self):
+        import json
+        from unittest.mock import patch
+        b=self.bot
+        data={'text':'💎 {price}','entities':[{'type':'custom_emoji','offset':0,'length':2,'custom_emoji_id':'123456789'},{'type':'bold','offset':3,'length':7}]}
+        with patch.object(b,'setting',side_effect=lambda k,d='':json.dumps(data) if k=='text_price' else d):
+            value=b.tmpl('price',{'price':'123'})
+            self.assertIn('emoji-id="123456789"',value)
+            self.assertIn('<b>123</b>',value)
+            self.assertNotIn('tg-emoji',b.tmpl('price',{'price':'123'},False))
+
+    def test_button_layout_and_empty_override(self):
+        import json
+        from unittest.mock import patch
+        b=self.bot
+        items=[dict(label='Oil',action='quote:BRENT',row=2,style='success',emoji_id='123456789',fallback='🛢️'),
+               dict(label='Refresh',action='refresh',row=1,style='primary')]
+        with patch.object(b,'setting',side_effect=lambda k,d='':json.dumps(items) if k=='buttons_quote' else d):
+            kb=b.public_keyboard('quote','examplebot',key='abc')
+            self.assertEqual(kb.inline_keyboard[0][0].callback_data,'r:abc')
+            self.assertEqual(kb.inline_keyboard[1][0].callback_data,'q:BRENT')
+            self.assertEqual(kb.inline_keyboard[1][0].icon_custom_emoji_id,'123456789')
+            self.assertIsNone(b.public_keyboard('quote','examplebot',False,key='abc').inline_keyboard[1][0].icon_custom_emoji_id)
+        with patch.object(b,'setting',side_effect=lambda k,d='':'[]' if k=='buttons_quote' else d):
+            self.assertIsNone(b.public_keyboard('quote','examplebot',key='abc'))
+        self.assertFalse(b.valid_action('refresh','welcome'))
+        self.assertFalse(b.valid_action('url:javascript:alert(1)','quote'))
+        self.assertTrue(b.valid_action('quote:BRENT','welcome'))
+
+    def test_default_caption_has_real_values(self):
+        import time
+        from unittest.mock import patch
+        from engine import Quote, Request
+        b=self.bot
+        with patch.object(b,'setting',side_effect=lambda k,d='':d):
+            q=Quote(Decimal(100000),'fixture',time.time(),high=Decimal(105000),low=Decimal(95000))
+            text=b.caption(Request(Decimal(1),'USD'),'IRT',q,[])
+            self.assertIn('100,000',text)
+            self.assertIn('105,000',text)
+            self.assertIn('@viperping',text)
+            self.assertNotIn(r'\n',text)
