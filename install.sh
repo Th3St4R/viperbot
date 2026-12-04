@@ -13,7 +13,9 @@ flock -n 8 || { echo 'Another ViperBot manager is running.'; exit 1; }
 TMP=$(mktemp -d)
 trap 'rm -rf -- "$TMP"' EXIT
 source_tree(){
-  [[ -d "$TMP/repo/.git" ]] && return 0
+  # Every management action must use a fresh checkout, including retries.
+  # TMP is a private directory created by mktemp for this manager session.
+  rm -rf -- "$TMP/repo" || return 1
   if ! command -v git >/dev/null; then
     apt-get update && apt-get install -y git ca-certificates || return 1
   fi
