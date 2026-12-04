@@ -1,0 +1,17 @@
+name: Verify ViperBot
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: bash -n install.sh && bash -n bots/cloud-manager/install.sh && bash -n bots/exchange/install.sh
+      - run: python -m pip install -r bots/cloud-manager/requirements.txt -r bots/cloud-manager/requirements-dev.txt
+      - run: python -m pytest -q
+        working-directory: bots/cloud-manager
+      - run: python -m pip install -r bots/exchange/requirements.txt
+      - run: python -m unittest discover -s tests
+        working-directory: bots/exchange
