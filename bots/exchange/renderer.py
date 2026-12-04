@@ -134,4 +134,8 @@ def render(base,target,quote,points,brand='Viper Exchange'):
     stamp=datetime.fromtimestamp(quote.ts,timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
     d.text((105,868),stamp,font=font(19),fill=muted)
     d.text((1190,868),brand.upper(),font=fit(d,brand.upper(),600,23),fill=ink,anchor='ra')
-    out=BytesIO(); im.save(out,format='PNG',optimize=True); return out.getvalue()
+    # Prominent channel watermark in the left footer, away from the asset art.
+    d.rounded_rectangle((105,910,610,986),radius=18,fill='#111827')
+    d.text((357,948),'@viperping',font=font(43,True),fill='#FFFFFF',anchor='mm')
+    # Telegram recompresses photos anyway; JPEG avoids slow PNG optimization.
+    out=BytesIO(); im.save(out,format='JPEG',quality=92,subsampling=0); return out.getvalue()

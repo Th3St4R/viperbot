@@ -31,7 +31,7 @@ class Units(unittest.IsolatedAsyncioTestCase):
 
 class NewMarkets(unittest.IsolatedAsyncioTestCase):
     def test_asset_aliases(self):
-        for text,code in [('۲ گرم طلا','GOLD18'),('طلای ۲۴ عیار','GOLD24'),('سکه امامی','EMAMI'),('ربع سکه','QUARTER'),('نقره','SILVER999'),('انس نقره','XAG'),('۱۰۰ استارز','XTR')]:
+        for text,code in [('۲ گرم طلا','GOLD18'),('طلای ۲۴ عیار','GOLD24'),('سکه امامی','EMAMI'),('ربع سکه','QUARTER'),('نقره','SILVER999'),('انس نقره','XAG'),('۱۰۰ استارز','XTR'),('نفت','BRENT'),('۲ بشکه نفت','BRENT')]:
             self.assertEqual(parse(text).base,code)
     async def test_native_assets(self):
         import time
@@ -61,6 +61,7 @@ class NewMarkets(unittest.IsolatedAsyncioTestCase):
         q=Quote(Decimal(12),'fixture',200,1.0)
         im=Image.open(BytesIO(render('BTC','USD',q,History(bars,'15m','fixture','available'))))
         self.assertEqual(im.size,(1800,1012))
+        self.assertEqual(im.format,'JPEG')
         self.assertNotEqual(theme('BTC'),theme('ETH'))
         self.assertNotEqual(theme('GOLD18'),theme('SILVER999'))
     async def test_chart_no_synthetic(self):
@@ -111,3 +112,21 @@ class ArtworkTests(unittest.TestCase):
             self.assertEqual(card_key(base),key)
         self.assertNotEqual(blank_card('GOLD').tobytes(),blank_card('COIN').tobytes())
         blank_card.cache_clear()
+
+class DirectMarketTests(unittest.IsolatedAsyncioTestCase):
+    async def test_free_fx_and_oil(self):
+        import time
+        from unittest.mock import AsyncMock
+        m=Market()
+        try:
+            now=time.time()
+            m.market_rows=AsyncMock(return_value={
+                'USD_IRR_FREE':{'currency':'IRT','unit':'unit','unit_size':1,'price':100000,'high':105000,'low':99000,'timestamp':now,'source':'TGJU'},
+                'BRENT_USD':{'currency':'USD','unit':'barrel','unit_size':1,'price':80,'high':82,'low':78,'timestamp':now,'source':'TGJU'},
+            })
+            q=await m.rate('USD','IRT')
+            self.assertEqual((q.rate,q.high,q.low),(Decimal(100000),Decimal(105000),Decimal(99000)))
+            self.assertEqual((await m.rate('USD','IRR')).rate,Decimal(1000000))
+            self.assertEqual((await m.rate('BRENT','USD')).rate,Decimal(80))
+            self.assertEqual((await m.rate('BRENT','IRT')).rate,Decimal(8000000))
+        finally: await m.close()

@@ -38,12 +38,13 @@ ASSETS = {
  'XAG': ('SILVER','Silver / troy oz','انس نقره|اونس نقره|انس جهانی نقره','USD','troy_ounce'),
  'XPT': ('PLATINUM','Platinum / troy oz','پلاتین|انس پلاتین|اونس پلاتین','USD','troy_ounce'),
  'XPD': ('PALLADIUM','Palladium / troy oz','پالادیوم|انس پالادیوم','USD','troy_ounce'),
- 'BRENT': ('BRENT_USD','Brent oil / barrel','نفت برنت|بشکه نفت برنت','USD','barrel'),
+ 'BRENT': ('BRENT_USD','Brent oil / barrel','نفت برنت|نفت|بشکه نفت|بشکه نفت برنت|قیمت نفت|oil|brent oil','USD','barrel'),
  'USD_FREE': ('USD_IRR_FREE','US Dollar / free market','دلار بازار آزاد|دلار آزاد','IRT','unit'),
  'EUR_FREE': ('EUR_IRR_FREE','Euro / free market','یورو بازار آزاد|یورو آزاد','IRT','unit'),
  'GBP_FREE': ('GBP_IRR_FREE','British Pound / free market','پوند بازار آزاد|پوند آزاد','IRT','unit'),
 }
 STARS_CODE='XTR'
+FREE_FX={'USD':'USD_FREE','EUR':'EUR_FREE','GBP':'GBP_FREE'}
 
 ALIASES = {}
 def norm(s):
@@ -165,7 +166,7 @@ def positive(v):
 
 class Market:
     def __init__(self):
-        self.http=httpx.AsyncClient(timeout=10,limits=httpx.Limits(max_connections=15),headers={'User-Agent':'ViperExchange/1.0'})
+        self.http=httpx.AsyncClient(timeout=httpx.Timeout(5.0,connect=3.0),limits=httpx.Limits(max_connections=15),headers={'User-Agent':'ViperExchange/1.0'})
         self.cache={}; self.locks={}; self.sem=asyncio.Semaphore(8)
     async def close(self): await self.http.aclose()
     async def get(self,key,url,params=None,ttl=30,headers=None):
@@ -241,6 +242,11 @@ class Market:
             fx=await self.asset('USD_FREE')
             return Quote(q.rate/fx.rate,q.source+' / USD free market (estimate)',min(q.ts,fx.ts))
         if code in ('IRR','IRT'):
+            try:
+                q=await self.asset('USD_FREE')
+                return Quote(D(1)/q.rate/(10 if code=='IRR' else 1),q.source,q.ts)
+            except (httpx.HTTPError,KeyError,ValueError,TypeError,InvalidOperation):
+                pass
             n,u=await asyncio.gather(self.nob('USDT'),self.usd('USDT'))
             return Quote(u.rate/n.rate/(10 if code=='IRR' else 1),'Nobitex USDT cross (estimate) + '+u.source,min(n.ts,u.ts))
         if code in FIAT:
@@ -272,6 +278,17 @@ class Market:
     async def rate(self,a,b):
         if a==b: return Quote(D(1),'identity',time.time())
         if {a,b}=={'IRT','IRR'}: return Quote(D(10 if a=='IRT' else '0.1'),'unit conversion',time.time())
+        if a in FREE_FX and b in ('IRT','IRR'):
+            try:
+                return await self.rate(FREE_FX[a],b)
+            except (httpx.HTTPError,KeyError,ValueError,TypeError,InvalidOperation):
+                pass
+        if b in FREE_FX and a in ('IRT','IRR'):
+            try:
+                q=await self.rate(FREE_FX[b],a)
+                return Quote(1/q.rate,q.source,q.ts)
+            except (httpx.HTTPError,KeyError,ValueError,TypeError,InvalidOperation):
+                pass
         if a in ASSETS:
             native=ASSETS[a][3]
             if b==native or (native=='IRT' and b=='IRR'):
@@ -290,10 +307,13 @@ class Market:
             q=await self.rate(b,a)
             return Quote(1/q.rate,q.source,q.ts)
         x,y=await asyncio.gather(self.usd(a),self.usd(b))
-        return Quote(x.rate/y.rate,x.source+' / '+y.source,min(x.ts,y.ts),x.change if b=='USD' else None,x.high if b=='USD' else None,x.low if b=='USD' else None,x.period if b=='USD' else None)
+        return Quote(x.rate/y.rate,x.source+' / '+y.source+(' (estimate)' if b!='USD' else ''),min(x.ts,y.ts),x.change if b=='USD' else None,x.high if b=='USD' else None,x.low if b=='USD' else None,x.period if b=='USD' else None)
     async def chart(self,a,b,quote=None):
         """Actual provider OHLC, in the same quote currency. No synthetic crosses."""
         try:
+            if a in FREE_FX and b in ('IRT','IRR'):
+                if quote and 'Iran Market Data' not in quote.source: return History()
+                a=FREE_FX[a]
             if a in ASSETS:
                 symbol,_,_,native,_=ASSETS[a]
                 if b!=native and not (native=='IRT' and b=='IRR'): return History()

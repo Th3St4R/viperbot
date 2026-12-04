@@ -12,7 +12,7 @@ from aiogram.types import (Message, CallbackQuery, InlineQuery, InlineQueryResul
     InputMediaPhoto, MessageEntity)
 from aiogram.exceptions import TelegramBadRequest
 import jdatetime
-from engine import Market, parse, fmt, Request, ASSETS, COINS, STARS_CODE, with_chart_range
+from engine import Market, parse, fmt, Request, ASSETS, COINS, STARS_CODE, History, with_chart_range
 from renderer import render
 
 TOKEN=os.environ['BOT_TOKEN']; ADMIN=int(os.environ['ADMIN_ID'])
@@ -97,7 +97,7 @@ def is_admin_private(m):
     return isinstance(m,Message) and m.chat.type=='private' and m.chat.id==ADMIN
 
 async def send_welcome(m,bot,preview=None):
-    me=await bot.get_me()
+    me=await bot.me()
     try:
         payload=text_payload('welcome') if preview is None else preview
         await m.answer(**payload,reply_markup=welcome_keyboard(me.username))
@@ -129,14 +129,21 @@ def asset_name(code):
         return ASSETS[code][2].split('|')[0]
     return 'Telegram Stars' if code==STARS_CODE else code
 
+async def optional_market(awaitable, timeout, fallback=None):
+    try:
+        return await asyncio.wait_for(awaitable,timeout)
+    except Exception:
+        return fallback
+
 async def snapshot(req):
-    target=req.target or 'IRT'
-    q=await market.rate(req.base,target)
-    extra=[]
+    # USD-native commodities must remain available even if local FX is down.
+    target=req.target or ('USD' if req.base in ASSETS and ASSETS[req.base][3]=='USD' else 'IRT')
+    secondary='IRT' if target=='USD' else 'USD'
     if not req.target and req.base!='USD':
-        try: extra.append(('USD',await market.rate(req.base,'USD')))
-        except Exception: pass
-    return target,q,extra
+        q,other=await asyncio.gather(asyncio.wait_for(market.rate(req.base,target),10),
+            optional_market(market.rate(req.base,secondary),2.5))
+        return target,q,[(secondary,other)] if other is not None else []
+    return target,await asyncio.wait_for(market.rate(req.base,target),10),[]
 
 def caption(req,target,q,extra,premium=True):
     stamp=jdatetime.datetime.fromgregorian(datetime=datetime.fromtimestamp(q.ts,ZoneInfo('Asia/Tehran'))).strftime('%Y/%m/%d | %H:%M:%S')
@@ -154,29 +161,30 @@ def caption(req,target,q,extra,premium=True):
     for code,x in [(target,q),*extra]:
         if x.high is not None and x.low is not None and x.high>=x.low>0:
             label='جلسه بازار' if x.period=='market session' else 'بازه نمودار' if x.period and 'chart' in x.period else '۲۴ ساعت'
-            ranges.append(f'<b>{esc(unit_name(code))}</b> · {label}\n↑ {fmt(x.high)}  /  ↓ {fmt(x.low)}')
-        else:
-            ranges.append(f'<b>{esc(unit_name(code))}</b>\nداده معتبر سقف و کف موجود نیست.')
-    lines.extend(['','<blockquote>↗️ <b>High &amp; Low</b> 📉\\n<i>قیمت هر واحد</i>\\n\\n'+'\n\n'.join(ranges)+'</blockquote>'])
-    reference=any('estimate' in x.source or 'reference' in x.source or 'dated purchase' in x.source for _,x in [(target,q),*extra])
-    last_market='last market quote' in q.source
-    label='  ·  نرخ مرجع' if reference else '  ·  آخرین ثبت بازار' if last_market else ''
-    lines.extend(['',f'{emoji("time","⚡",premium)} {stamp}{label}'])
-    lines.extend(['','اسپانسر: @viperping'])
+            ranges.append(f'<b>{esc(unit_name(code))}</b> · {label}\n🔺 سقف: <b>{fmt(x.high)}</b>\n🔻 کف: <b>{fmt(x.low)}</b>')
+    if ranges:
+        lines.extend(['','<blockquote>📊 <b>سقف و کف قیمت هر واحد</b>\n\n'+'\n\n'.join(ranges)+'</blockquote>'])
+    lines.extend(['',f'{emoji("time","⚡",premium)} \u2066{stamp}\u2069'])
+    if any('estimate' in x.source for _,x in [(target,q),*extra]):
+        lines.append('<i>قیمت برآوردی بر اساس تبدیل نرخ‌ها</i>')
+    if any('dated purchase' in x.source for _,x in [(target,q),*extra]):
+        lines.append('<i>بر اساس آخرین قیمت خرید ثبت‌شده، نه قیمت لحظه‌ای</i>')
+    lines.extend(['','اسپانسر: \u2066<a href="https://t.me/viperping"><b>@viperping</b></a>\u2069'])
     return '\n'.join(lines)
 
 async def produce(req):
     async with work:
         target,q,extra=await snapshot(req)
-        primary=await market.chart(req.base,target,q)
-        q=with_chart_range(q,primary)
-        image_target,image_quote,history=target,q,primary
+        pairs=[(target,q),*extra]
+        histories=await asyncio.gather(*(optional_market(market.chart(req.base,code,x),2.5,History()) for code,x in pairs))
+        q=with_chart_range(q,histories[0])
+        image_target,image_quote,history=target,q,histories[0]
         if extra:
             code,x=extra[0]
-            other=await market.chart(req.base,code,x)
+            other=histories[1]
             x=with_chart_range(x,other)
             extra[0]=(code,x)
-            if other and (req.base in COINS or not primary):
+            if other and (req.base in COINS or not history):
                 image_target,image_quote,history=code,x,other
         pic=await asyncio.to_thread(render,req.base,image_target,image_quote,history,setting('brand',BRAND))
         return target,q,extra,pic
@@ -440,11 +448,11 @@ async def quote_message(m:Message,bot:Bot):
 async def send_quote(m:Message,bot:Bot,req):
     try:
         target,q,extra,pic=await produce(req)
-        me=await bot.get_me(); key=remember(req); kb=keyboard(key,me.username)
+        me=await bot.me(); key=remember(req); kb=keyboard(key,me.username)
         try:
-            await m.reply_photo(BufferedInputFile(pic,'viper-rate.png'),caption=caption(req,target,q,extra),parse_mode='HTML',reply_markup=kb)
+            await m.reply_photo(BufferedInputFile(pic,'viper-rate.jpg'),caption=caption(req,target,q,extra),parse_mode='HTML',reply_markup=kb)
         except TelegramBadRequest:
-            await m.reply_photo(BufferedInputFile(pic,'viper-rate.png'),caption=caption(req,target,q,extra,False),parse_mode='HTML',reply_markup=keyboard(key,me.username,False))
+            await m.reply_photo(BufferedInputFile(pic,'viper-rate.jpg'),caption=caption(req,target,q,extra,False),parse_mode='HTML',reply_markup=keyboard(key,me.username,False))
     except Exception as e:
         logging.warning('Quote failed: %s',type(e).__name__)
         if req.base==STARS_CODE or req.target==STARS_CODE:
@@ -459,8 +467,8 @@ async def refresh(c:CallbackQuery,bot:Bot):
     if not allowed(c.from_user.id): await c.answer('کمی صبر کنید'); return
     await c.answer('در حال بروزرسانی')
     try:
-        req=item[0]; target,q,extra,pic=await produce(req); me=await bot.get_me()
-        await c.message.edit_media(InputMediaPhoto(media=BufferedInputFile(pic,'rate.png'),caption=caption(req,target,q,extra,False),parse_mode='HTML'),reply_markup=keyboard(c.data[2:],me.username,False))
+        req=item[0]; target,q,extra,pic=await produce(req); me=await bot.me()
+        await c.message.edit_media(InputMediaPhoto(media=BufferedInputFile(pic,'rate.jpg'),caption=caption(req,target,q,extra,False),parse_mode='HTML'),reply_markup=keyboard(c.data[2:],me.username,False))
     except Exception as e: logging.warning('Refresh failed: %s',type(e).__name__)
 @dp.inline_query()
 async def inline(i:InlineQuery):
