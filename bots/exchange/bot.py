@@ -1,4 +1,4 @@
-import asyncio, hashlib, html, logging, os, sqlite3, time
+import asyncio, hashlib, html, logging, os, sqlite3, time, json, secrets
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from collections import OrderedDict
@@ -8,7 +8,7 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.types import (Message, CallbackQuery, InlineQuery, InlineQueryResultArticle,
     InputTextMessageContent, InlineKeyboardMarkup, InlineKeyboardButton, BufferedInputFile,
-    InputMediaPhoto)
+    InputMediaPhoto, MessageEntity)
 from aiogram.exceptions import TelegramBadRequest
 import jdatetime
 from engine import Market, parse, fmt, Request
@@ -25,6 +25,7 @@ db.execute('CREATE TABLE IF NOT EXISTS requests (id INTEGER PRIMARY KEY, ts REAL
 db.commit()
 market=Market(); dp=Dispatcher()
 recent=OrderedDict(); limits=OrderedDict(); work=asyncio.Semaphore(4)
+text_edit={}
 
 def setting(k,default=''):
     row=db.execute('SELECT value FROM settings WHERE key=?',(k,)).fetchone()
@@ -57,17 +58,47 @@ def styled_button(text, fallback, *, style=None, icon=None, premium=True, **acti
 
 def welcome_text(premium=True):
     return (
-        f'{emoji("brand","🐍",premium)} <b>{esc(setting("brand",BRAND))}</b>\n'
-        '<i>SMART CURRENCY CONVERTER</i>\n\n'
-        '<b>به وایپر اکسچنج خوش آمدید!</b>\n\n'
-        'دستیار شما برای مشاهده نرخ و تبدیل ارزهای جهانی و دیجیتال.\n\n'
-        f'{emoji("money","💱",premium)} <b>چطور استفاده کنیم؟</b>\n'
-        'درخواست خود را به فارسی یا انگلیسی بنویسید:\n\n'
-        '<blockquote>۱۲ تتر\n۱ دلار بیتکوین\n۱ بیتکوین ریال عربستان\n'
-        '۱ میلیون تومان تتر\n100 USD to BTC</blockquote>\n\n'
-        f'{emoji("time","⚡",premium)} ساده، سریع و بدون منوهای پیچیده.\n\n'
-        '<b>اسپانسر:</b> @viperping'
+        f'{emoji("brand","🐍",premium)} <b>{esc(setting("brand",BRAND))}</b>\n\n'
+        '<b>با ما قیمت همه چیز کف دستته. 😎</b>\n\n'
+        '<blockquote>💰 <b>ارزهای دیجیتال:</b> از بیت‌کوین و اتریوم...\n'
+        '💵 <b>ارز کشورها:</b> دلار، یورو، پوند و...\n'
+        '🎁 <b>گیفت و NFT:</b> هنوز در دسترس نیست.</blockquote>\n\n'
+        '<b>چرا ما؟ چون...</b> 🤔\n\n'
+        '<blockquote>⚡️ <b>سرعت!</b> استعلام آسان و سریع.\n'
+        '🎯 <b>نرخ‌های به‌روز!</b> همراه با منبع و زمان دریافت.\n'
+        '📈 <b>نمودار قیمت!</b> روند بازار را بررسی کن.</blockquote>\n\n'
+        'می‌تونی ربات رو به گروهت اضافه کنی یا توی پیوی ازش استفاده کنی!\n\n'
+        'اسپانسر: @viperping'
     )
+
+def text_payload(key,premium=True):
+    raw=setting('text_'+key)
+    if not raw:
+        if key=='welcome': return {'text':welcome_text(premium),'parse_mode':'HTML'}
+        return {'text':'Sponsored by Viper Ping'}
+    data=json.loads(raw)
+    ents=[MessageEntity.model_validate(e) for e in data['entities'] if premium or e['type']!='custom_emoji']
+    return {'text':data['text'],'entities':ents}
+
+def text_menu():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text='✏️ ویرایش خوش‌آمدگویی',callback_data='txt:edit:welcome')],
+        [InlineKeyboardButton(text='نمایش متن فعلی',callback_data='txt:view:welcome')],
+        [InlineKeyboardButton(text='بازگردانی متن پیش‌فرض',callback_data='txt:reset:welcome')],
+        [InlineKeyboardButton(text='لغو',callback_data='txt:cancel')]
+    ])
+
+def is_admin_private(m):
+    return isinstance(m,Message) and m.chat.type=='private' and m.chat.id==ADMIN
+
+async def send_welcome(m,bot,preview=None):
+    me=await bot.get_me()
+    try:
+        payload=text_payload('welcome') if preview is None else preview
+        await m.answer(**payload,reply_markup=welcome_keyboard(me.username))
+    except TelegramBadRequest:
+        if preview is not None: raise
+        await m.answer(**text_payload('welcome',False),reply_markup=welcome_keyboard(me.username,False))
 
 def welcome_keyboard(username,premium=True):
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -118,11 +149,8 @@ def remember(req):
 
 @dp.message(Command('start','help'))
 async def start(m:Message,bot:Bot):
-    me=await bot.get_me()
-    try:
-        await m.answer(welcome_text(),parse_mode='HTML',reply_markup=welcome_keyboard(me.username))
-    except TelegramBadRequest:
-        await m.answer(welcome_text(False),parse_mode='HTML',reply_markup=welcome_keyboard(me.username,False))
+    if m.chat.type=='private' and m.from_user and m.from_user.id==ADMIN: text_edit.clear()
+    await send_welcome(m,bot)
 
 @dp.callback_query(F.data.in_({'w:usd','w:btc'}))
 async def welcome_quote(c:CallbackQuery,bot:Bot):
@@ -142,7 +170,7 @@ async def admin(m:Message):
     if not m.from_user or m.from_user.id!=ADMIN or m.chat.type!='private': return
     users=db.execute('SELECT count(*) FROM users').fetchone()[0]
     requests=db.execute('SELECT count(*) FROM requests WHERE ts>?',(time.time()-86400,)).fetchone()[0]
-    await m.answer(f'Viper Exchange • Admin\nUsers: {users}\n24h requests: {requests}\n\n/setbrand نام\n/setsponsor https://t.me/...\n/setad متن تبلیغ\n/setemoji brand|coin|money|time ID (0 = reset)\n/emojiid (reply to custom emoji)\n/health')
+    await m.answer(f'Viper Exchange • Admin\nUsers: {users}\n24h requests: {requests}\n\n/setbrand نام\n/setsponsor https://t.me/...\n/setad متن تبلیغ\n/setemoji brand|coin|money|time ID (0 = reset)\n/emojiid (reply to custom emoji)\n/texts مدیریت متن‌ها\n/health',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='✏️ مدیریت متن‌ها',callback_data='txt:menu')]]))
 @dp.message(Command('setbrand','setsponsor','setad','setemoji','emojiid','health'))
 async def config(m:Message):
     if not m.from_user or m.from_user.id!=ADMIN or m.chat.type!='private': return
@@ -167,8 +195,63 @@ async def config(m:Message):
         if not 1<=len(value)<=60: await m.answer('1–60 characters'); return
         save('brand' if cmd=='/setbrand' else 'sponsor_text',value)
     await m.answer('✅ ذخیره شد')
+@dp.message(Command('texts'))
+async def texts(m:Message):
+    if not is_admin_private(m) or not m.from_user or m.from_user.id!=ADMIN: return
+    text_edit.clear()
+    await m.answer('مدیریت متن‌ها\n\nمتن را با قالب‌بندی و ایموجی دلخواه خود در تلگرام ارسال کنید.',reply_markup=text_menu())
+
+@dp.callback_query(F.data.startswith('txt:'))
+async def text_action(c:CallbackQuery,bot:Bot):
+    if c.from_user.id!=ADMIN or not is_admin_private(c.message):
+        await c.answer('دسترسی غیرمجاز',show_alert=True); return
+    await c.answer()
+    m=c.message; action=c.data
+    if action=='txt:menu':
+        text_edit.clear()
+        await m.answer('مدیریت متن‌ها',reply_markup=text_menu()); return
+    if action=='txt:cancel':
+        text_edit.clear()
+        await m.answer('ویرایش لغو شد.',reply_markup=text_menu()); return
+    if action=='txt:view:welcome':
+        await send_welcome(m,bot); return
+    if action in ('txt:edit:welcome','txt:reset:welcome'):
+        nonce=secrets.token_urlsafe(10)
+        text_edit.clear()
+        text_edit.update({'expires':time.monotonic()+900,'nonce':nonce,'stage':'input' if action.startswith('txt:edit') else 'reset'})
+        if text_edit['stage']=='input':
+            await m.answer('متن جدید خوش‌آمدگویی را به‌صورت یک پیام بفرستید.\n\nBold، نقل‌قول، لینک و ایموجی پرمیوم را مستقیماً در تلگرام انتخاب کنید.',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='لغو',callback_data='txt:cancel')]]))
+        else:
+            await m.answer('متن سفارشی حذف و متن پیش‌فرض فعال شود؟',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='تأیید بازگردانی',callback_data='txt:save:'+nonce),InlineKeyboardButton(text='لغو',callback_data='txt:cancel')]]))
+        return
+    if action.startswith('txt:save:'):
+        if (time.monotonic()>text_edit.get('expires',0) or action.split(':')[-1]!=text_edit.get('nonce') or text_edit.get('stage') not in ('preview','reset')):
+            await m.answer('این تأیید منقضی شده است. /texts را بزنید.'); return
+        value='' if text_edit['stage']=='reset' else json.dumps(text_edit['draft'],ensure_ascii=False)
+        save('text_welcome',value)
+        text_edit.clear()
+        await m.answer('✅ متن ذخیره شد. از این پس در /start نمایش داده می‌شود.',reply_markup=text_menu())
+
+async def capture_text(m,bot):
+    if not is_admin_private(m) or not m.from_user or m.from_user.id!=ADMIN or text_edit.get('stage')!='input': return False
+    if time.monotonic()>text_edit.get('expires',0):
+        text_edit.clear(); await m.answer('زمان ویرایش پایان یافت. /texts را بزنید.'); return True
+    if not m.text or not m.text.strip() or len(m.text.encode('utf-16-le'))//2>3500:
+        await m.answer('یک پیام متنی حداکثر ۳۵۰۰ کاراکتری بفرستید.'); return True
+    # Retain exact offsets (Telegram counts UTF-16), including custom emojis.
+    data={'text':m.text,'entities':[e.model_dump(mode='json',exclude_none=True) for e in (m.entities or [])]}
+    payload={'text':data['text'],'entities':m.entities or []}
+    try:
+        await send_welcome(m,bot,preview=payload)
+    except TelegramBadRequest:
+        await m.answer('تلگرام پیش‌نمایش را نپذیرفت. مجوز ایموجی پرمیوم یا قالب‌بندی را بررسی کنید و متن را دوباره بفرستید.'); return True
+    text_edit.update({'draft':data,'stage':'preview'})
+    await m.answer('پیش‌نمایش بالا را ذخیره می‌کنید؟',reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='✅ ذخیره',callback_data='txt:save:'+text_edit['nonce']),InlineKeyboardButton(text='لغو',callback_data='txt:cancel')]]))
+    return True
+
 @dp.message(F.text)
 async def quote_message(m:Message,bot:Bot):
+    if await capture_text(m,bot): return
     req=parse(m.text)
     if not req or not m.from_user or m.from_user.is_bot or not allowed(m.from_user.id): return
     track(m.from_user.id)
