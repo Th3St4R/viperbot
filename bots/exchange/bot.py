@@ -118,7 +118,7 @@ def welcome_keyboard(username,premium=True):
 def keyboard(key,username,premium=True):
     return InlineKeyboardMarkup(inline_keyboard=[
         [styled_button(setting('sponsor_text','Viper Ping | سرویس پرسرعت و پایدار'),'🐍',style='success',icon='brand',premium=premium,url=setting('sponsor',os.getenv('SPONSOR','https://t.me/viperping')))],
-        [styled_button('به‌روزرسانی','🔄',style='primary',icon='time',premium=premium,callback_data='r:'+key),InlineKeyboardButton(text='پشتیبانی',url=os.getenv('SUPPORT','https://t.me/vipersupp'))],
+        [styled_button('به‌روزرسانی','🔄',style='primary',icon='time',premium=premium,callback_data='r:'+key)],
         [InlineKeyboardButton(text='➕ افزودن به گروه',url='https://t.me/'+username+'?startgroup=true')]
     ])
 def unit_name(code):
@@ -158,12 +158,10 @@ def caption(req,target,q,extra,premium=True):
         else:
             ranges.append(f'<b>{esc(unit_name(code))}</b>\nداده معتبر سقف و کف موجود نیست.')
     lines.extend(['','<blockquote>↗️ <b>High &amp; Low</b> 📉\\n<i>قیمت هر واحد</i>\\n\\n'+'\n\n'.join(ranges)+'</blockquote>'])
-    lines.extend(['',f'{emoji("time","⚡",premium)} {stamp}',
-                  f'منبع: {esc(q.source)}'])
-    if extra:
-        lines.append('منبع دلار: '+esc(extra[0][1].source))
-    if req.base==STARS_CODE or 'estimate' in q.source or 'reference' in q.source or 'last market quote' in q.source:
-        lines.append('نرخ مرجع/آخرین ثبت بازار؛ نه تضمین معامله.')
+    reference=any('estimate' in x.source or 'reference' in x.source or 'dated purchase' in x.source for _,x in [(target,q),*extra])
+    last_market='last market quote' in q.source
+    label='  ·  نرخ مرجع' if reference else '  ·  آخرین ثبت بازار' if last_market else ''
+    lines.extend(['',f'{emoji("time","⚡",premium)} {stamp}{label}'])
     lines.extend(['','اسپانسر: @viperping'])
     return '\n'.join(lines)
 

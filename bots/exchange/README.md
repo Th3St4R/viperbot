@@ -29,3 +29,7 @@ Data: /var/lib/viper-exchange. Secrets: /etc/viper-exchange/bot.env. Backup arch
 
 ## Artwork and range fix
 The renderer loads `assets/market-atlas.jpg` (3x3 fixed artwork atlas) when present and caches each blank card; the live price and real OHLC are rendered on a copy. Unmapped assets use their own symbol and palette, not a misleading logo. CoinGecko `/coins/markets` supplies real high_24h/low_24h; an available intraday OHLC range is labeled as chart range, and missing ranges are explicitly shown. Update ViperBot Manager first so the updater includes the assets folder.
+
+## Fixed artwork update
+
+The central updater ships all 18 fixed artwork cards in assets/market-cards.tar.gz. Dedicated cards cover BTC, ETH, USDT, TON, SOL, TRX, DOGE, USD, EUR, GBP, AED, IRT/IRR, gold, Iranian coins, silver, Brent oil and Stars; OTHER is a neutral fallback. Price captions retain the time and High & Low, with only a short reference/last-market marker where needed. Source paragraphs and the support button have been removed. No fabricated highs, lows or OHLC data are used.

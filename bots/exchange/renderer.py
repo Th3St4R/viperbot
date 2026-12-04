@@ -1,5 +1,5 @@
 """Deterministic, high-resolution asset-themed market cards. All candles come from OHLC."""
-import colorsys, hashlib
+import colorsys, hashlib, tarfile
 from datetime import datetime, timezone
 from functools import lru_cache
 from io import BytesIO
@@ -54,77 +54,60 @@ def fit(draw,text,max_width,size,bold=True):
     return font(size,bold)
 def short_number(x):
     return fmt(x)
-# Source artwork is a fixed 3 x 3 atlas of blank themed backgrounds.
+# Fixed, generated artwork. Load the named image only; never extract or run
+# anything from the archive. Files are immutable and shipped with the source.
 ASSET_DIR=Path(__file__).resolve().parent/'assets'
-ATLAS=ASSET_DIR/'market-atlas.jpg'
-TILES={'BTC':0,'ETH':1,'USDT':2,'TON':3,'SOL':4,'USD':5,'USD_FREE':5,'XTR':8}
-def artwork_index(base):
-    if base in GOLD: return 6
-    if base in SILVER: return 7
-    return TILES.get(base)
+CARD_ARCHIVE=ASSET_DIR/'market-cards.tar.gz'
+CARD_KEYS=frozenset(('BTC','ETH','USDT','TON','SOL','USD','TRX','COIN','BRENT',
+                     'EUR','GBP','AED','IRT','DOGE','GOLD','SILVER','XTR','OTHER'))
+COIN={'EMAMI','BAHAR','HALF','QUARTER','GERAMI'}
+def card_key(base):
+    if base in COIN: return 'COIN'
+    if base in GOLD: return 'GOLD'
+    if base in SILVER: return 'SILVER'
+    base={'USD_FREE':'USD','EUR_FREE':'EUR','GBP_FREE':'GBP','IRR':'IRT'}.get(base,base)
+    return base if base in CARD_KEYS else 'OTHER'
 
-@lru_cache(maxsize=32)
-def blank_card(base):
-    w,h=1800,1012
-    accent,pale,symbol=theme(base); dark,light=rgb(accent),rgb(pale)
-    index=artwork_index(base)
-    if index is not None and ATLAS.is_file():
-        with Image.open(ATLAS) as source:
-            sw,sh=source.size
-            col,row=index%3,index//3
-            # Trim the atlas seams; preserve each original tile's aspect.
-            crop=source.crop((round(col*sw/3)+2,round(row*sh/3)+2,round((col+1)*sw/3)-2,round((row+1)*sh/3)-2))
-            im=crop.convert('RGB').resize((w,h),Image.Resampling.LANCZOS)
-    else:
-        # Never use the artwork/logo of an unrelated asset.
-        im=Image.new('RGB',(w,h)); d=ImageDraw.Draw(im)
-        for y in range(h):
-            d.line((0,y,w,y),fill=blend(dark,light,y/h*.65),width=1)
-        for r in (220,196,180):
-            d.ellipse((1540-r,350-r,1540+r,350+r),outline=blend(dark,light,.65),width=6)
-        d.text((1540,350),symbol,font=fit(d,symbol,310,170),anchor='mm',fill=pale)
-    shadow=Image.new('RGBA',(w,h)); sd=ImageDraw.Draw(shadow)
-    sd.rounded_rectangle((62,64,1265,950),radius=60,fill=(4,9,15,145))
-    im=Image.alpha_composite(im.convert('RGBA'),shadow.filter(ImageFilter.GaussianBlur(24))).convert('RGB')
-    d=ImageDraw.Draw(im)
-    d.rounded_rectangle((50,48,1252,925),radius=54,fill='#FAF9F6',outline='#FFFFFF',width=3)
-    d.rounded_rectangle((64,62,1238,911),radius=43,outline='#E5E3DE',width=2)
-    return im
+@lru_cache(maxsize=18)
+def blank_card(key):
+    if key not in CARD_KEYS: raise ValueError('unknown card')
+    # The bundle includes original packaging files, but only the whitelisted
+    # JPEG member is read. No archive member is written to the filesystem.
+    with tarfile.open(CARD_ARCHIVE,'r:gz') as archive:
+        member=archive.getmember('assets/cards/'+key+'.jpg')
+        if not member.isfile() or not 0<member.size<=2_000_000:
+            raise ValueError('invalid card image')
+        with archive.extractfile(member) as f:
+            with Image.open(f) as im:
+                if im.size!=(1800,1012): raise ValueError('invalid card dimensions')
+                return im.convert('RGB')
 
 def render(base,target,quote,points,brand='Viper Exchange'):
     # Clone the cached, fixed artwork before adding changing text and OHLC.
     w,h=1800,1012
     accent,pale,symbol=theme(base); dark,light=rgb(accent),rgb(pale)
-    im=blank_card(base).copy(); d=ImageDraw.Draw(im)
+    im=blank_card(card_key(base)).copy(); d=ImageDraw.Draw(im)
     ink='#151B25'; muted='#68717D'; green='#099963'; red='#D83E4C'
-    d.ellipse((103,102,197,196),fill=accent)
-    d.ellipse((109,108,191,190),outline=blend(dark,(255,255,255),.56),width=2)
-    d.text((150,149),symbol,font=fit(d,symbol,75,47),anchor='mm',fill='white')
     name=ASSETS[base][1] if base in ASSETS else 'Telegram Stars' if base=='XTR' else COINS.get(base,(base,''))[0].replace('-',' ').title()
-    d.text((220,108),name.upper(),font=fit(d,name.upper(),665,36),fill=ink)
-    d.text((221,155),'UNIT PRICE  •  '+base,font=font(21),fill=muted)
+    d.text((105,108),name.upper(),font=fit(d,name.upper(),1090,36),fill=ink)
     pair=f'{base} / {target}'
-    d.rounded_rectangle((914,105,1198,164),radius=27,fill='#EAEAE7')
-    d.text((1056,134),pair,font=fit(d,pair,260,25),anchor='mm',fill='#47515D')
+    d.text((105,166),pair,font=fit(d,pair,1050,27,False),fill=muted)
     price=('$' if target=='USD' else '')+fmt(quote.rate)
-    d.text((103,216),price,font=fit(d,price,1090,104),fill=ink)
-    d.text((108,340),target,font=font(25,True),fill=muted)
+    d.text((102,220),price,font=fit(d,price,1080,100),fill=ink)
+    d.text((109,342),'UNIT PRICE  ·  '+target,font=font(21,True),fill=muted)
     if quote.change is not None:
+        change=f'{quote.change:+.2f}%'
         color=green if quote.change>=0 else red
-        label=f'{quote.change:+.2f}%'
-        d.rounded_rectangle((300,342,520,397),radius=24,fill='#E3F3EB' if quote.change>=0 else '#FCE4E4')
-        d.text((410,369),label,font=font(30,True),anchor='mm',fill=color)
-        d.text((540,369),'MARKET SESSION' if quote.period=='market session' else '24H CHANGE',font=font(21),anchor='lm',fill=muted)
+        d.text((1190,354),change,font=fit(d,change,400,32),fill=color,anchor='ra')
     else:
-        d.text((300,369),'CHANGE UNAVAILABLE',font=font(21),anchor='lm',fill=muted)
+        d.text((1190,354),'CHANGE —',font=font(22),fill=muted,anchor='ra')
     history=points if isinstance(points,History) else History()
-    d.line((103,420,1198,420),fill='#E0E2E2',width=2)
-    d.text((106,448),'PRICE HISTORY',font=font(24,True),fill=ink)
+    d.text((109,430),'PRICE HISTORY',font=font(24,True),fill=ink)
     if history:
         bars=history.candles
         tag=history.interval+' OHLC  •  '+history.source
-        d.text((1193,460),tag,font=fit(d,tag,730,22,False),anchor='ra',fill=muted)
-        x0,y0,x1,y1=295,515,1188,802
+        d.text((1190,444),tag,font=fit(d,tag,730,20,False),anchor='ra',fill=muted)
+        x0,y0,x1,y1=295,510,1190,770
         lo=min(c.low for c in bars); hi=max(c.high for c in bars)
         span=hi-lo
         pad=span*type(span)('0.06') if span else max(abs(hi)*type(span)('0.002'),type(span)('0.000000000001'))
@@ -144,12 +127,11 @@ def render(base,target,quote,points,brand='Viper Exchange'):
         def stamp(t):
             dt=datetime.fromtimestamp(t,timezone.utc)
             return dt.strftime('%d %b' if history.interval=='1D' else '%d %b %H:%M')
-        d.text((x0,824),stamp(bars[0].ts)+' UTC',font=font(19),fill=muted)
-        d.text((x1,824),stamp(bars[-1].ts)+' UTC',font=font(19),anchor='ra',fill=muted)
+        d.text((x0,805),stamp(bars[0].ts)+' UTC',font=font(19),fill=muted)
+        d.text((x1,805),stamp(bars[-1].ts)+' UTC',font=font(19),anchor='ra',fill=muted)
     else:
-        d.rounded_rectangle((104,510,1198,843),radius=28,fill='#F0F1EF',outline='#E0E2E2',width=2)
-        d.text((650,655),'OHLC HISTORY UNAVAILABLE',font=font(32,True),anchor='mm',fill=muted)
-        d.text((650,710),'No simulated candles  •  Price from the stated provider',font=font(20),anchor='mm',fill=muted)
-    footer=brand.upper()+'  •  POWERED BY VIPER PING'
-    d.text((650,970),footer,font=fit(d,footer,1150,26),anchor='mm',fill='#FFFFFF',stroke_width=1,stroke_fill='#17202B')
+        d.text((650,635),'HISTORY UNAVAILABLE',font=font(29,True),fill=muted,anchor='mm')
+    stamp=datetime.fromtimestamp(quote.ts,timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+    d.text((105,868),stamp,font=font(19),fill=muted)
+    d.text((1190,868),brand.upper(),font=fit(d,brand.upper(),600,23),fill=ink,anchor='ra')
     out=BytesIO(); im.save(out,format='PNG',optimize=True); return out.getvalue()

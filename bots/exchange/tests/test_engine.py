@@ -96,3 +96,17 @@ class MarketRangeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(artwork_index('GOLD18'),6)
         self.assertIsNone(artwork_index('XRP'))
         self.assertEqual(blank_card('BTC').size,(1800,1012))
+
+
+class ArtworkTests(unittest.TestCase):
+    def test_artwork_bundle(self):
+        from renderer import CARD_ARCHIVE, CARD_KEYS, blank_card, card_key
+        import hashlib
+        self.assertEqual(hashlib.sha256(CARD_ARCHIVE.read_bytes()).hexdigest(),'60966f74dff0e225e52a5c3d33c9bea86b1cf8a2685af96569814b542a5bf37a')
+        self.assertEqual(len(CARD_KEYS),18)
+        for key in CARD_KEYS:
+            self.assertEqual(blank_card(key).size,(1800,1012))
+        for base,key in [('BTC','BTC'),('TRX','TRX'),('USDT','USDT'),('EMAMI','COIN'),('GOLD18','GOLD'),('SILVER999','SILVER'),('BRENT','BRENT'),('USD_FREE','USD'),('IQD','OTHER'),('KWD','OTHER')]:
+            self.assertEqual(card_key(base),key)
+        self.assertNotEqual(blank_card('GOLD').tobytes(),blank_card('COIN').tobytes())
+        blank_card.cache_clear()
