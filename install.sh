@@ -117,6 +117,10 @@ update_bot(){
   for f in "${items[@]}"; do
     if ! rm -rf -- "$root/$f" || ! cp -a "$stage/$f" "$root/" || ! chmod -R a+rX "$root/$f"; then ok=0; break; fi
   done
+  # Preserve separately installed artwork until a replacement is shipped in the repo.
+  if [[ $ok == 1 && "$folder" == exchange && -f "$save/assets/market-atlas.jpg" && ! -f "$root/assets/market-atlas.jpg" ]]; then
+    install -m 0644 "$save/assets/market-atlas.jpg" "$root/assets/market-atlas.jpg" || ok=0
+  fi
   if [[ $ok == 1 ]]; then
     (umask 022; "$root/.venv/bin/python" -m pip install --disable-pip-version-check -r "$root/requirements.txt") || ok=0
     chmod 0755 "$root" || ok=0
