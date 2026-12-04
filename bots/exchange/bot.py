@@ -45,10 +45,42 @@ def track(uid):
     db.execute('INSERT OR REPLACE INTO users VALUES (?,?)',(uid,time.time()))
     db.execute('INSERT INTO requests(ts) VALUES (?)',(time.time(),)); db.commit()
 
-def keyboard(key,username):
+def styled_button(text, fallback, *, style=None, icon=None, premium=True, **action):
+    eid=setting('emoji_'+icon) if icon and premium else ''
+    attrs=dict(action)
+    if style: attrs['style']=style
+    if eid.isdigit():
+        attrs['icon_custom_emoji_id']=eid
+    elif fallback:
+        text=fallback+' '+text
+    return InlineKeyboardButton(text=text,**attrs)
+
+def welcome_text(premium=True):
+    return (
+        f'{emoji("brand","🐍",premium)} <b>{esc(setting("brand",BRAND))}</b>\n'
+        '<i>SMART CURRENCY CONVERTER</i>\n\n'
+        '<b>به وایپر اکسچنج خوش آمدید!</b>\n\n'
+        'دستیار شما برای مشاهده نرخ و تبدیل ارزهای جهانی و دیجیتال.\n\n'
+        f'{emoji("money","💱",premium)} <b>چطور استفاده کنیم؟</b>\n'
+        'درخواست خود را به فارسی یا انگلیسی بنویسید:\n\n'
+        '<blockquote>۱۲ تتر\n۱ دلار بیتکوین\n۱ بیتکوین ریال عربستان\n'
+        '۱ میلیون تومان تتر\n100 USD to BTC</blockquote>\n\n'
+        f'{emoji("time","⚡",premium)} ساده، سریع و بدون منوهای پیچیده.\n\n'
+        '<b>اسپانسر:</b> @viperping'
+    )
+
+def welcome_keyboard(username,premium=True):
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=setting('sponsor_text','⚡ Viper Ping | سرویس پرسرعت و پایدار'),url=setting('sponsor',os.getenv('SPONSOR','https://t.me/viperping')))],
-        [InlineKeyboardButton(text='🔄 بروزرسانی',callback_data='r:'+key),InlineKeyboardButton(text='پشتیبانی',url=os.getenv('SUPPORT','https://t.me/vipersupp'))],
+        [styled_button('نرخ دلار','💵',style='primary',icon='money',premium=premium,callback_data='w:usd'),
+         styled_button('نرخ بیتکوین','₿',style='success',icon='coin',premium=premium,callback_data='w:btc')],
+        [styled_button('افزودن به گروه','➕',url='https://t.me/'+username+'?startgroup=true')],
+        [styled_button('Viper Ping','🐍',icon='brand',premium=premium,url=setting('sponsor',os.getenv('SPONSOR','https://t.me/viperping')))]
+    ])
+
+def keyboard(key,username,premium=True):
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [styled_button(setting('sponsor_text','Viper Ping | سرویس پرسرعت و پایدار'),'🐍',style='success',icon='brand',premium=premium,url=setting('sponsor',os.getenv('SPONSOR','https://t.me/viperping')))],
+        [styled_button('به‌روزرسانی','🔄',style='primary',icon='time',premium=premium,callback_data='r:'+key),InlineKeyboardButton(text='پشتیبانی',url=os.getenv('SUPPORT','https://t.me/vipersupp'))],
         [InlineKeyboardButton(text='➕ افزودن به گروه',url='https://t.me/'+username+'?startgroup=true')]
     ])
 async def snapshot(req):
@@ -85,14 +117,32 @@ def remember(req):
     return key
 
 @dp.message(Command('start','help'))
-async def start(m:Message):
-    await m.answer('🐍 '+esc(setting('brand',BRAND))+'\n\nقیمت یا تبدیل ارز را بنویسید:\n۱۲ تتر\n۱ دلار بیتکوین\n۱ بیتکوین ریال عربستان\n۱ میلیون تومان تتر\n100 USD to BTC\n\nاسپانسر: @viperping',parse_mode='HTML')
+async def start(m:Message,bot:Bot):
+    me=await bot.get_me()
+    try:
+        await m.answer(welcome_text(),parse_mode='HTML',reply_markup=welcome_keyboard(me.username))
+    except TelegramBadRequest:
+        await m.answer(welcome_text(False),parse_mode='HTML',reply_markup=welcome_keyboard(me.username,False))
+
+@dp.callback_query(F.data.in_({'w:usd','w:btc'}))
+async def welcome_quote(c:CallbackQuery,bot:Bot):
+    if not isinstance(c.message,Message):
+        await c.answer('درخواست خود را در چت ربات بنویسید.',show_alert=True); return
+    if not allowed(c.from_user.id):
+        await c.answer('کمی صبر کنید'); return
+    req=parse('1 USD' if c.data=='w:usd' else '1 BTC')
+    if not req:
+        await c.answer('لطفاً ارز را در پیام بنویسید.',show_alert=True); return
+    await c.answer('در حال دریافت نرخ')
+    track(c.from_user.id)
+    await send_quote(c.message,bot,req)
+
 @dp.message(Command('admin'))
 async def admin(m:Message):
     if not m.from_user or m.from_user.id!=ADMIN or m.chat.type!='private': return
     users=db.execute('SELECT count(*) FROM users').fetchone()[0]
     requests=db.execute('SELECT count(*) FROM requests WHERE ts>?',(time.time()-86400,)).fetchone()[0]
-    await m.answer(f'Viper Exchange • Admin\nUsers: {users}\n24h requests: {requests}\n\n/setbrand نام\n/setsponsor https://t.me/...\n/setad متن تبلیغ\n/setemoji coin|money|time ID\n/emojiid (reply to custom emoji)\n/health')
+    await m.answer(f'Viper Exchange • Admin\nUsers: {users}\n24h requests: {requests}\n\n/setbrand نام\n/setsponsor https://t.me/...\n/setad متن تبلیغ\n/setemoji brand|coin|money|time ID (0 = reset)\n/emojiid (reply to custom emoji)\n/health')
 @dp.message(Command('setbrand','setsponsor','setad','setemoji','emojiid','health'))
 async def config(m:Message):
     if not m.from_user or m.from_user.id!=ADMIN or m.chat.type!='private': return
@@ -108,8 +158,8 @@ async def config(m:Message):
         return
     if cmd=='/setemoji':
         k,_,v=value.partition(' ')
-        if k not in ('coin','money','time') or not v.isdigit(): await m.answer('Invalid key or ID'); return
-        save('emoji_'+k,v)
+        if k not in ('brand','coin','money','time') or not v.isascii() or not v.isdigit(): await m.answer('Invalid key or ID'); return
+        save('emoji_'+k,'' if v=='0' else v)
     elif cmd=='/setsponsor':
         if not value.startswith('https://t.me/') or len(value)>200: await m.answer('Invalid URL'); return
         save('sponsor',value)
@@ -122,13 +172,16 @@ async def quote_message(m:Message,bot:Bot):
     req=parse(m.text)
     if not req or not m.from_user or m.from_user.is_bot or not allowed(m.from_user.id): return
     track(m.from_user.id)
+    await send_quote(m,bot,req)
+
+async def send_quote(m:Message,bot:Bot,req):
     try:
         target,q,extra,pic=await produce(req)
         me=await bot.get_me(); key=remember(req); kb=keyboard(key,me.username)
         try:
             await m.reply_photo(BufferedInputFile(pic,'viper-rate.png'),caption=caption(req,target,q,extra),parse_mode='HTML',reply_markup=kb)
         except TelegramBadRequest:
-            await m.reply_photo(BufferedInputFile(pic,'viper-rate.png'),caption=caption(req,target,q,extra,False),parse_mode='HTML',reply_markup=kb)
+            await m.reply_photo(BufferedInputFile(pic,'viper-rate.png'),caption=caption(req,target,q,extra,False),parse_mode='HTML',reply_markup=keyboard(key,me.username,False))
     except Exception as e:
         logging.warning('Quote failed: %s',type(e).__name__)
         await m.reply('⚠️ نرخ معتبر برای این تبدیل در دسترس نیست. کمی بعد دوباره امتحان کنید.')
@@ -141,7 +194,7 @@ async def refresh(c:CallbackQuery,bot:Bot):
     await c.answer('در حال بروزرسانی')
     try:
         req=item[0]; target,q,extra,pic=await produce(req); me=await bot.get_me()
-        await c.message.edit_media(InputMediaPhoto(media=BufferedInputFile(pic,'rate.png'),caption=caption(req,target,q,extra,False),parse_mode='HTML'),reply_markup=keyboard(c.data[2:],me.username))
+        await c.message.edit_media(InputMediaPhoto(media=BufferedInputFile(pic,'rate.png'),caption=caption(req,target,q,extra,False),parse_mode='HTML'),reply_markup=keyboard(c.data[2:],me.username,False))
     except Exception as e: logging.warning('Refresh failed: %s',type(e).__name__)
 @dp.inline_query()
 async def inline(i:InlineQuery):
