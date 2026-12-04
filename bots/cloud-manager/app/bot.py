@@ -5,9 +5,10 @@ from .core import *
 log=logging.getLogger('viper')
 def esc(x): return html.escape(str(x))
 def ltr(x): return '\u2066'+esc(x)+'\u2069'
+HOME_TITLE='مرکز مدیریت زیرساخت'
 def head(title,body=''):
-    brand='<b>VIPER CLOUD</b>  ·  مدیریت DNS'
-    return brand+'\n\n<b>'+esc(title)+'</b>'+('\n\n'+body.strip() if body.strip() else '')
+    header='<b>VIPER CLOUD</b>\n'+esc(title) if title==HOME_TITLE else '<b>'+esc(title)+'</b>'
+    return header+('\n\n'+body.strip() if body.strip() else '')
 
 STATE={'draft':'در انتظار تأیید','running':'در حال اجرا','completed':'موفق','partial':'نیازمند بررسی','cancelled':'متوقف','interrupted':'قطع‌شده','pending':'در انتظار','ok':'موفق','unchanged':'بدون تغییر','conflict':'تداخل','uncertain':'نامشخص'}
 def status(s): return STATE.get(s,s)
@@ -37,7 +38,7 @@ class Bot:
         rows=list(rows)
         nav=[]
         if back: nav.append(('‹ بازگشت',back))
-        if title!='مدیریت هوشمند کلودفلیر': nav.append(('⌂ منوی اصلی',lambda:self.home(u)))
+        if title!=HOME_TITLE: nav.append(('⌂ منوی اصلی',lambda:self.home(u)))
         if nav: rows.append(nav)
         for row in rows:
             buttons=[]
@@ -55,36 +56,48 @@ class Bot:
         if not force and self.cache and time.time()-self.cache_time<60: return self.cache
         zones=await self.cf.zones(); records=await self.cf.inventory(zones); self.cache=(zones,records); self.cache_time=time.time(); return self.cache
     async def home(self,u):
-        c=self.cache
-        if c:
-            body=(f'<b>خلاصه زیرساخت</b>\n\n'
-                  f'دامنه‌ها: <b>{len(c[0])}</b>  |  رکوردها: <b>{len(c[1])}</b>\n'
-                  f'پروکسی فعال: <b>{sum(bool(r.get("proxied")) for r in c[1])}</b>\n\n'
-                  '<i>آمار آخرین همگام‌سازی</i>')
-        else:
-            body='دامنه‌ها و آدرس‌های سرور را از یکجا مدیریت کنید.\n\n<i>برای دریافت آمار، به‌روزرسانی را بزنید.</i>'
-        await self.screen(u,'مدیریت هوشمند کلودفلیر',body,[
-            [('🌐 دامنه‌ها',lambda:self.zones(u))],
-            [('⚡ تغییر گروهی IP',lambda:self.quick(u))],
-            [('＋ ساخت رکورد',lambda:self.zones(u,mode='create')),('جست‌وجو',lambda:self.search(u))],
-            [('آدرس‌های IP',lambda:self.ips(u)),('ابزارهای DNS',lambda:self.bulk(u))],
-            [('پشتیبان و گزارش‌ها',lambda:self.storage_menu(u)),('تنظیمات',lambda:self.settings(u))],
-            [('↻ به‌روزرسانی آمار',lambda:self.refresh(u))]
+        body='مدیریت متمرکز دامنه‌ها، رکوردهای DNS و آدرس سرورها.\n\n'
+        if self.cache and time.time()-self.cache_time<60:
+            zones,records=self.cache
+            body+=f'<b>{len(zones)}</b> دامنه  ·  <b>{len(records)}</b> رکورد DNS\n\n'
+        body+='بخش موردنظر را انتخاب کنید.'
+        await self.screen(u,HOME_TITLE,body,[
+            [('🌐 دامنه‌ها و DNS',lambda:self.dns_menu(u))],
+            [('⚡ مدیریت IP سرورها',lambda:self.quick(u))],
+            [('🛠 عملیات گروهی',lambda:self.bulk(u))],
+            [('📁 گزارش‌ها و پشتیبان',lambda:self.storage_menu(u)),('⚙️ تنظیمات',lambda:self.settings(u))]
+        ])
+    async def dns_menu(self,u):
+        await self.screen(u,'دامنه‌ها و DNS','مشاهده دامنه‌ها و مدیریت رکوردهای هر دامنه.',[
+            [('🌐 فهرست دامنه‌ها',lambda:self.zones(u))],
+            [('➕ ساخت رکورد جدید',lambda:self.zones(u,mode='create'))],
+            [('🔍 جست‌وجوی سراسری',lambda:self.search(u))]
         ])
     async def storage_menu(self,u):
-        await self.screen(u,'پشتیبان و گزارش‌ها','سوابق تغییرات، نسخه‌های پشتیبان و آمار زیرساخت.',[
-            [('نسخه‌های پشتیبان',lambda:self.backups(u))],
-            [('گزارش فعالیت‌ها',lambda:self.history(u))],
-            [('آمار زیرساخت',lambda:self.stats(u))]
+        await self.screen(u,'گزارش‌ها و پشتیبان','آمار زیرساخت، سوابق عملیات و نسخه‌های پشتیبان DNS.',[
+            [('📊 آمار زیرساخت',lambda:self.stats(u))],
+            [('📜 تاریخچه عملیات',lambda:self.history(u))],
+            [('💾 پشتیبان‌گیری و بازیابی',lambda:self.backups(u))]
         ])
-    async def refresh(self,u): await self.inventory(True); await self.home(u)
+    async def refresh(self,u): await self.stats(u)
     async def stats(self,u):
         z,r=await self.inventory(True); counts=collections.Counter(x['type'] for x in r)
-        await self.screen(u,'آمار زیرساخت',f'🌐 دامنه‌ها: {len(z)}\n🟢 فعال: {sum(x.get("status")=="active" for x in z)}\n📋 رکوردها: {len(r)}\n🟠 پروکسی: {sum(bool(x.get("proxied")) for x in r)}\n'+ '\n'.join(f'{esc(k)}: {v}' for k,v in sorted(counts.items())))
+        body=(f'<b>دامنه‌ها</b>\nکل: {len(z)}  ·  فعال: {sum(x.get("status")=="active" for x in z)}\n\n'
+              f'<b>رکوردهای DNS</b>\nکل: {len(r)}  ·  پروکسی فعال: {sum(bool(x.get("proxied")) for x in r)}\n\n'
+              + '\n'.join(f'{esc(k)}: {v}' for k,v in sorted(counts.items()))
+              + '\n\n<i>داده‌ها مستقیماً از Cloudflare دریافت شده‌اند.</i>')
+        await self.screen(u,'آمار زیرساخت',body,[[('↻ به‌روزرسانی',lambda:self.stats(u))]],back=lambda:self.storage_menu(u))
     async def settings(self,u):
-        try: v=await self.cf.verify(); conn=esc(v.get('status','unknown'))
-        except CFError: conn='تایید نشد'
-        await self.screen(u,'تنظیمات',f'🔌 وضعیت توکن: {conn}\n🔐 سطح دسترسی: {"فقط خواندن" if u in self.read_only else "مدیر"}\n🔔 مانیتورینگ: {self.monitor or "خاموش"} ثانیه\n\nتنظیم توکن، مدیران و مانیتورینگ از فایل محیطی VPS انجام می‌شود.',[[('🔄 تست اتصال',lambda:self.settings(u))]])
+        try:
+            v=await self.cf.verify(); conn='فعال و معتبر' if v.get('status')=='active' else esc(v.get('status','نامشخص'))
+        except CFError: conn='تأیید نشد'
+        access='فقط خواندن' if u in self.read_only else 'مدیر'
+        monitoring=f'هر {self.monitor} ثانیه' if self.monitor else 'غیرفعال'
+        backup=f'هر {self.backup_interval} ثانیه' if self.backup_interval else 'غیرفعال'
+        body=(f'<b>اتصال Cloudflare</b>\nوضعیت توکن: {conn}\nسطح دسترسی: {access}\n\n'
+              f'<b>خدمات خودکار</b>\nپایش DNS: {monitoring}\nپشتیبان‌گیری: {backup}\n\n'
+              '<i>تغییر توکن، مدیران و زمان‌بندی‌ها از منوی مدیریت روی سرور انجام می‌شود.</i>')
+        await self.screen(u,'تنظیمات',body,[[('↻ بررسی اتصال',lambda:self.settings(u))]])
     def page(self,items,p,fn,nav,size=6):
         n=max(1,(len(items)+size-1)//size); p=max(0,min(p,n-1)); rows=[[fn(x)] for x in items[p*size:(p+1)*size]]
         buttons=[]
@@ -98,10 +111,17 @@ class Bot:
         rows,info=self.page(zones,p,lambda z:(('🟢 ' if z.get('status')=='active' else '🟡 ')+z['name'],lambda:pick(z)),lambda q:self.zones(u,q,mode,zones))
         async def find(t): await self.zones(u,0,mode,[z for z in await self.cf.zones() if t.lower() in z['name'].lower()])
         rows.append([('🔍 جست‌وجوی دامنه',lambda:self.ask(u,'جست‌وجوی دامنه','نام دامنه را وارد کنید.',find,lambda:self.zones(u,mode=mode)))])
-        await self.screen(u,'مدیریت دامنه‌ها',info,rows)
+        await self.screen(u,'انتخاب دامنه برای ساخت رکورد' if mode=='create' else 'فهرست دامنه‌ها',info,rows,back=lambda:self.dns_menu(u))
     async def domain(self,u,z):
         records=await self.cf.records(z['id']); rr=[dict(r,zone_id=z['id'],zone_name=z['name']) for r in records]
-        await self.screen(u,'مدیریت دامنه',f'🌐 <b>{ltr(z["name"])}</b>\nوضعیت: {esc(z.get("status",""))}\nرکوردها: {len(rr)}\n🟠 پروکسی: {sum(bool(x.get("proxied")) for x in rr)}',[[('📋 رکوردهای DNS',lambda:self.record_list(u,rr,back=lambda:self.domain(u,z)))],[('➕ ساخت رکورد',lambda:self.create(u,z))],[('⚡ تغییر گروهی IP',lambda:self.select(u,[r for r in rr if r['type'] in ('A','AAAA')], 'ip',back=lambda:self.domain(u,z)))],[('💾 بکاپ دامنه',lambda:self.save_backup(u,[z]))],[('🔄 بروزرسانی',lambda:self.domain(u,z))]],back=lambda:self.zones(u))
+        zone_status={'active':'فعال','pending':'در انتظار فعال‌سازی','moved':'منتقل‌شده','deactivated':'غیرفعال'}.get(z.get('status'),'نامشخص')
+        body=(f'<b>{ltr(z["name"])}</b>\nوضعیت: {zone_status}\n\n'
+              f'رکوردهای DNS: <b>{len(rr)}</b>\nپروکسی فعال: <b>{sum(bool(x.get("proxied")) for x in rr)}</b>')
+        await self.screen(u,'مدیریت دامنه',body,[
+            [('📋 رکوردهای DNS',lambda:self.record_list(u,rr,back=lambda:self.domain(u,z))),('➕ ساخت رکورد',lambda:self.create(u,z))],
+            [('⚡ تغییر IP این دامنه',lambda:self.select(u,[r for r in rr if r['type'] in ('A','AAAA')],'ip',back=lambda:self.domain(u,z)))],
+            [('💾 پشتیبان دامنه',lambda:self.save_backup(u,[z])),('↻ به‌روزرسانی',lambda:self.domain(u,z))]
+        ],back=lambda:self.zones(u))
     async def record_list(self,u,rr,p=0,back=None):
         rows,info=self.page(rr,p,lambda r:(f'{r["type"]} · {r["name"]}',lambda:self.record(u,r,lambda:self.record_list(u,rr,p,back))),lambda q:self.record_list(u,rr,q,back))
         async def filt(t): await self.record_list(u,[r for r in rr if t.lower() in (r['name']+' '+str(r.get('content',''))+' '+r['type']).lower()],back=lambda:self.record_list(u,rr,p,back))
@@ -110,7 +130,7 @@ class Bot:
     async def search(self,u):
         async def run(t):
             _,rr=await self.inventory(True); await self.record_list(u,[r for r in rr if t.lower() in (r['name']+' '+str(r.get('content',''))+' '+r['type']).lower()],back=lambda:self.search(u))
-        await self.ask(u,'جست‌وجوی سراسری','نام، IP، مقصد یا نوع رکورد را وارد کنید.',run,lambda:self.home(u))
+        await self.ask(u,'جست‌وجوی سراسری','نام، IP، مقصد یا نوع رکورد را وارد کنید.',run,lambda:self.dns_menu(u))
     async def record(self,u,r,back):
         cur=dict(await self.cf.get(r['zone_id'],r['id']),zone_id=r['zone_id'],zone_name=r['zone_name']); rows=[]
         if cur['type'] in TYPES: rows.append([('✏️ ویرایش رکورد',lambda:self.edit(u,cur,back))])
@@ -159,7 +179,11 @@ class Bot:
             addr=ip(t); _,rr=await self.inventory(True); await self.select(u,[r for r in rr if r['type'] in ('A','AAAA') and same_ip(r.get('content',''),addr)],'ip',back=lambda:self.quick(u))
         async def manual():
             _,rr=await self.inventory(True); await self.select(u,[r for r in rr if r['type'] in ('A','AAAA')],'ip',back=lambda:self.quick(u))
-        await self.screen(u,'تغییر گروهی IP','آدرس سرور را در چند رکورد هم‌زمان تغییر دهید.\n\n<i>فقط رکوردهای A و AAAA تغییر می‌کنند.</i>',[[('🔍 جایگزینی بر اساس IP قدیمی',lambda:self.ask(u,'IP قدیمی','آدرس IP فعلی را وارد کنید.',old,lambda:self.quick(u)))],[('☑️ انتخاب دستی رکوردها',manual)],[('📊 گروه‌بندی بر اساس IP',lambda:self.ips(u))],[('📜 تاریخچه عملیات',lambda:self.history(u))]])
+        await self.screen(u,'مدیریت IP سرورها','IP رکوردهای A و AAAA را پیدا کنید و به‌صورت گروهی تغییر دهید.\n\n<i>پروکسی، TTL و سایر تنظیمات رکورد حفظ می‌شوند.</i>',[
+            [('⚡ جایگزینی IP قدیمی',lambda:self.ask(u,'IP قدیمی','آدرس IP فعلی را وارد کنید.',old,lambda:self.quick(u)))],
+            [('☑️ انتخاب دستی رکوردها',manual)],
+            [('📋 فهرست IPهای سرورها',lambda:self.ips(u))]
+        ])
     async def ips(self,u,p=0,rr=None):
         if rr is None: _,rr=await self.inventory(True)
         groups=collections.defaultdict(list)
@@ -169,14 +193,25 @@ class Bot:
                 except ValueError: pass
         entries=sorted(groups.items(),key=lambda x:(-len(x[1]),x[0]))
         rows,info=self.page(entries,p,lambda x:(f'{x[0]} · {len(x[1])} رکورد',lambda:self.select(u,x[1],'ip',back=lambda:self.ips(u,p,rr))),lambda q:self.ips(u,q,rr))
-        await self.screen(u,'آدرس‌های IP سرورها',info+'\nIPهای تنظیم‌شده در Cloudflare، نه IP عمومی پروکسی.',rows)
+        await self.screen(u,'آدرس‌های IP سرورها',info+'\n\nآدرس‌های تنظیم‌شده در Cloudflare؛ نه IP عمومی پروکسی.',rows,back=lambda:self.quick(u))
     async def bulk(self,u):
-        async def choose(mode):
-            _,rr=await self.inventory(True)
-            if mode.startswith('proxy'): rr=[r for r in rr if r.get('proxiable')]
-            if mode=='ttl': rr=[r for r in rr if not r.get('proxied')]
-            await self.select(u,rr,mode,back=lambda:self.bulk(u))
-        await self.screen(u,'مدیریت گروهی DNS','عملیات را انتخاب کنید.',[[('⚡ تغییر IP',lambda:self.quick(u))],[('🟠 فعال‌سازی پروکسی',lambda:choose('proxy_on')),('⚪ غیرفعال‌سازی',lambda:choose('proxy_off'))],[('⏱ تغییر TTL',lambda:choose('ttl'))],[('🗑 حذف گروهی',lambda:choose('delete'))],[('➕ ساخت گروهی',lambda:self.bulk_create_zones(u))],[('📋 کپی رکوردهای یک دامنه',lambda:self.clone_zones(u))]])
+        await self.screen(u,'عملیات گروهی DNS','تغییر چند رکورد در یک عملیات، با پیش‌نمایش و تأیید نهایی.',[
+            [('🛡 مدیریت پروکسی',lambda:self.proxy_menu(u))],
+            [('⏱ تغییر TTL',lambda:self.bulk_select(u,'ttl'))],
+            [('➕ ساخت گروهی',lambda:self.bulk_create_zones(u)),('📋 کپی رکوردها',lambda:self.clone_zones(u))],
+            [('🗑 حذف گروهی رکوردها',lambda:self.bulk_select(u,'delete'))]
+        ])
+    async def bulk_select(self,u,mode):
+        _,rr=await self.inventory(True)
+        if mode.startswith('proxy'): rr=[r for r in rr if r.get('proxiable')]
+        if mode=='ttl': rr=[r for r in rr if not r.get('proxied')]
+        back=(lambda:self.proxy_menu(u)) if mode.startswith('proxy') else (lambda:self.bulk(u))
+        await self.select(u,rr,mode,back=back)
+    async def proxy_menu(self,u):
+        await self.screen(u,'مدیریت گروهی پروکسی','وضعیت پروکسی رکوردهای سازگار را تغییر دهید.',[
+            [('🟠 فعال‌سازی پروکسی',lambda:self.bulk_select(u,'proxy_on'))],
+            [('⚪ غیرفعال‌سازی پروکسی',lambda:self.bulk_select(u,'proxy_off'))]
+        ],back=lambda:self.bulk(u))
     async def clone_zones(self,u,source=None,p=0,zones=None):
         if zones is None: zones=await self.cf.zones()
         entries=[z for z in zones if not source or z['id']!=source['id']]
@@ -298,7 +333,7 @@ class Bot:
                 except Exception: pass
     async def history(self,u,p=0):
         jobs=self.store.jobs(); rows,info=self.page(jobs,p,lambda j:(f'{status(j["state"])} · {j["label"]} · {j["id"][:6]}',lambda:self.job_detail(u,j['id'])),lambda q:self.history(u,q))
-        await self.screen(u,'گزارش فعالیت‌ها',info,rows)
+        await self.screen(u,'تاریخچه عملیات',info,rows,back=lambda:self.storage_menu(u))
     async def job_detail(self,u,jid):
         j=self.store.get(jid); rr=self.store.results(jid); c=collections.Counter(r['state'] for r in rr)
         if j['state']=='running': await self.progress(u,jid); return
@@ -325,7 +360,7 @@ class Bot:
         await self.screen(u,'گزارش عملیات',body,rows,back=lambda:self.history(u))
     async def backups(self,u,p=0):
         entries=self.store.backups(); rows,info=self.page(entries,p,lambda b:(time.strftime('%Y-%m-%d %H:%M',time.gmtime(b['created']))+' · '+b['id'],lambda:self.backup_detail(u,b['id'])),lambda q:self.backups(u,q))
-        rows.insert(0,[('💾 بکاپ همه دامنه‌ها',lambda:self.save_backup(u))]); await self.screen(u,'بکاپ و بازیابی',info,rows)
+        rows.insert(0,[('💾 بکاپ همه دامنه‌ها',lambda:self.save_backup(u))]); await self.screen(u,'پشتیبان‌گیری و بازیابی',info,rows,back=lambda:self.storage_menu(u))
     async def save_backup(self,u,zones=None):
         if u in self.read_only: raise ValueError('دسترسی فقط خواندنی است.')
         if zones is None: zones=await self.cf.zones()

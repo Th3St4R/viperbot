@@ -77,3 +77,32 @@ def test_access_and_menu(tmp_path):
 
 def test_backup(tmp_path):
     s=Store(tmp_path/'a.db'); data={'records':[sample()]}; bid=s.save_backup(data); assert s.backup(bid)==data
+
+
+def test_category_navigation(tmp_path):
+    tg=TG(); b=Bot(tg,Fake(),Store(tmp_path/'navigation.db'),[1])
+    async def go():
+        await b.home(1)
+        def buttons():
+            return {x['text']:x['callback_data'] for row in tg.calls[-1][1]['reply_markup']['inline_keyboard'] for x in row}
+        async def click(label):
+            await b.handle({'callback_query':{'id':'click','from':{'id':1},'message':{'chat':{'id':1,'type':'private'},'message_id':7},'data':buttons()[label]}})
+        assert set(buttons())=={'🌐 دامنه‌ها و DNS','⚡ مدیریت IP سرورها','🛠 عملیات گروهی','📁 گزارش‌ها و پشتیبان','⚙️ تنظیمات'}
+        await click('🌐 دامنه‌ها و DNS')
+        assert {'🌐 فهرست دامنه‌ها','➕ ساخت رکورد جدید','🔍 جست‌وجوی سراسری'}<=set(buttons())
+        await click('⌂ منوی اصلی')
+        await click('⚡ مدیریت IP سرورها')
+        assert {'⚡ جایگزینی IP قدیمی','☑️ انتخاب دستی رکوردها','📋 فهرست IPهای سرورها'}<=set(buttons())
+        await click('⌂ منوی اصلی')
+        await click('🛠 عملیات گروهی')
+        assert '🗑 حذف گروهی رکوردها' in buttons()
+        await click('🛡 مدیریت پروکسی')
+        assert {'🟠 فعال‌سازی پروکسی','⚪ غیرفعال‌سازی پروکسی'}<=set(buttons())
+        await click('‹ بازگشت')
+        assert '⏱ تغییر TTL' in buttons()
+        await click('⌂ منوی اصلی')
+        await click('📁 گزارش‌ها و پشتیبان')
+        assert {'📊 آمار زیرساخت','📜 تاریخچه عملیات','💾 پشتیبان‌گیری و بازیابی'}<=set(buttons())
+        await click('⌂ منوی اصلی')
+        assert len(buttons())==5
+    run(go())
