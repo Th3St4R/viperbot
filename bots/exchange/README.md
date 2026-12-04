@@ -50,3 +50,6 @@ Private /start includes Market Tools and (only for the configured administrator)
 
 ## Compact quote captions
 Default captions now follow the compact English-unit layout: asset code, price(s), signed change, one-line High & Low per available currency, then timestamp. Estimated/reference prices carry a small ≈ indicator instead of a paragraph. Sponsor remains on the image and configured buttons. On first startup only, old quote-specific text overrides are backed up in SQLite as caption_layout_v1_backup and reset to the compact defaults; existing currency emoji IDs, welcome text, button settings and other user data remain intact. Later /design edits persist as usual.
+
+## Simplified welcome menu
+The default welcome menu now has just Market Tools, Add to Group and Viper Ping; the admin entry is added only in the administrator's private chat. Quote requests are typed, and the favorites/alerts/portfolio/chart buttons live in Market Tools. One-time migration backs up and compacts old customized welcome keyboards while retaining existing sponsor/group/custom links and emoji IDs. Saved custom welcome text is preserved; the new emoji-rich default is available by restoring the welcome text in Design.

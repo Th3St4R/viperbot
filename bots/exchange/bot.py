@@ -77,19 +77,21 @@ def styled_button(text, fallback, *, style=None, icon=None, premium=True, **acti
 def welcome_text(premium=True):
     return (
         f'{emoji("brand","🐍",premium)} <b>{esc(setting("brand",BRAND))}</b>\n\n'
-        '<b>با ما قیمت همه چیز کف دستته. 😎</b>\n\n'
-        '<blockquote>💰 <b>ارزهای دیجیتال:</b> از بیت‌کوین و اتریوم...\n'
-        '💵 <b>ارز کشورها:</b> دلار، یورو، پوند و...\n'
-        '🪙 <b>طلا و سکه:</b> طلا ۱۸ و ۲۴ عیار، سکه، نیم‌سکه و ربع‌سکه.\n'
-        '🥈 <b>فلزات گران‌بها:</b> نقره، اونس طلا و نقره، پلاتین و پالادیوم.\n'
-        '🎁 <b>Telegram:</b> فهرست گیفت‌ها، اطلاعات NFT و نرخ مرجع Stars در صورت دسترسی.</blockquote>\n\n'
-        '<b>چرا ما؟ چون...</b> 🤔\n\n'
-        '<blockquote>⚡️ <b>سرعت!</b> استعلام آسان و سریع.\n'
-        '🎯 <b>نرخ‌های به‌روز!</b> همراه با منبع و زمان دریافت.\n'
-        '📈 <b>نمودار کندلی!</b> با داده واقعی بازار، هر جا تاریخچه معتبر موجود باشد.</blockquote>\n\n'
-        '<b>مثلاً بنویس:</b> ۲ گرم طلا، ۱ سکه امامی، ۱۰ تتر، ۱۰۰ استارز\n\n'
-        'می‌تونی ربات رو به گروهت اضافه کنی یا توی پیوی ازش استفاده کنی!\n\n'
-        'اسپانسر: @viperping'
+        '✨ <b>دنیای بازار، توی جیبته!</b>\n'
+        '⚡️ فقط اسم ارز یا مقدار دلخواهت رو تایپ کن.\n\n'
+        '<blockquote>💎 <b>ارزهای دیجیتال</b> | بیت‌کوین، تتر، اتریوم\n'
+        '💵 <b>ارزهای جهانی</b> | دلار، یورو، پوند و...\n'
+        '🪙 <b>طلا و سکه</b> | ۱۸ عیار، امامی، نیم‌سکه\n'
+        '🥈 <b>فلزات گران‌بها</b> | نقره، اونس طلا\n'
+        '🛢️ <b>انرژی</b> | نفت برنت</blockquote>\n\n'
+        '⌨️ <b>مثلاً بنویس:</b>\n'
+        '💸 دلار\n'
+        '🔄 ۱ بیت‌کوین تومان\n'
+        '💰 ۱۰۰۰۰۰۰ تومان تتر\n'
+        '🟡 ۲ گرم طلا\n\n'
+        '📊 <b>امکانات بازار:</b> علاقه‌مندی‌ها، هشدار قیمت، سبد دارایی و نمودار.\n'
+        '👥 ربات رو به گروهت اضافه کن و با دوستانت استفاده کن!\n\n'
+        '🐍 <b>اسپانسر:</b> @viperping'
     )
 
 def text_payload(key,premium=True):
@@ -196,11 +198,9 @@ def default_buttons(scope):
     def item(label,action,row,style='',icon='',fallback=''):
         return dict(label=label,action=action,row=row,style=style,icon=icon,fallback=fallback)
     if scope=='welcome':
-        return [item('نرخ دلار','quote:USD',1,'primary','money','💵'),item('نرخ بیتکوین','quote:BTC',1,'success','coin','₿'),
-                item('طلا ۱۸ عیار','quote:GOLD18',2,fallback='🪙'),item('سکه امامی','quote:EMAMI',2,fallback='🟡'),
-                item('ارزهای منتخب','favorites',3,fallback='⭐'),item('هشدارهای قیمت','alerts',3,fallback='🔔'),
-                item('سبد دارایی','portfolio',4,fallback='💼'),item('نمودار','charts',4,fallback='📈'),
-                item('افزودن به گروه','group',5,fallback='➕'),item('Viper Ping','sponsor',6,icon='brand',fallback='🐍')]
+        return [item('امکانات بازار','market',1,'primary',fallback='📊'),
+                item('افزودن به گروه','group',2,fallback='➕'),
+                item('Viper Ping','sponsor',2,'success','brand','🐍')]
     if scope=='quote':
         return [item(setting('sponsor_text','Viper Ping | سرویس پرسرعت و پایدار'),'sponsor',1,'success','brand','🐍'),
                 item('به‌روزرسانی','refresh',2,'primary','time','🔄'),item('افزودن به گروه','group',3,fallback='➕')]
@@ -210,6 +210,35 @@ def default_buttons(scope):
     if scope=='nft': return [item('مشاهده NFT','nft',1)]
     if scope=='collections': return [item('{name}','items',1)]
     return []
+def compact_welcome_buttons(specs):
+    # The four market tools live in one submenu; direct quotes are typed.
+    hidden={'favorites','alerts','portfolio','charts','gifts','stars'}
+    kept=[dict(b) for b in specs if not b['action'].startswith('quote:') and b['action'] not in hidden]
+    market_button=next((b for b in kept if b['action']=='market'),None)
+    group=next((b for b in kept if b['action']=='group'),None)
+    sponsor=next((b for b in kept if b['action']=='sponsor'),None)
+    defaults={b['action']:b for b in default_buttons('welcome')}
+    result=[dict(market_button or defaults['market'],row=1)]
+    for item in (group,sponsor):
+        if item: result.append(dict(item,row=2))
+    # Preserve deliberately configured external links and their premium icons.
+    for i,item in enumerate(b for b in kept if b['action'] not in ('market','group','sponsor')):
+        result.append(dict(item,row=3+i//2))
+    return result
+
+def migrate_compact_welcome():
+    if setting('welcome_layout_v2')=='1': return
+    with db:
+        raw=setting('buttons_welcome')
+        if raw:
+            db.execute('INSERT OR IGNORE INTO settings VALUES (?,?)',('welcome_buttons_v1_backup',raw))
+            try:
+                specs=json.loads(raw)
+                if isinstance(specs,list):
+                    db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('buttons_welcome',json.dumps(compact_welcome_buttons(specs),ensure_ascii=False)))
+            except (ValueError,TypeError,KeyError): pass
+        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('welcome_layout_v2','1'))
+
 def specs_for(scope):
     raw=setting('buttons_'+scope)
     return json.loads(raw) if raw else default_buttons(scope)
@@ -607,7 +636,7 @@ async def texts(m:Message):
     if cmd=='/buttons': await m.answer('مدیریت دکمه‌ها',reply_markup=scope_menu()); return
     if cmd=='/emojis':
         begin(stage='asset_code'); await m.answer('نام یا کد ارز را ارسال کنید؛ مثال BTC، تتر، نفت یا USD.'); return
-    await m.answer('پنل طراحی ربات',reply_markup=text_menu())
+    await m.answer('🎨 پنل طراحی ربات',reply_markup=text_menu())
 
 @dp.callback_query(F.data.startswith('txt:'))
 async def text_action(c:CallbackQuery,bot:Bot):
@@ -616,13 +645,13 @@ async def text_action(c:CallbackQuery,bot:Bot):
     await c.answer()
     m=c.message; p=c.data.split(':'); action=p[1]; key=p[2] if len(p)>2 else ''
     if action in ('menu','cancel'):
-        ui_state.pop(ADMIN,None); text_edit.clear(); await m.answer('پنل طراحی ربات',reply_markup=text_menu()); return
+        ui_state.pop(ADMIN,None); text_edit.clear(); await m.answer('🎨 پنل طراحی ربات',reply_markup=text_menu()); return
     if action=='list':
-        await m.answer('متن موردنظر را انتخاب کنید.',reply_markup=fields_menu(int(key))); return
+        await m.answer('📝 متن موردنظر را انتخاب کن.',reply_markup=fields_menu(int(key))); return
     if action=='asset':
         begin(stage='asset_code'); await m.answer('نام یا کد ارز را ارسال کنید؛ مثال BTC، تتر، نفت، USD.',reply_markup=menu([[('لغو','txt:cancel')]])); return
     if action=='buttons':
-        await m.answer('بخش دکمه‌ها را انتخاب کنید.',reply_markup=scope_menu()); return
+        await m.answer('🎛️ بخش دکمه‌ها را انتخاب کن.',reply_markup=scope_menu()); return
     if action=='save':
         if time.monotonic()>text_edit.get('expires',0) or key!=text_edit.get('nonce') or text_edit.get('stage')!='preview':
             await m.answer('تأیید منقضی شده است. /design را بزنید.'); return
@@ -759,10 +788,10 @@ async def show_favorites(m,uid):
     pairs=db.execute('SELECT base,target FROM favorites WHERE uid=? ORDER BY base,target',(uid,)).fetchall()
     quotes=await asyncio.gather(*(rate_or_none(a,b) for a,b in pairs))
     lines=[f'{esc(a)}/{esc(b)}: <b>{fmt(q.rate)}</b> · {market_stamp(q)}' if q else f'{esc(a)}/{esc(b)}: —' for (a,b),q in zip(pairs,quotes)]
-    await public_send(m,'favorites','\n'.join(lines) or 'هنوز ارزی اضافه نشده.',controls=market_controls('fav',pairs))
+    await public_send(m,'favorites','\n'.join(lines) or '📭 هنوز ارزی اضافه نکردی.\n➕ اولین ارزت رو ثبت کن!',controls=market_controls('fav',pairs))
 async def show_alerts(m,uid):
     rows=db.execute('SELECT id,base,target,direction,threshold FROM alerts WHERE uid=? AND active=1 ORDER BY id',(uid,)).fetchall()
-    await public_send(m,'alerts','\n'.join(f'#{i} · {a}/{b} {esc(op)} {fmt(Decimal(v))}' for i,a,b,op,v in rows) or 'هشداری ثبت نشده.',controls=market_controls('alert',rows))
+    await public_send(m,'alerts','\n'.join(f'#{i} · {a}/{b} {esc(op)} {fmt(Decimal(v))}' for i,a,b,op,v in rows) or '🔕 هنوز هشداری ثبت نکردی.\n🎯 قیمت هدفت رو تعیین کن!',controls=market_controls('alert',rows))
 async def show_portfolio(m,uid):
     rows=db.execute('SELECT base,amount,cost FROM holdings WHERE uid=? ORDER BY base',(uid,)).fetchall()
     quotes=await asyncio.gather(*(rate_or_none(a,'IRT') for a,_,_ in rows))
@@ -773,7 +802,7 @@ async def show_portfolio(m,uid):
         value=n*q.rate; total+=value; cost_total+=cost
         lines.append(f'{a}: {fmt(n)} · {fmt(value)} تومان\nسود/زیان: {fmt(value-cost)}')
     if rows: lines.append(f'\nارزش اقلام دارای نرخ: {fmt(total)} تومان\nسود/زیان همان اقلام: {fmt(total-cost_total)}'+(f'\n{missing} دارایی بدون نرخ' if missing else ''))
-    await public_send(m,'portfolio','\n'.join(lines) or 'دارایی ثبت نشده.',controls=market_controls('holding',rows))
+    await public_send(m,'portfolio','\n'.join(lines) or '💼 هنوز دارایی ثبت نکردی.\n➕ اولین دارایی‌ات رو اضافه کن!',controls=market_controls('holding',rows))
 @dp.message(Command('favorites','favadd','favdel','alerts','alert','alertdel','portfolio','holding','holdingdel','chart'))
 async def market_tools(m:Message,bot:Bot):
     if not user_private(m): return
@@ -872,7 +901,7 @@ async def market_shortcut(c:CallbackQuery,bot:Bot):
     if uid!=ADMIN and setting('maintenance')=='1': await c.answer(plain('maintenance')[:200],show_alert=True); return
     await c.answer()
     if action=='w:market':
-        ui_state.pop(uid,None); await m.answer('امکانات بازار',reply_markup=market_menu()); return
+        ui_state.pop(uid,None); await m.answer('📊 امکانات بازار\n\n⭐ ارزهای دلخواهت رو دنبال کن.\n🔔 برای قیمت هدف هشدار بساز.\n💼 دارایی‌هات رو مدیریت کن.\n📈 نمودار بازار رو ببین.\n\n👇 بخش موردنظرت رو انتخاب کن.',reply_markup=market_menu()); return
     if action=='u:home':
         ui_state.pop(uid,None); await send_welcome(m,bot); return
     if action in ('w:favorites','w:alerts','w:portfolio'):
@@ -880,26 +909,26 @@ async def market_shortcut(c:CallbackQuery,bot:Bot):
         if not allowed(uid): return
         await {'w:favorites':show_favorites,'w:alerts':show_alerts,'w:portfolio':show_portfolio}[action](m,uid); return
     if action=='w:charts':
-        ui_state.pop(uid,None); await m.answer('تایم‌فریم نمودار را انتخاب کنید.',reply_markup=chart_controls()); return
+        ui_state.pop(uid,None); await m.answer('📈 تایم‌فریم نمودار را انتخاب کن.\n⏱️ بازه‌های زمانی بر اساس داده موجود نمایش داده می‌شن.',reply_markup=chart_controls()); return
     if action.startswith('u:add:'):
         kind=action.split(':')[-1]
         if kind not in ('fav','alert','holding'): return
         set_flow(uid,'asset_'+kind)
-        await m.answer('نام ارز یا جفت ارز را بفرستید؛ مثال: بیت‌کوین، نفت، BTC USD.' if kind!='holding' else 'نام یا کد دارایی را بفرستید؛ مثال: طلا یا BTC.',reply_markup=cancel_controls()); return
+        await m.answer('⌨️ نام ارز یا جفت ارز را بفرست.\n💎 مثال: بیت‌کوین، نفت، BTC USD' if kind!='holding' else '💼 نام یا کد دارایی را بفرست.\n🪙 مثال: طلا یا BTC',reply_markup=cancel_controls()); return
     if action.startswith('u:chart:'):
         interval=action.split(':')[-1]
         if interval not in ('15M','30M','1H','4H','1D','1W'): return
         set_flow(uid,'chart_pair',interval=interval)
-        await m.answer('نام ارز یا جفت ارز را بفرستید؛ مثال BTC USD یا دلار.',reply_markup=cancel_controls()); return
+        await m.answer('⌨️ نام ارز یا جفت ارز را بفرست.\n📈 مثال BTC USD یا دلار.',reply_markup=cancel_controls()); return
     if action in ('u:dir:up','u:dir:down'):
         d=flow(uid)
         if not d or d['stage']!='alert_dir': return
         set_flow(uid,'alert_threshold',pair=d['pair'],direction='>' if action.endswith('up') else '<')
-        await m.answer('قیمت هدف را به '+d['pair'][1]+' وارد کنید.',reply_markup=cancel_controls()); return
+        await m.answer('🎯 قیمت هدف را به '+d['pair'][1]+' وارد کنید.',reply_markup=cancel_controls()); return
     if action.startswith('u:del:'):
         if len(action)>64: return
         set_flow(uid,'delete',payload=action[6:])
-        await m.answer('این مورد حذف شود؟',reply_markup=menu([[('✅ حذف','u:confirmdel'),('لغو','w:market')]])); return
+        await m.answer('🗑️ این مورد حذف شود؟',reply_markup=menu([[('✅ حذف','u:confirmdel'),('لغو','w:market')]])); return
     if action=='u:confirmdel':
         d=flow(uid)
         if not d or d['stage']!='delete': return
@@ -925,13 +954,13 @@ async def capture_market_ui(m,bot):
             a,b=pair_from(value)
             if STARS_CODE in (a,b): raise ValueError('reference')
             set_flow(uid,'alert_dir',pair=(a,b))
-            await m.answer('جهت هشدار را انتخاب کنید.',reply_markup=menu([[('📈 بیشتر یا مساوی','u:dir:up'),('📉 کمتر یا مساوی','u:dir:down')],[('لغو','w:market')]]))
+            await m.answer('🔔 جهت هشدار را انتخاب کن.\n🎯 وقتی قیمت به حد مشخص رسید خبرت می‌کنیم.',reply_markup=menu([[('📈 بیشتر یا مساوی','u:dir:up'),('📉 کمتر یا مساوی','u:dir:down')],[('لغو','w:market')]]))
         elif stage=='alert_threshold':
             n=number_arg(value); ui_state.pop(uid,None); await run_market(m,uid,'/alert',' '.join(d['pair'])+' '+d['direction']+' '+str(n),False)
         elif stage=='asset_holding':
-            a=asset_code(value); set_flow(uid,'holding_amount',asset=a); await m.answer('تعداد یا مقدار دارایی را وارد کنید.',reply_markup=cancel_controls())
+            a=asset_code(value); set_flow(uid,'holding_amount',asset=a); await m.answer('🔢 تعداد یا مقدار دارایی را وارد کن.',reply_markup=cancel_controls())
         elif stage=='holding_amount':
-            n=number_arg(value); set_flow(uid,'holding_cost',asset=d['asset'],amount=str(n)); await m.answer('کل مبلغ خرید این دارایی به تومان را وارد کنید (نه قیمت هر واحد).',reply_markup=cancel_controls())
+            n=number_arg(value); set_flow(uid,'holding_cost',asset=d['asset'],amount=str(n)); await m.answer('💰 کل مبلغ خرید این دارایی به تومان را وارد کن.\n🧾 نه قیمت هر واحد.',reply_markup=cancel_controls())
         elif stage=='holding_cost':
             cost=number_arg(value,True); ui_state.pop(uid,None); await run_market(m,uid,'/holding',d['asset']+' '+d['amount']+' '+str(cost),False)
         elif stage=='chart_pair':
@@ -1320,6 +1349,7 @@ async def catalog_loop():
 async def main():
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
     migrate_compact_caption()
+    migrate_compact_welcome()
     bot=Bot(TOKEN)
     market.quote_ttl=int(setting('quote_ttl','12'))
     market.disabled=set(json.loads(setting('disabled_providers','[]')))

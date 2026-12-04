@@ -282,11 +282,49 @@ class CompactCaptionTests(unittest.TestCase):
             with patch.object(b,'db',db):
                 b.migrate_compact_caption()
                 self.assertEqual(b.setting('text_quote'),'')
-                self.assertEqual(json.loads(b.setting('caption_layout_v1_backup'))['text_quote'],'old')
+                self.assertEqual(json.loads(b.setting('caption_layout_v1_backup'))['quote'],'old')
                 self.assertEqual(b.setting('asset_emoji_BTC'),'keep')
                 self.assertEqual(b.setting('text_welcome'),'keep')
                 self.assertEqual(b.setting('buttons_quote'),'keep')
                 b.save('text_quote','new')
                 b.migrate_compact_caption()
                 self.assertEqual(b.setting('text_quote'),'new')
+        finally: db.close()
+
+
+class CompactWelcomeTests(unittest.TestCase):
+    def test_default_and_migrated_buttons(self):
+        import importlib
+        from unittest.mock import patch
+        b=importlib.import_module('bot')
+        with patch.object(b,'setting',side_effect=lambda k,d='':d):
+            specs=b.default_buttons('welcome')
+            self.assertEqual([x['action'] for x in specs],['market','group','sponsor'])
+            self.assertIn('فقط اسم ارز',b.welcome_text(False))
+            old=[dict(label='BTC',action='quote:BTC',row=1),
+                 dict(label='Alert',action='alerts',row=2),
+                 dict(label='My sponsor',action='sponsor',row=3,emoji_id='123'),
+                 dict(label='Link',action='url:https://example.com',row=4)]
+            new=b.compact_welcome_buttons(old)
+            self.assertEqual([x['action'] for x in new],['market','sponsor','url:https://example.com'])
+            self.assertEqual(new[1]['emoji_id'],'123')
+    def test_migration_preserves_user_settings(self):
+        import importlib, sqlite3, json
+        from unittest.mock import patch
+        b=importlib.import_module('bot')
+        db=sqlite3.connect(':memory:')
+        try:
+            db.execute('CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)')
+            raw=json.dumps([dict(label='USD',action='quote:USD',row=1)])
+            db.executemany('INSERT INTO settings VALUES (?,?)',[('buttons_welcome',raw),('text_welcome','custom'),('asset_emoji_USD','keep')])
+            db.commit()
+            with patch.object(b,'db',db):
+                b.migrate_compact_welcome()
+                self.assertEqual(b.setting('welcome_buttons_v1_backup'),raw)
+                self.assertEqual(b.setting('text_welcome'),'custom')
+                self.assertEqual(b.setting('asset_emoji_USD'),'keep')
+                self.assertEqual(json.loads(b.setting('buttons_welcome'))[0]['action'],'market')
+                b.save('buttons_welcome','[]')
+                b.migrate_compact_welcome()
+                self.assertEqual(b.setting('buttons_welcome'),'[]')
         finally: db.close()
