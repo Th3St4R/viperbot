@@ -47,3 +47,6 @@ Run sudo viperbot, select Exchange then Update. Existing SQLite data is retained
 
 ## Button navigation
 Private /start includes Market Tools and (only for the configured administrator) Admin Panel, even with a customized welcome layout. Favorites, alerts, portfolio and chart selection have inline menus and guided inputs, including confirmation before deletion. Admin panel includes source controls, cache, health, statistics, channel registration, user blocking, broadcast with confirmation and appearance editing. Legacy commands remain usable. Fixed navigation/control buttons are not part of the customizable public keyboard; main welcome buttons can still be edited. Chart timeframes still depend on source data.
+
+## Compact quote captions
+Default captions now follow the compact English-unit layout: asset code, price(s), signed change, one-line High & Low per available currency, then timestamp. Estimated/reference prices carry a small ≈ indicator instead of a paragraph. Sponsor remains on the image and configured buttons. On first startup only, old quote-specific text overrides are backed up in SQLite as caption_layout_v1_backup and reset to the compact defaults; existing currency emoji IDs, welcome text, button settings and other user data remain intact. Later /design edits persist as usual.

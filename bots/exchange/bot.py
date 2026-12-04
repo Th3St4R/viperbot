@@ -112,13 +112,13 @@ FIELDS={
  'channel_post':('گزارش کانال','📊 <b>قیمت بازار</b>\n{content}\n\n@viperping'),
  'maintenance':('حالت تعمیرات','ربات موقتاً در حال به‌روزرسانی است.'),
 
- 'quote':('قالب کامل قیمت','{header}\n\n{prices}\n{change}\n{ranges}\n\n{clock}\n{notice}\n\n{sponsor}'),
- 'header':('عنوان ارز','{emoji} <b>{amount} {asset}</b>'),
- 'price':('قیمت اصلی','{emoji} <b>{price} {unit}</b>'),
- 'extra':('قیمت دوم','💲 <b>{price} {unit}</b>'),
- 'change':('درصد تغییر','{direction} {change} | {period}'),
- 'range':('سقف و کف','<b>{unit}</b> · {period}\n🔺 سقف: <b>{high}</b>\n🔻 کف: <b>{low}</b>'),
- 'ranges':('بخش سقف و کف','<blockquote>📊 <b>سقف و کف قیمت هر واحد</b>\n\n{content}</blockquote>'),
+ 'quote':('قالب کامل قیمت','{header}\n\n{prices}\n{change}\n\n{ranges}\n\n{clock}'),
+ 'header':('عنوان ارز','{emoji} <b>{amount} {asset} :</b>'),
+ 'price':('قیمت اصلی','{emoji} {approx}<b>{price}</b> {unit}'),
+ 'extra':('قیمت دوم','{emoji} {approx}<b>{price}</b> {unit}'),
+ 'change':('درصد تغییر','{direction} <b>{change}</b>'),
+ 'range':('سقف و کف','{emoji} <b>{high} / {low}</b> {unit}'),
+ 'ranges':('بخش سقف و کف','<blockquote>{emoji} <b>High &amp; Low</b> {end_emoji}\n\n{content}</blockquote>'),
  'clock':('تاریخ و ساعت','{emoji} \u2066{time}\u2069'),
  'estimate':('توضیح نرخ برآوردی','<i>قیمت برآوردی بر اساس تبدیل نرخ‌ها</i>'),
  'dated':('توضیح نرخ ثبت‌شده','<i>بر اساس آخرین قیمت خرید ثبت‌شده، نه قیمت لحظه‌ای</i>'),
@@ -185,7 +185,7 @@ def custom_data(m):
 def asset_icon(code,premium=True,defaults=False):
     raw='' if defaults else setting('asset_emoji_'+code)
     if not raw and not defaults and code.endswith('_FREE'): raw=setting('asset_emoji_'+code.split('_')[0])
-    if not raw: return emoji('coin','💎',premium)
+    if not raw: return emoji('coin',{'BTC':'₿','ETH':'💠','USDT':'💵','USD':'💵','IRT':'💰','EUR':'💶','GBP':'💷','BRENT':'🛢️','GOLD18':'🟡','GOLD24':'🟡','XAU':'🟡','EMAMI':'🪙'}.get(code,'💎'),premium)
     d=json.loads(raw); fallback=esc(d['fallback'])
     return f'<tg-emoji emoji-id="{d["id"]}">{fallback}</tg-emoji>' if premium else fallback
 def known_code(code):
@@ -284,7 +284,7 @@ def begin(**kwargs):
 def confirm():
     return menu([[('✅ ذخیره','txt:save:'+text_edit['nonce']),('لغو','txt:cancel')]])
 def sample():
-    return dict(emoji='💎',amount='1',asset='BTC',price='100,000',unit='تومان',direction='🟢',change='+2.00%',period='۲۴ ساعت',high='105,000',low='95,000',time='1405/09/13 | 12:00:00',header='💎 <b>1 BTC</b>',prices='💵 <b>100,000 تومان</b>',ranges='📊 سقف: 105,000 / کف: 95,000',clock='⚡ 12:00:00',notice='',sponsor='اسپانسر: @viperping',content='نمونه داده‌های واقعی اینجا قرار می‌گیرند.',base='BTC',target='IRT',threshold='100,000',source='Sample',count='10',page='1',pages='2',name='Sample',id='123',number='10',value='Sample',rarity=' (5%)',issued='100',captured='50')
+    return dict(emoji='💎',amount='1',asset='BTC',price='100,000',unit='toman',approx='',end_emoji='📉',direction='🟢',change='+2.00%',period='۲۴ ساعت',high='105,000',low='95,000',time='1405/09/13 | 12:00:00',header='💎 <b>1 BTC</b>',prices='💵 <b>100,000</b> toman',ranges='<blockquote>📊 <b>High &amp; Low</b> 📉\n\n💰 105,000 / 95,000 toman</blockquote>',clock='⚡ 12:00:00',notice='',sponsor='اسپانسر: @viperping',content='نمونه داده‌های واقعی اینجا قرار می‌گیرند.',base='BTC',target='IRT',threshold='100,000',source='Sample',count='10',page='1',pages='2',name='Sample',id='123',number='10',value='Sample',rarity=' (5%)',issued='100',captured='50')
 
 
 def is_admin_private(m):
@@ -315,7 +315,7 @@ def keyboard(key,username,premium=True):
     return public_keyboard('quote',username,premium,key=key)
 
 def unit_name(code):
-    return {'IRT':'تومان','IRR':'ریال','USD':'دلار','XTR':'Stars'}.get(code,code)
+    return {'IRT':'toman','IRR':'rial','USD':'dollar','XTR':'Stars'}.get(code,code)
 
 def asset_name(code):
     if code in ASSETS:
@@ -338,18 +338,61 @@ async def snapshot(req):
         return target,q,[(secondary,other)] if other is not None else []
     return target,await asyncio.wait_for(market.cached_rate(req.base,target),10),[]
 
+# Upgrade the existing quote templates once; retain old values for recovery.
+CAPTION_KEYS=('quote','header','price','extra','change','range','ranges','clock','estimate','dated','sponsor')
+def migrate_compact_caption():
+    if setting('caption_layout_v2')=='1': return
+    with db:
+        old={k:setting('text_'+k) for k in CAPTION_KEYS if setting('text_'+k)}
+        if old:
+            db.execute('INSERT OR IGNORE INTO settings VALUES (?,?)',('caption_layout_v1_backup',json.dumps(old,ensure_ascii=False)))
+        # Retain premium icons embedded in the old individual templates.
+        for key in ('header','price','extra','change','range','ranges','clock'):
+            try:
+                data=json.loads(old.get(key,'{}'))
+                for e in data.get('entities',[]):
+                    if e.get('type')!='custom_emoji' or not str(e.get('custom_emoji_id','')).isdigit(): continue
+                    raw=data['text'].encode('utf-16-le')
+                    fallback=raw[e['offset']*2:(e['offset']+e['length'])*2].decode('utf-16-le')
+                    db.execute('INSERT OR IGNORE INTO settings VALUES (?,?)',('compact_icon_'+key,json.dumps({'id':e['custom_emoji_id'],'fallback':fallback},ensure_ascii=False)))
+                    break
+            except (ValueError,TypeError,KeyError,UnicodeError): pass
+        db.executemany('DELETE FROM settings WHERE key=?',[('text_'+k,) for k in CAPTION_KEYS])
+        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('caption_layout_v2','1'))
+
+def compact_icon(slot,fallback,premium=True):
+    raw=setting('compact_icon_'+slot)
+    if not raw: return fallback
+    data=json.loads(raw)
+    symbol=esc(data['fallback'])
+    return f'<tg-emoji emoji-id="{data["id"]}">{symbol}</tg-emoji>' if premium else symbol
+
+def currency_icon(code,slot,premium=True,defaults=False):
+    if not defaults and setting('asset_emoji_'+code): return asset_icon(code,premium)
+    fallback=emoji('money','💰' if code=='IRT' else '💵',premium) if code in ('IRT','IRR') else {'USD':'💵','EUR':'💶','GBP':'💷'}.get(code,'💱')
+    return compact_icon(slot,fallback,premium)
+
+def shown_price(value,code):
+    return ('$' if code=='USD' else '')+fmt(value)
+
+def approx_mark(q):
+    # Keep a compact accuracy indicator rather than a verbose disclaimer.
+    source=q.source.lower()
+    return '≈' if any(k in source for k in ('estimate','reference','dated purchase')) else ''
+
 def caption(req,target,q,extra,premium=True,defaults=False):
     stamp=jdatetime.datetime.fromgregorian(datetime=datetime.fromtimestamp(q.ts,ZoneInfo('Asia/Tehran'))).strftime('%Y/%m/%d | %H:%M:%S')
     unit=''
     if req.base in ASSETS:
-        unit={'gram':' گرم','coin':' عدد','mesghal':' مثقال','troy_ounce':' اونس تروا','barrel':' بشکه'}.get(ASSETS[req.base][4],'')
+        unit={'gram':' g','coin':'','mesghal':' mesghal','troy_ounce':' oz','barrel':' bbl'}.get(ASSETS[req.base][4],'')
     def part(key,**values): return tmpl(key,values,premium,defaults=defaults)
-    asset=esc(asset_name(req.base)); amount=esc(fmt(req.amount)+unit)
+    asset=esc(req.base); amount=esc(fmt(req.amount)+unit)
     em=asset_icon(req.base,premium,defaults)
-    price=esc(fmt(req.amount*q.rate)); currency=esc(unit_name(target))
+    if not setting('asset_emoji_'+req.base): em=compact_icon('header',em,premium)
+    price=esc(shown_price(req.amount*q.rate,target)); currency=esc(unit_name(target))
     header=part('header',emoji=em,amount=amount,asset=asset)
-    prices=[part('price',emoji=emoji('money','💵',premium),price=price,unit=currency)]
-    prices.extend(part('extra',price=esc(fmt(req.amount*x.rate)),unit=esc(unit_name(code))) for code,x in extra)
+    prices=[part('price',emoji=currency_icon(target,'price',premium,defaults),approx=approx_mark(q),price=price,unit=currency)]
+    prices.extend(part('extra',emoji=currency_icon(code,'extra',premium,defaults),approx=approx_mark(x),price=esc(shown_price(req.amount*x.rate,code)),unit=esc(unit_name(code))) for code,x in extra)
     change=''
     if q.change is not None:
         change=part('change',direction='🟢' if q.change>=0 else '🔴',change=f'{q.change:+.2f}%',period='جلسه بازار' if q.period=='market session' else '۲۴ ساعت')
@@ -357,14 +400,14 @@ def caption(req,target,q,extra,premium=True,defaults=False):
     for code,x in [(target,q),*extra]:
         if x.high is not None and x.low is not None and x.high>=x.low>0:
             label='جلسه بازار' if x.period=='market session' else 'بازه نمودار' if x.period and 'chart' in x.period else '۲۴ ساعت'
-            ranges.append(part('range',unit=esc(unit_name(code)),period=label,high=esc(fmt(x.high)),low=esc(fmt(x.low))))
+            ranges.append(part('range',emoji=currency_icon(code,'range',premium,defaults),unit=esc(unit_name(code)),period=label,high=esc(shown_price(x.high,code)),low=esc(shown_price(x.low,code))))
     notice=[]
     if any('estimate' in x.source for _,x in [(target,q),*extra]): notice.append(part('estimate'))
     if any('dated purchase' in x.source for _,x in [(target,q),*extra]): notice.append(part('dated'))
-    values=dict(header=header,prices='\n'.join(prices),change=change,ranges=part('ranges',content='\n\n'.join(ranges)) if ranges else '',
-                clock=part('clock',emoji=emoji('time','⚡',premium),time=stamp),notice='\n'.join(notice),sponsor=part('sponsor'),
+    values=dict(header=header,prices='\n'.join(prices),change=change,ranges=part('ranges',emoji=compact_icon('ranges','📊',premium),end_emoji='📉',content='\n'.join(ranges)) if ranges else '',
+                clock=part('clock',emoji=compact_icon('clock',emoji('time','⚡',premium),premium),time=stamp),notice='\n'.join(notice),sponsor=part('sponsor'),
                 emoji=em,amount=amount,asset=asset,price=price,unit=currency,time=stamp)
-    text=part('quote',**values) if not defaults and setting('text_quote') else '\n\n'.join(v for v in [header,'\n'.join(prices+([change] if change else [])),values['ranges'],'\n'.join(x for x in (values['clock'],values['notice']) if x),values['sponsor']] if v)
+    text=part('quote',**values) if not defaults and setting('text_quote') else '\n\n'.join(v for v in [header,'\n'.join(prices+([change] if change else [])),values['ranges'],values['clock']] if v)
     if not defaults and len(html.unescape(re.sub(r'<[^>]*>','',text)).encode('utf-16-le'))//2>1024:
         return caption(req,target,q,extra,premium,True)
     return text
@@ -597,7 +640,7 @@ async def text_action(c:CallbackQuery,bot:Bot):
         if action=='edit':
             begin(stage='text_input',key=key)
             tokens=sorted(set(TOKENS.findall(FIELDS[key][1])))
-            if key=='quote': tokens+=['asset','amount','price','unit','emoji','time']
+            if key=='quote': tokens+=['asset','amount','price','unit','emoji','time','notice','sponsor']
             guide='\n\nمتغیرها: '+' '.join('{'+t+'}' for t in tokens) if tokens else ''
             raw=setting('text_'+key)
             source=json.loads(raw)['text'] if raw else html.unescape(re.sub(r'<[^>]*>','',FIELDS[key][1]))
@@ -1276,6 +1319,7 @@ async def catalog_loop():
         await asyncio.sleep(3600)
 async def main():
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
+    migrate_compact_caption()
     bot=Bot(TOKEN)
     market.quote_ttl=int(setting('quote_ttl','12'))
     market.disabled=set(json.loads(setting('disabled_providers','[]')))

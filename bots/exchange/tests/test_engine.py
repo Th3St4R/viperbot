@@ -158,7 +158,7 @@ class AppearanceTests(unittest.TestCase):
             q=Quote(Decimal('100000'),'fixture',time.time())
             req=Request(Decimal(2),'BTC','IRT')
             self.assertIn('<tg-emoji emoji-id="123456789">💎</tg-emoji>',b.caption(req,'IRT',q,[]))
-            self.assertIn('200,000 تومان',b.caption(req,'IRT',q,[]))
+            self.assertIn('200,000 toman',b.caption(req,'IRT',q,[]))
             self.assertNotIn('tg-emoji',b.caption(req,'IRT',q,[],False))
 
     def test_template_preserves_utf16_entities(self):
@@ -200,7 +200,10 @@ class AppearanceTests(unittest.TestCase):
             text=b.caption(Request(Decimal(1),'USD'),'IRT',q,[])
             self.assertIn('100,000',text)
             self.assertIn('105,000',text)
-            self.assertIn('@viperping',text)
+            self.assertNotIn('@viperping',text)
+            self.assertIn('High &amp; Low',text)
+            self.assertIn('<b>105,000 / 95,000</b> toman',text)
+            self.assertNotIn('جلسه بازار',text)
             self.assertNotIn(r'\n',text)
 
 
@@ -244,3 +247,46 @@ class ButtonNavigationTests(unittest.TestCase):
                 self.assertEqual(b.flow(123)['stage'],'asset_alert')
                 self.assertIsNone(b.flow(456))
                 b.ui_state.pop(123,None)
+
+
+class CompactCaptionTests(unittest.TestCase):
+    def test_screenshot_layout(self):
+        import time, importlib
+        from unittest.mock import patch
+        from engine import Quote, Request
+        b=importlib.import_module('bot')
+        with patch.object(b,'setting',side_effect=lambda k,d='':d):
+            primary=Quote(Decimal('301250'),'fixture',time.time(),-0.79,Decimal('306300'),Decimal('301234'),'24h')
+            secondary=Quote(Decimal(1),'fixture',time.time())
+            text=b.caption(Request(Decimal(1),'USDT',None),'IRT',primary,[('USD',secondary)],False)
+            self.assertIn('<b>1 USDT :</b>',text)
+            self.assertIn('<b>301,250</b> toman',text)
+            self.assertIn('<b>$1</b> dollar',text)
+            self.assertIn('<b>306,300 / 301,234</b> toman',text)
+            self.assertNotIn('قیمت هر واحد',text)
+            self.assertNotIn('جلسه بازار',text)
+            self.assertNotIn('اسپانسر',text)
+            primary.source='cross (estimate)'
+            text=b.caption(Request(Decimal(1),'USDT',None),'IRT',primary,[],False)
+            self.assertIn('≈<b>301,250</b>',text)
+            self.assertNotIn('قیمت برآوردی',text)
+    def test_migration_only_once(self):
+        import importlib, sqlite3, json
+        from unittest.mock import patch
+        b=importlib.import_module('bot')
+        db=sqlite3.connect(':memory:')
+        try:
+            db.execute('CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)')
+            db.executemany('INSERT INTO settings VALUES (?,?)',[('text_quote','old'),('asset_emoji_BTC','keep'),('text_welcome','keep'),('buttons_quote','keep')])
+            db.commit()
+            with patch.object(b,'db',db):
+                b.migrate_compact_caption()
+                self.assertEqual(b.setting('text_quote'),'')
+                self.assertEqual(json.loads(b.setting('caption_layout_v1_backup'))['text_quote'],'old')
+                self.assertEqual(b.setting('asset_emoji_BTC'),'keep')
+                self.assertEqual(b.setting('text_welcome'),'keep')
+                self.assertEqual(b.setting('buttons_quote'),'keep')
+                b.save('text_quote','new')
+                b.migrate_compact_caption()
+                self.assertEqual(b.setting('text_quote'),'new')
+        finally: db.close()
