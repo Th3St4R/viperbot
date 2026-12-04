@@ -20,8 +20,9 @@ install -d -m 0755 "$ROOT"
 cp -a "$SOURCE/." "$ROOT/"
 chmod -R a+rX "$ROOT"
 cd "$ROOT"
-python3 -m venv .venv
-.venv/bin/pip install --disable-pip-version-check -r requirements.txt
+(umask 022; python3 -m venv .venv
+.venv/bin/pip install --disable-pip-version-check -r requirements.txt)
+chmod -R a+rX .venv
 .venv/bin/python -m unittest discover -s tests
 if [[ ! -f "$CONF/bot.env" ]]; then
   read -rsp 'Telegram Bot Token: ' TOKEN </dev/tty; echo
