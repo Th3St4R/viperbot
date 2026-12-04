@@ -868,7 +868,7 @@ async def market_admin(m:Message,bot:Bot):
         elif cmd=='/cache':
             seconds=int(tail)
             if not 5<=seconds<=60: raise ValueError('ttl')
-            market.quote_ttl=seconds; save('quote_ttl',str(seconds)); market.quotes.clear()
+            market.quote_ttl=seconds; save('quote_ttl',str(seconds)); market.quotes.clear(); photo_cache.clear()
         elif cmd=='/providers':
             lines=[f'{host} {"OFF" if host in market.disabled else "ON"} · OK {v["ok"]} · ERR {v["errors"]} · {v["last_ms"]}ms' for host,v in sorted(market.provider_stats.items())]
             await m.answer('\n'.join(lines) or 'هنوز درخواستی ثبت نشده.'); return
@@ -877,7 +877,7 @@ async def market_admin(m:Message,bot:Bot):
             if host not in market.provider_stats or switch not in ('on','off'): raise ValueError('provider')
             if switch=='on': market.disabled.discard(host)
             else: market.disabled.add(host)
-            market.cache.clear(); market.quotes.clear(); save('disabled_providers',json.dumps(sorted(market.disabled)))
+            market.cache.clear(); market.quotes.clear(); photo_cache.clear(); save('disabled_providers',json.dumps(sorted(market.disabled)))
         elif cmd=='/channeladd':
             chat,minutes,assets=tail.split(maxsplit=2); minutes=int(minutes)
             if not re.fullmatch(r'@[A-Za-z0-9_]{5,32}|-100[0-9]{5,18}',chat) or not 5<=minutes<=1440: raise ValueError('channel')
@@ -956,7 +956,7 @@ async def send_quote(m:Message,bot:Bot,req):
         except TelegramBadRequest:
             sent=await m.reply_photo(BufferedInputFile(pic,'viper-rate.jpg'),caption=caption(req,target,q,extra,False),parse_mode='HTML',reply_markup=keyboard(key,me.username,False))
         if sent.photo:
-            photo_cache[(req.base,req.target)]=(time.monotonic(),sent.photo[-1].file_id)
+            photo_cache[(req.base,req.target)]=(time.monotonic(),sent.photo[-1].file_id,target,q,tuple(extra))
             photo_cache.move_to_end((req.base,req.target))
             while len(photo_cache)>256: photo_cache.popitem(last=False)
         latency.append(time.monotonic()-started)
@@ -986,11 +986,12 @@ async def inline(i:InlineQuery):
     req=parse(i.query)
     if not req or not allowed(i.from_user.id): await i.answer([],cache_time=1,is_personal=True); return
     try:
-        target,q,extra=await snapshot(req)
         cached=photo_cache.get((req.base,req.target))
-        if cached and time.monotonic()-cached[0]<12:
-            result=InlineQueryResultCachedPhoto(id=hashlib.sha256((i.query+'photo').encode()).hexdigest()[:32],photo_file_id=cached[1],caption=caption(req,target,q,extra,False),parse_mode='HTML')
+        if cached and time.monotonic()-cached[0]<min(12,market.quote_ttl):
+            _,file_id,target,q,extra=cached
+            result=InlineQueryResultCachedPhoto(id=hashlib.sha256((i.query+'photo').encode()).hexdigest()[:32],photo_file_id=file_id,caption=caption(req,target,q,extra,False),parse_mode='HTML')
             await i.answer([result],cache_time=1,is_personal=True); return
+        target,q,extra=await snapshot(req)
         await i.answer([InlineQueryResultArticle(id=hashlib.sha256(i.query.encode()).hexdigest()[:32],title=html.unescape(re.sub(r'<[^>]*>','',tmpl('inline_title',dict(amount=fmt(req.amount),asset=esc(req.base),price=fmt(req.amount*q.rate),unit=esc(target)),False)))[:256],input_message_content=InputTextMessageContent(message_text=caption(req,target,q,extra,False),parse_mode='HTML'))],cache_time=10,is_personal=True)
     except Exception: await i.answer([],cache_time=1,is_personal=True)
 async def catalog_loop():
