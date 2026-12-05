@@ -78,3 +78,6 @@ The curated crypto list is available without catalog discovery; unique additiona
 
 ## Dashboard clarity and dual calculator output
 The bundled decorative background is sharpened and key labels and data surfaces redrawn natively at 1648×928. A user-uploaded native-resolution override remains supported and unchanged. Dashboard JPEG is now encoded at quality 97 with no chroma subsampling; the HD file button sends the same render as a Telegram document without photo compression. Exact arithmetic remains available even if the optional local conversion fails; totals in non-IRT units now include their toman equivalent when a quote is available (1.8-second optional timeout), in both chat and Mini App.
+
+## Minimal user navigation
+Dashboard is sent as a photo with refresh/back only; the old HD callback opens the ordinary dashboard. Calculator replies have no keyboard; type another expression to calculate again. Add-to-group is on the home screen rather than repeated on quote cards. Existing custom quote layouts are backed up once and redundant group/duplicate actions removed, preserving sponsor, refresh, other unique custom actions and premium icons. Alerts keep add/delete/back; favorites and portfolio retain useful live-price refresh controls. Rendering quality and custom dashboard artwork are unchanged.

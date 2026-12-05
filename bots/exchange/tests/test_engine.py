@@ -490,3 +490,42 @@ class DashboardHDTests(unittest.TestCase):
         im=native_dashboard_details(Image.new('RGB',(1648,928),'#14100a'))
         self.assertEqual(im.size,(1648,928))
         self.assertEqual(im.getpixel((890,403)),(18,17,15))
+
+
+class MinimalNavigationTests(unittest.TestCase):
+    def test_quote_cleanup_preserves_custom_icons(self):
+        import importlib
+        from unittest.mock import patch
+        b=importlib.import_module('bot')
+        with patch.object(b,'setting',side_effect=lambda k,d='':d):
+            self.assertEqual([x['action'] for x in b.default_buttons('quote')],['sponsor','refresh'])
+            old=[dict(label='Sponsor',action='sponsor',row=1,emoji_id='123'),
+                 dict(label='Group',action='group',row=2),
+                 dict(label='Refresh',action='refresh',row=3),
+                 dict(label='Refresh again',action='refresh',row=4)]
+            new=b.compact_quote_buttons(old)
+            self.assertEqual([x['action'] for x in new],['sponsor','refresh'])
+            self.assertEqual(new[0]['emoji_id'],'123')
+            self.assertEqual(new[1]['row'],2)
+    def test_dashboard_and_alert_controls(self):
+        import importlib
+        b=importlib.import_module('bot')
+        self.assertEqual([x.callback_data for row in b.dashboard_controls().inline_keyboard for x in row],['plus:dash','w:market'])
+        self.assertEqual([x.callback_data for row in b.market_controls('alert',[]).inline_keyboard for x in row],['u:add:alert','w:market'])
+    def test_quote_migration_once(self):
+        import importlib,sqlite3,json
+        from unittest.mock import patch
+        b=importlib.import_module('bot')
+        db=sqlite3.connect(':memory:')
+        try:
+            db.execute('CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)')
+            raw=json.dumps([dict(label='Group',action='group',row=1),dict(label='Refresh',action='refresh',row=2)])
+            db.execute('INSERT INTO settings VALUES (?,?)',('buttons_quote',raw));db.commit()
+            with patch.object(b,'db',db):
+                b.migrate_minimal_quote()
+                self.assertEqual(b.setting('quote_buttons_v2_backup'),raw)
+                self.assertEqual([x['action'] for x in json.loads(b.setting('buttons_quote'))],['refresh'])
+                b.save('buttons_quote','[]')
+                b.migrate_minimal_quote()
+                self.assertEqual(b.setting('buttons_quote'),'[]')
+        finally:db.close()

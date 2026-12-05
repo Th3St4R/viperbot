@@ -207,7 +207,7 @@ def default_buttons(scope):
                 item('Viper Ping','sponsor',2,'success','brand','🐍')]
     if scope=='quote':
         return [item(setting('sponsor_text','Viper Ping | سرویس پرسرعت و پایدار'),'sponsor',1,'success','brand','🐍'),
-                item('به‌روزرسانی','refresh',2,'primary','time','🔄'),item('افزودن به گروه','group',3,fallback='➕')]
+                item('به‌روزرسانی','refresh',2,'primary','time','🔄')]
     if scope=='gifts':
         return [item('‹ قبلی','prev',1),item('بعدی ›','next',1),item('نرخ مرجع Stars','stars',2,fallback='⭐'),item('بازار گیفت‌های کلکسیونی','url:https://fragment.com/gifts',3)]
     if scope=='stars': return [item('مشاهده قیمت خرید در Fragment','url:https://fragment.com/stars/buy',1)]
@@ -242,6 +242,32 @@ def migrate_compact_welcome():
                     db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('buttons_welcome',json.dumps(compact_welcome_buttons(specs),ensure_ascii=False)))
             except (ValueError,TypeError,KeyError): pass
         db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('welcome_layout_v2','1'))
+
+def compact_quote_buttons(specs):
+    # Joining a group belongs on the welcome screen, not every price card.
+    result=[];seen=set()
+    for b in specs:
+        action=b['action']
+        if action=='group' or action in seen:continue
+        seen.add(action)
+        result.append(dict(b,row=len(result)+1))
+    return result
+
+def migrate_minimal_quote():
+    if setting('quote_buttons_v3')=='1':return
+    with db:
+        raw=setting('buttons_quote')
+        if raw:
+            db.execute('INSERT OR IGNORE INTO settings VALUES (?,?)',('quote_buttons_v2_backup',raw))
+            try:
+                specs=json.loads(raw)
+                if isinstance(specs,list):
+                    db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('buttons_quote',json.dumps(compact_quote_buttons(specs),ensure_ascii=False)))
+            except (ValueError,TypeError,KeyError):pass
+        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('quote_buttons_v3','1'))
+
+def dashboard_controls():
+    return menu([[('🔄 تازه‌سازی','plus:dash'),('بازگشت','w:market')]])
 
 def specs_for(scope):
     raw=setting('buttons_'+scope)
@@ -864,7 +890,7 @@ def market_controls(kind,rows):
         data.append([('➕ افزودن ارز','u:add:fav'),('🔄 تازه‌سازی','w:favorites')])
         data.extend([[(f'🗑 {a}/{b}',f'u:del:fav:{a}:{b}')] for a,b in rows])
     elif kind=='alert':
-        data.append([('➕ هشدار جدید','u:add:alert'),('🔄 تازه‌سازی','w:alerts')])
+        data.append([('➕ هشدار جدید','u:add:alert')])
         data.extend([[(f'🗑 #{i} {a}/{b}',f'u:del:alert:{i}')] for i,a,b,_,_ in rows])
     else:
         data.append([('➕ ثبت / ویرایش دارایی','u:add:holding'),('🔄 تازه‌سازی','w:portfolio')])
@@ -1298,8 +1324,8 @@ async def send_calculation(m,expression):
             lines.append(f'💵 <b>{"≈ " if local["approx"] else ""}{esc(local["total"])} toman</b>')
         elif result.get('local_requested'):
             lines.append('💵 نرخ تومان فعلاً در دسترس نیست.')
-        await m.reply('\n'.join(lines),parse_mode='HTML',reply_markup=menu([[('🧮 محاسبه جدید','plus:calc'),('بازگشت','w:market')]]) if m.chat.type=='private' else None)
-    except Exception: await m.answer('⚠️ عبارت نامعتبر است یا نرخ معتبر موجود نیست.',reply_markup=menu([[('تلاش مجدد','plus:calc')]]))
+        await m.reply('\n'.join(lines),parse_mode='HTML')
+    except Exception: await m.answer('⚠️ عبارت نامعتبر است یا نرخ معتبر موجود نیست. دوباره عبارت را بنویسید.')
 
 @dp.callback_query(F.data.startswith('plus:'))
 async def plus_action(c:CallbackQuery,bot:Bot):
@@ -1316,12 +1342,9 @@ async def plus_action(c:CallbackQuery,bot:Bot):
             rows,history,pic=await fast_market.dashboard_data()
             photo=fast_market.photo(pic)
             cap='📊 <b>Viper Exchange | وضعیت بازار</b>\n🕒 زمان و تغییرات بر اساس داده موجود هر منبع.\n🐍 @viperping'
-            controls=menu([[('🔄 تازه‌سازی','plus:dash'),('💎 فایل HD','plus:dashhd')],[('بازگشت','w:market')]])
-            if action=='plus:dashhd':
-                await m.answer_document(BufferedInputFile(pic,'viper-dashboard-HD.jpg'),caption=cap,parse_mode='HTML',reply_markup=controls)
-            else:
-                sent=await m.answer_photo(photo or BufferedInputFile(pic,'viper-dashboard.jpg'),caption=cap,parse_mode='HTML',reply_markup=controls)
-                if sent.photo:fast_market.remember_photo(pic,sent.photo[-1].file_id)
+            # Old HD callbacks still open the regular dashboard; no extra document.
+            sent=await m.answer_photo(photo or BufferedInputFile(pic,'viper-dashboard.jpg'),caption=cap,parse_mode='HTML',reply_markup=dashboard_controls())
+            if sent.photo:fast_market.remember_photo(pic,sent.photo[-1].file_id)
         except Exception:await m.answer('⚠️ داشبورد فعلاً در دسترس نیست.')
         return
     if uid!=ADMIN or not is_admin_private(m): await c.answer('دسترسی غیرمجاز',show_alert=True);return
@@ -1495,6 +1518,7 @@ async def main():
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
     migrate_compact_caption()
     migrate_compact_welcome()
+    migrate_minimal_quote()
     bot=Bot(TOKEN)
     market.quote_ttl=int(setting('quote_ttl','12'))
     market.disabled=set(json.loads(setting('disabled_providers','[]')))
