@@ -17,7 +17,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.utils.text_decorations import html_decoration
 from urllib.parse import urlsplit
 import jdatetime
-from engine import Market, parse, fmt, Request, ASSETS, COINS, FIAT, STARS_CODE, History, with_chart_range
+from engine import Market, parse, norm, fmt, Request, ASSETS, COINS, FIAT, STARS_CODE, History, with_chart_range
 from renderer import render
 from assets.market_plus import FastMarket, calculate, smart_parse, start_web
 
@@ -94,6 +94,8 @@ def welcome_text(premium=True):
         '💰 ۱۰۰۰۰۰۰ تومان تتر\n'
         '🟡 ۲ گرم طلا\n\n'
         '📊 <b>امکانات بازار:</b> علاقه‌مندی‌ها، هشدار قیمت، سبد دارایی و نمودار.\n'
+        '⚡ برای بنر وضعیت بازار فقط «بازار» رو بنویس.\n'
+        '📚 برای آشنایی با همه امکانات، دکمه راهنما رو بزن.\n'
         '👥 ربات رو به گروهت اضافه کن و با دوستانت استفاده کن!\n\n'
         '🐍 <b>اسپانسر:</b> @viperping'
     )
@@ -111,6 +113,42 @@ def text_payload(key,premium=True):
 # Appearance editor: existing settings/database are retained.
 FIELDS={
  'welcome':('خوش‌آمدگویی',''),
+ 'help':('راهنمای جامع ربات',
+    '📚 <b>راهنمای Viper Exchange</b>\n\n'
+    '💎 <b>۱. استعلام قیمت</b>\n'
+    'فقط نام ارز، فلز یا کالا را بنویس؛ مثلاً:\n'
+    '• تتر، دوج، اتر، ترون، بیت‌کوین\n'
+    '• دلار، یورو، درهم، لیر، ریال عربستان\n'
+    '• طلا، سکه، نقره، نفت\n\n'
+    '🔄 <b>۲. تبدیل ارز و مقدار</b>\n'
+    '• <code>۱ بیت‌کوین تومان</code>\n'
+    '• <code>۱۰۰ دلار تتر</code>\n'
+    '• <code>۱۰۰۰۰۰۰ تومان تتر</code>\n'
+    '• <code>۲ گرم طلا</code>\n\n'
+    '🧮 <b>۳. ماشین‌حساب هوشمند</b>\n'
+    'بدون ورود به منو، مستقیم تایپ کن:\n'
+    '• <code>100 تتر + 200 تتر</code>\n'
+    '• <code>2 سکه + 3 سکه</code>\n'
+    '• <code>100 دلار + 20 تتر به تومان</code>\n'
+    '• <code>2 BTC - 500 USD به تومان</code>\n'
+    'جمع ارزی و معادل تومان در صورت وجود نرخ نمایش داده می‌شوند.\n\n'
+    '📊 <b>۴. داشبورد بازار</b>\n'
+    'فقط <code>بازار</code>، <code>وضعیت بازار</code> یا <code>market</code> را بنویس تا بنر بازار را دریافت کنی.\n\n'
+    '⭐ <b>۵. امکانات بازار</b>\n'
+    'از منوی اصلی وارد امکانات بازار شو:\n'
+    '• ⭐ ارزهای منتخب: فهرست شخصی قیمت‌ها\n'
+    '• 🔔 هشدار قیمت: اعلان رسیدن به قیمت هدف\n'
+    '• 💼 سبد دارایی: ارزش دارایی و سود و زیان ثبت‌شده\n'
+    '• 📈 نمودار: انتخاب ارز و تایم‌فریم در صورت وجود داده\n\n'
+    '📱 <b>۶. Mini App</b>\n'
+    'در صورت فعال بودن، از دکمه مینی‌اپ به بازار، جست‌وجوی ارز، ماشین‌حساب، هشدارها و سبد دارایی دسترسی داری.\n\n'
+    '👥 <b>۷. استفاده در گروه و Inline</b>\n'
+    'ربات را به گروه اضافه کن و در صورت فعال بودن دریافت پیام‌های معمولی، نام ارز یا بازار را تایپ کن. در چت‌های دیگر نیز می‌توانی نام کاربری ربات و عبارت تبدیل را در حالت Inline بنویسی.\n\n'
+    '🕒 نرخ‌ها و نمودارها به داده معتبر منابع وابسته‌اند؛ علامت ≈ یعنی نرخ برآوردی.\n'
+    '🐍 <b>@viperping</b>'),
+ 'dashboard_caption':('کپشن داشبورد','📊 <b>Viper Exchange | وضعیت بازار</b>\n🕒 زمان و تغییرات بر اساس داده موجود هر منبع.\n🐍 @viperping'),
+ 'dashboard_error':('خطای داشبورد','⚠️ داشبورد فعلاً در دسترس نیست.'),
+
  'favorites':('ارزهای منتخب','⭐ <b>ارزهای منتخب</b>\n{content}'),
  'alerts':('هشدارهای قیمت','🔔 <b>هشدارهای قیمت</b>\n{content}'),
  'alert_hit':('اعلان قیمت','🔔 {base}/{target}\nقیمت: {price}\nآستانه: {threshold}\nزمان داده: {time}\nمنبع: {source}'),
@@ -254,7 +292,7 @@ def default_buttons(scope):
     if scope=='welcome':
         return [item('امکانات بازار','market',1,'primary',fallback='📊'),
                 item('افزودن به گروه','group',2,fallback='➕'),
-                item('Viper Ping','sponsor',2,'success','brand','🐍')]
+                item('Viper Ping','sponsor',2,'success','brand','🐍'),item('راهنما','help',1,fallback='📚')]
     if scope=='quote':
         return [item(setting('sponsor_text','Viper Ping | سرویس پرسرعت و پایدار'),'sponsor',1,'success','brand','🐍'),
                 item('به‌روزرسانی','refresh',2,'primary','time','🔄')]
@@ -319,6 +357,27 @@ def migrate_minimal_quote():
 def dashboard_controls():
     return menu([[('🔄 تازه‌سازی','plus:dash'),('بازگشت','w:market')]])
 
+def add_help_button(specs):
+    if any(b['action']=='help' for b in specs):return specs
+    preferred=next((b['row'] for b in specs if b['action']=='market'),1)
+    if sum(b['row']==preferred for b in specs)>=8:
+        preferred=next(i for i in range(1,25) if sum(b['row']==i for b in specs)<8)
+    help_spec=next(b for b in default_buttons('welcome') if b['action']=='help')
+    return [*specs,dict(help_spec,row=preferred)]
+
+def migrate_help_button():
+    if setting('welcome_help_v1')=='1':return
+    with db:
+        raw=setting('buttons_welcome')
+        if raw:
+            try:
+                specs=json.loads(raw)
+                if isinstance(specs,list):
+                    db.execute('INSERT OR IGNORE INTO settings VALUES (?,?)',('welcome_help_v1_backup',raw))
+                    db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('buttons_welcome',json.dumps(add_help_button(specs),ensure_ascii=False)))
+            except (ValueError,TypeError,KeyError):pass
+        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('welcome_help_v1','1'))
+
 def specs_for(scope):
     raw=setting('buttons_'+scope)
     return json.loads(raw) if raw else default_buttons(scope)
@@ -329,7 +388,7 @@ def valid_action(action,scope):
             return u.scheme=='https' and bool(u.hostname) and not u.username and not u.password and len(action)<=500
         except ValueError: return False
     if action.startswith('quote:'): return known_code(action[6:])
-    return action in ('group','sponsor','gifts','stars','favorites','alerts','portfolio','charts','market') or (scope=='quote' and action=='refresh') or (scope=='gifts' and action in ('prev','next')) or (scope=='nft' and action=='nft') or (scope=='collections' and action=='items')
+    return action in ('group','sponsor','gifts','stars','favorites','alerts','portfolio','charts','market','help') or (scope=='quote' and action=='refresh') or (scope=='gifts' and action in ('prev','next')) or (scope=='nft' and action=='nft') or (scope=='collections' and action=='items')
 def public_keyboard(scope,username='',premium=True,key='',page=0,count=0,slug='',items=None,specs=None):
     rows={}
     for b in specs_for(scope) if specs is None else specs:
@@ -339,7 +398,7 @@ def public_keyboard(scope,username='',premium=True,key='',page=0,count=0,slug=''
         elif action=='group' and username: attrs={'url':'https://t.me/'+username+'?startgroup=true'}
         elif action=='sponsor': attrs={'url':setting('sponsor',os.getenv('SPONSOR','https://t.me/viperping'))}
         elif action=='refresh' and key: attrs={'callback_data':'r:'+key}
-        elif action in ('gifts','stars','favorites','alerts','portfolio','charts','market'): attrs={'callback_data':'w:'+action}
+        elif action in ('gifts','stars','favorites','alerts','portfolio','charts','market','help'): attrs={'callback_data':'w:'+action}
         elif action=='prev' and page>0: attrs={'callback_data':f'g:p:{page-1}'}
         elif action=='next' and (page+1)*8<count: attrs={'callback_data':f'g:p:{page+1}'}
         elif action=='nft' and slug: attrs={'url':'https://t.me/nft/'+slug}
@@ -789,7 +848,7 @@ async def text_action(c:CallbackQuery,bot:Bot):
         await show_current_button(m,specs[i])
         await m.answer('✏️ به چی می‌خوای تغییرش بدی؟ فقط متن جدید رو بفرست. ایموجی پرمیوم رو هر جای متن بنویس؛ اولین ایموجی پرمیوم به آیکون ابتدای دکمه تبدیل می‌شه. رنگ، عملکرد و جای دکمه دست‌نخورده می‌مونه.',reply_markup=menu([[('لغو','txt:cancel')]]));return
     begin(stage='button_input',scope=scope,index=i)
-    await m.answer('چهار خط بفرستید:\n۱. متن دکمه (ایموجی پرمیوم در همین خط)\n۲. عملکرد: quote:BTC یا url:https://t.me/viperping یا group / sponsor / gifts / stars / favorites / alerts / portfolio / charts / market / refresh (قیمت) / prev / next (گیفت) / nft (NFT) / items (مجموعه‌ها، {name} نام مجموعه است)\n۳. رنگ: primary / success / danger / default\n۴. شماره ردیف (۱ تا ۲۴)\n\nمثال:\nنرخ نفت\nquote:BRENT\nsuccess\n2',reply_markup=menu([[('لغو','txt:cancel')]]))
+    await m.answer('چهار خط بفرستید:\n۱. متن دکمه (ایموجی پرمیوم در همین خط)\n۲. عملکرد: quote:BTC یا url:https://t.me/viperping یا group / sponsor / gifts / stars / favorites / alerts / portfolio / charts / market / help / refresh (قیمت) / prev / next (گیفت) / nft (NFT) / items (مجموعه‌ها، {name} نام مجموعه است)\n۳. رنگ: primary / success / danger / default\n۴. شماره ردیف (۱ تا ۲۴)\n\nمثال:\nنرخ نفت\nquote:BRENT\nsuccess\n2',reply_markup=menu([[('لغو','txt:cancel')]]))
 
 async def capture_text(m,bot):
     if not is_admin_private(m) or not m.from_user or m.from_user.id!=ADMIN: return False
@@ -1401,6 +1460,51 @@ async def send_calculation(m,expression):
         await m.reply('\n'.join(lines),parse_mode='HTML')
     except Exception: await m.answer('⚠️ عبارت نامعتبر است یا نرخ معتبر موجود نیست. دوباره عبارت را بنویسید.')
 
+
+MARKET_TRIGGERS=frozenset(('بازار','وضعیت بازار','داشبورد','داشبورد بازار','مارکت','بازار امروز','market','market status','dashboard','market dashboard'))
+HELP_TRIGGERS=frozenset(('راهنما','راهنمای ربات','راهنما ربات','help'))
+def shortcut_kind(text):
+    value=norm(text)
+    if value in MARKET_TRIGGERS:return 'dashboard'
+    if value in HELP_TRIGGERS:return 'help'
+    return None
+
+async def send_market_dashboard(m):
+    try:
+        _,_,pic=await fast_market.dashboard_data()
+        photo=fast_market.photo(pic)
+        controls=dashboard_controls() if m.chat.type=='private' else None
+        try:
+            sent=await m.answer_photo(photo or BufferedInputFile(pic,'viper-dashboard.jpg'),caption=tmpl('dashboard_caption'),parse_mode='HTML',reply_markup=controls)
+        except TelegramBadRequest:
+            sent=await m.answer_photo(BufferedInputFile(pic,'viper-dashboard.jpg'),caption=tmpl('dashboard_caption',premium=False),parse_mode='HTML',reply_markup=controls)
+        if sent.photo:fast_market.remember_photo(pic,sent.photo[-1].file_id)
+    except Exception:
+        await public_send(m,'dashboard_error')
+
+async def send_help(m):
+    controls=menu([[('🏠 خانه','u:home')]]) if m.chat.type=='private' else None
+    await public_send(m,'help',controls=controls)
+
+async def run_shortcut(m,uid,kind):
+    if uid!=ADMIN and setting('maintenance')=='1':
+        await public_send(m,'maintenance');return
+    if not allowed(uid):return
+    track(uid)
+    await (send_market_dashboard(m) if kind=='dashboard' else send_help(m))
+
+@dp.callback_query(F.data=='w:help')
+async def help_button(c:CallbackQuery):
+    if not isinstance(c.message,Message):await c.answer();return
+    await c.answer()
+    await run_shortcut(c.message,c.from_user.id,'help')
+
+@dp.message(Command('help'))
+async def help_command(m:Message):
+    if m.from_user and not m.from_user.is_bot:
+        await run_shortcut(m,m.from_user.id,'help')
+
+
 @dp.callback_query(F.data.startswith('plus:'))
 async def plus_action(c:CallbackQuery,bot:Bot):
     if not user_callback(c): await c.answer('در پیوی ربات استفاده کنید.',show_alert=True); return
@@ -1412,14 +1516,8 @@ async def plus_action(c:CallbackQuery,bot:Bot):
     if action in ('plus:dash','plus:dashhd'):
         await c.answer('📊 دریافت داشبورد')
         if not allowed(uid):return
-        try:
-            rows,history,pic=await fast_market.dashboard_data()
-            photo=fast_market.photo(pic)
-            cap='📊 <b>Viper Exchange | وضعیت بازار</b>\n🕒 زمان و تغییرات بر اساس داده موجود هر منبع.\n🐍 @viperping'
-            # Old HD callbacks still open the regular dashboard; no extra document.
-            sent=await m.answer_photo(photo or BufferedInputFile(pic,'viper-dashboard.jpg'),caption=cap,parse_mode='HTML',reply_markup=dashboard_controls())
-            if sent.photo:fast_market.remember_photo(pic,sent.photo[-1].file_id)
-        except Exception:await m.answer('⚠️ داشبورد فعلاً در دسترس نیست.')
+        track(uid)
+        await send_market_dashboard(m)
         return
     if uid!=ADMIN or not is_admin_private(m): await c.answer('دسترسی غیرمجاز',show_alert=True);return
     await c.answer()
@@ -1473,6 +1571,9 @@ async def quote_message(m:Message,bot:Bot):
     if await capture_text(m,bot): return
     if not m.from_user or m.from_user.is_bot: return
     text=m.text.strip()
+    kind=shortcut_kind(text)
+    if kind:
+        await run_shortcut(m,m.from_user.id,kind);return
     if text in ('گیفت','گیفت های تلگرام','گیفت‌های تلگرام','gifts'):
         if allowed(m.from_user.id): await send_gifts(m,bot)
         return
@@ -1593,6 +1694,7 @@ async def main():
     migrate_compact_caption()
     migrate_compact_welcome()
     migrate_minimal_quote()
+    migrate_help_button()
     bot=Bot(TOKEN)
     market.quote_ttl=int(setting('quote_ttl','12'))
     market.disabled=set(json.loads(setting('disabled_providers','[]')))

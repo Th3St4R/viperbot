@@ -305,7 +305,7 @@ class CompactWelcomeTests(unittest.TestCase):
         b=importlib.import_module('bot')
         with patch.object(b,'setting',side_effect=lambda k,d='':d):
             specs=b.default_buttons('welcome')
-            self.assertEqual([x['action'] for x in specs],['market','group','sponsor'])
+            self.assertEqual([x['action'] for x in specs],['market','group','sponsor','help'])
             self.assertIn('فقط اسم ارز',b.welcome_text(False))
             old=[dict(label='BTC',action='quote:BTC',row=1),
                  dict(label='Alert',action='alerts',row=2),
@@ -575,3 +575,54 @@ class SimpleAppearanceEditTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(b,'setting',side_effect=lambda k,d='':d):
             await b.show_current_text(m,'welcome')
             self.assertIn('دنیای بازار',m.answer.call_args.kwargs['text'])
+
+
+class MarketShortcutTests(unittest.IsolatedAsyncioTestCase):
+    def test_keywords_exact_and_normalized(self):
+        import importlib
+        b=importlib.import_module('bot')
+        for s in ('بازار',' وضعیت  بازار ','داشبورد','داشبورد بازار','بازار امروز','مارکت','MARKET','Market Status','dashboard'):
+            self.assertEqual(b.shortcut_kind(s),'dashboard',s)
+        for s in ('راهنما','HELP','راهنمای ربات'):
+            self.assertEqual(b.shortcut_kind(s),'help',s)
+        for s in ('100 تتر','دلار','بازار دلار','100 تتر + 200 تتر'):
+            self.assertIsNone(b.shortcut_kind(s),s)
+    def test_help_button_migration_and_keyboard(self):
+        import importlib, sqlite3, json
+        from unittest.mock import patch
+        b=importlib.import_module('bot')
+        db=sqlite3.connect(':memory:')
+        try:
+            db.execute('CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)')
+            old=[dict(label='بازار',action='market',row=1,emoji_id='12345'),dict(label='Viper',action='sponsor',row=2)]
+            raw=json.dumps(old)
+            db.execute('INSERT INTO settings VALUES (?,?)',('buttons_welcome',raw));db.commit()
+            with patch.object(b,'db',db):
+                b.migrate_help_button()
+                new=b.specs_for('welcome')
+                self.assertEqual(new[:2],old)
+                self.assertEqual(new[2]['action'],'help')
+                self.assertEqual(b.setting('welcome_help_v1_backup'),raw)
+                kb=b.public_keyboard('welcome','examplebot')
+                self.assertIn('w:help',[v.callback_data for row in kb.inline_keyboard for v in row])
+                self.assertTrue(b.valid_action('help','welcome'))
+                self.assertIn('ماشین‌حساب',b.tmpl('help'))
+                b.save('buttons_welcome',raw)
+                b.migrate_help_button()
+                self.assertEqual(b.specs_for('welcome'),old)
+        finally:db.close()
+    async def test_shortcut_before_parser_and_shared_dispatch(self):
+        import importlib
+        from unittest.mock import patch,AsyncMock
+        from types import SimpleNamespace
+        b=importlib.import_module('bot')
+        m=SimpleNamespace(text='بازار',from_user=SimpleNamespace(id=2,is_bot=False))
+        with patch.object(b,'capture_market_ui',AsyncMock(return_value=False)),patch.object(b,'capture_text',AsyncMock(return_value=False)),patch.object(b,'run_shortcut',AsyncMock()) as run,patch.object(b,'parse',side_effect=AssertionError('shortcut should not parse')):
+            await b.quote_message(m,None)
+            run.assert_awaited_once_with(m,2,'dashboard')
+        with patch.object(b,'setting',return_value=''),patch.object(b,'allowed',return_value=True),patch.object(b,'track'),patch.object(b,'send_market_dashboard',AsyncMock()) as dash:
+            await b.run_shortcut(m,2,'dashboard')
+            dash.assert_awaited_once_with(m)
+        with patch.object(b,'setting',return_value=''),patch.object(b,'allowed',return_value=False),patch.object(b,'send_market_dashboard',AsyncMock()) as dash:
+            await b.run_shortcut(m,2,'dashboard')
+            dash.assert_not_awaited()
