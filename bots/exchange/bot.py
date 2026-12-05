@@ -1,4 +1,6 @@
 import asyncio, hashlib, html, logging, os, sqlite3, time, json, secrets, re
+from pathlib import Path
+from io import BytesIO
 from decimal import Decimal, InvalidOperation
 import httpx
 from datetime import datetime
@@ -10,13 +12,14 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.types import (Message, CallbackQuery, InlineQuery, InlineQueryResultArticle, InlineQueryResultCachedPhoto,
     InputTextMessageContent, InlineKeyboardMarkup, InlineKeyboardButton, BufferedInputFile,
-    InputMediaPhoto, MessageEntity)
+    InputMediaPhoto, MessageEntity, WebAppInfo)
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.utils.text_decorations import html_decoration
 from urllib.parse import urlsplit
 import jdatetime
 from engine import Market, parse, fmt, Request, ASSETS, COINS, FIAT, STARS_CODE, History, with_chart_range
 from renderer import render
+from assets.market_plus import FastMarket, calculate, smart_parse, start_web
 
 TOKEN=os.environ['BOT_TOKEN']; ADMIN=int(os.environ['ADMIN_ID'])
 BRAND=os.getenv('BRAND','Viper Exchange')
@@ -48,6 +51,7 @@ def setting(k,default=''):
 def save(k,v):
     db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',(k,v)); db.commit()
 def esc(v): return html.escape(str(v))
+fast_market=FastMarket(market,lambda:setting('brand',BRAND),Path(DATA)/'dashboard-template.jpg')
 def emoji(key, fallback, premium=True):
     eid=setting('emoji_'+key)
     return f'<tg-emoji emoji-id="{eid}">{fallback}</tg-emoji>' if premium and eid.isdigit() else fallback
@@ -325,6 +329,9 @@ async def send_welcome(m,bot,preview=None):
         kb=welcome_keyboard(me.username,premium)
         rows=list(kb.inline_keyboard) if kb else []
         if m.chat.type=='private':
+            url=setting('miniapp_url',os.getenv('MINIAPP_URL',''))
+            if url.startswith('https://'):
+                rows.insert(0,[InlineKeyboardButton(text='✨ Viper Mini App',web_app=WebAppInfo(url=url),style='primary')])
             if not any(b.callback_data=='w:market' for row in rows for b in row):
                 rows.append([InlineKeyboardButton(text='📊 امکانات بازار',callback_data='w:market')])
             if m.chat.id==ADMIN:
@@ -442,21 +449,9 @@ def caption(req,target,q,extra,premium=True,defaults=False):
     return text
 
 async def produce(req):
-    async with work:
-        target,q,extra=await snapshot(req)
-        pairs=[(target,q),*extra]
-        histories=await asyncio.gather(*(optional_market(market.chart(req.base,code,x),2.5,History()) for code,x in pairs))
-        q=with_chart_range(q,histories[0])
-        image_target,image_quote,history=target,q,histories[0]
-        if extra:
-            code,x=extra[0]
-            other=histories[1]
-            x=with_chart_range(x,other)
-            extra[0]=(code,x)
-            if other and (req.base in COINS or not history):
-                image_target,image_quote,history=code,x,other
-        pic=await asyncio.to_thread(render,req.base,image_target,image_quote,history,setting('brand',BRAND))
-        return target,q,extra,pic
+    target,q,extra,pic=await fast_market.get(req)
+    return target,q,list(extra),pic
+
 
 def remember(req):
     key=hashlib.sha256(str(req).encode()).hexdigest()[:20]
@@ -859,7 +854,7 @@ async def run_market(m,uid,cmd,tail,throttle=True):
         await m.answer('ورودی نامعتبر است یا به سقف تعداد ثبت‌ها رسیده‌اید.',reply_markup=market_menu())
 
 def market_menu():
-    return menu([[('⭐ ارزهای منتخب','w:favorites'),('🔔 هشدار قیمت','w:alerts')],[('💼 سبد دارایی','w:portfolio'),('📈 نمودار','w:charts')],[('🏠 خانه','u:home')]])
+    return menu([[('⭐ ارزهای منتخب','w:favorites'),('🔔 هشدار قیمت','w:alerts')],[('💼 سبد دارایی','w:portfolio'),('📈 نمودار','w:charts')],[('📊 داشبورد بازار','plus:dash'),('🧮 ماشین حساب','plus:calc')],[('🏠 خانه','u:home')]])
 def chart_controls():
     return menu([[('۱۵ دقیقه','u:chart:15M'),('۳۰ دقیقه','u:chart:30M'),('۱ ساعت','u:chart:1H')],
                  [('۴ ساعت','u:chart:4H'),('روزانه','u:chart:1D'),('هفتگی','u:chart:1W')],[('بازگشت','w:market')]])
@@ -943,6 +938,8 @@ async def capture_market_ui(m,bot):
     if not d: return False
     if not user_private(m) or (uid!=ADMIN and setting('maintenance')=='1'): ui_state.pop(uid,None); return True
     stage=d['stage']; value=(m.text or '').strip()
+    if stage=='smart_calc':
+        ui_state.pop(uid,None); await send_calculation(m,value); return True
     if stage.startswith('admin_'):
         if uid!=ADMIN: ui_state.pop(uid,None); return True
         return await capture_admin_ui(m,bot,d)
@@ -1068,7 +1065,7 @@ async def run_admin(m,bot,cmd,tail):
         elif cmd=='/cache':
             seconds=int(tail)
             if not 5<=seconds<=60: raise ValueError('ttl')
-            market.quote_ttl=seconds; save('quote_ttl',str(seconds)); market.quotes.clear(); photo_cache.clear()
+            market.quote_ttl=seconds; save('quote_ttl',str(seconds)); market.quotes.clear(); photo_cache.clear(); fast_market.clear()
         elif cmd=='/providers':
             lines=[f'{host} {"OFF" if host in market.disabled else "ON"} · OK {v["ok"]} · ERR {v["errors"]} · {v["last_ms"]}ms' for host,v in sorted(market.provider_stats.items())]
             await m.answer('\n'.join(lines) or 'هنوز درخواستی ثبت نشده.'); return
@@ -1077,7 +1074,7 @@ async def run_admin(m,bot,cmd,tail):
             if host not in market.provider_stats or switch not in ('on','off'): raise ValueError('provider')
             if switch=='on': market.disabled.discard(host)
             else: market.disabled.add(host)
-            market.cache.clear(); market.quotes.clear(); photo_cache.clear(); save('disabled_providers',json.dumps(sorted(market.disabled)))
+            market.cache.clear(); market.quotes.clear(); photo_cache.clear(); fast_market.clear(); save('disabled_providers',json.dumps(sorted(market.disabled)))
         elif cmd=='/channeladd':
             chat,minutes,assets=tail.split(maxsplit=2); minutes=int(minutes)
             if not re.fullmatch(r'@[A-Za-z0-9_]{5,32}|-100[0-9]{5,18}',chat) or not 5<=minutes<=1440: raise ValueError('channel')
@@ -1131,6 +1128,7 @@ def admin_home_controls():
                  [('📢 کانال‌ها','a:channels'),('📣 ارسال همگانی','a:broadcast')],
                  [('👥 کاربران','a:users'),('🛠 تعمیرات','a:maintenance')],
                  [('🏷 برند و اسپانسر','a:brand'),('🩺 سلامت API','a:health')],
+                 [('✨ تنظیم Mini App','plus:miniadmin'),('🖼 طرح داشبورد','plus:art')],
                  [('🏠 خانه','u:home')]])
 async def show_admin_home(m):
     if not is_admin_private(m): return
@@ -1168,7 +1166,7 @@ async def admin_ui(c:CallbackQuery,bot:Bot):
     if action=='stats':
         ui_state.pop(ADMIN,None); await m.answer(stats_text(),reply_markup=admin_back()); return
     if action=='speed':
-        ui_state.pop(ADMIN,None); await m.answer(f'کش قیمت: {market.quote_ttl} ثانیه\nکش گرم: '+('فعال' if setting('warm_cache','1')=='1' else 'غیرفعال'),reply_markup=speed_controls()); return
+        ui_state.pop(ADMIN,None); await m.answer(f'کش آماده: {len(fast_market.ready)} | Hit: {fast_market.metrics["hit"]} | File hit: {fast_market.metrics["file_hit"]}\nکش قیمت: {market.quote_ttl} ثانیه\nکش گرم: '+('فعال' if setting('warm_cache','1')=='1' else 'غیرفعال'),reply_markup=speed_controls()); return
     if action=='providers': await show_providers_admin(m); return
     if action=='channels':
         ui_state.pop(ADMIN,None); await show_channels_admin(m); return
@@ -1224,6 +1222,18 @@ async def admin_ui(c:CallbackQuery,bot:Bot):
 async def capture_admin_ui(m,bot,d):
     stage=d['stage']; value=(m.text or '').strip()
     try:
+        if stage=='admin_miniapp':
+            if value=='0': url=''
+            else:
+                u=urlsplit(value)
+                if u.scheme!='https' or not u.hostname or u.username or u.password or u.query or u.fragment or u.path not in ('','/'): raise ValueError('url')
+                url=value.rstrip('/')+'/'
+            save('miniapp_url',url);ui_state.pop(ADMIN,None)
+            await m.answer('✅ تنظیم مینی‌اپ ذخیره شد. از منوی شروع بازش کنید.',reply_markup=admin_home_controls());return True
+        if stage=='admin_dashboard_art':
+            if value!='0':await m.answer('قالب را به‌صورت فایل JPG بفرستید.');return True
+            fast_market.art.unlink(missing_ok=True);fast_market.dashboard=None;ui_state.pop(ADMIN,None)
+            await m.answer('✅ طرح داخلی فعال شد.',reply_markup=admin_home_controls());return True
         if stage=='admin_broadcast':
             if broadcast_task and not broadcast_task.done(): await m.answer('ارسال دیگری در جریان است.',reply_markup=admin_back()); return True
             nonce=secrets.token_urlsafe(10); save('broadcast_draft',json.dumps(dict(nonce=nonce,mid=m.message_id,expires=time.time()+300)))
@@ -1263,11 +1273,69 @@ async def capture_admin_ui(m,bot,d):
         await m.answer('ورودی نامعتبر؛ دوباره وارد کنید.',reply_markup=cancel_controls(True))
     return True
 
+
+async def send_calculation(m,expression):
+    try:
+        result=await calculate(market,expression)
+        lines=['🧮 <b>ماشین حساب هوشمند ارز</b>','']
+        for v in result['terms']:
+            lines.append(f'{"➕" if v["sign"]>0 else "➖"} {esc(v["amount"])} {esc(v["asset"])} = <b>{esc(v["value"])}</b> {esc(result["target"])}')
+        lines.extend(['',f'💰 <b>{"≈ " if result["approx"] else ""}{esc(result["total"])} {esc(result["target"])}</b>'])
+        await m.answer('\n'.join(lines),parse_mode='HTML',reply_markup=menu([[('🧮 محاسبه جدید','plus:calc'),('بازگشت','w:market')]]))
+    except Exception: await m.answer('⚠️ عبارت نامعتبر است یا نرخ معتبر موجود نیست.',reply_markup=menu([[('تلاش مجدد','plus:calc')]]))
+
+@dp.callback_query(F.data.startswith('plus:'))
+async def plus_action(c:CallbackQuery,bot:Bot):
+    if not user_callback(c): await c.answer('در پیوی ربات استفاده کنید.',show_alert=True); return
+    uid=c.from_user.id; m=c.message; action=c.data
+    if uid!=ADMIN and setting('maintenance')=='1': await c.answer('ربات در حال تعمیر است.',show_alert=True); return
+    if action=='plus:calc':
+        await c.answer();set_flow(uid,'smart_calc')
+        await m.answer('🧮 ماشین حساب هوشمند\n\n⌨️ عبارت دلخواهت رو بنویس:\n100 دلار + 20 تتر به تومان\n5 میلیون تومان چند گرم طلا میشه؟\n2 BTC - 500 USD به تومان',reply_markup=cancel_controls());return
+    if action=='plus:dash':
+        await c.answer('📊 دریافت داشبورد')
+        if not allowed(uid):return
+        try:
+            rows,history,pic=await fast_market.dashboard_data()
+            photo=fast_market.photo(pic)
+            cap='📊 <b>Viper Exchange | وضعیت بازار</b>\n🕒 زمان و تغییرات بر اساس داده موجود هر منبع.\n🐍 @viperping'
+            sent=await m.answer_photo(photo or BufferedInputFile(pic,'viper-dashboard.jpg'),caption=cap,parse_mode='HTML',reply_markup=menu([[('🔄 تازه‌سازی','plus:dash'),('بازگشت','w:market')]]))
+            if sent.photo:fast_market.remember_photo(pic,sent.photo[-1].file_id)
+        except Exception:await m.answer('⚠️ داشبورد فعلاً در دسترس نیست.')
+        return
+    if uid!=ADMIN or not is_admin_private(m): await c.answer('دسترسی غیرمجاز',show_alert=True);return
+    await c.answer()
+    if action=='plus:miniadmin':
+        set_flow(ADMIN,'admin_miniapp');text_edit.clear()
+        await m.answer('🌐 آدرس HTTPS مینی‌اپ را وارد کنید؛ مثال https://exchange.example.com/\nبرای حذف 0 بفرستید. سرور محلی روی 127.0.0.1:8765 است و به reverse proxy HTTPS نیاز دارد.',reply_markup=cancel_controls(True))
+    elif action=='plus:art':
+        set_flow(ADMIN,'admin_dashboard_art');text_edit.clear()
+        await m.answer('🖼 قالب آماده داشبورد را به‌صورت فایل JPG با ابعاد 1648×928 بفرستید؛ فقط قالب بدون اعداد نمونه. برای بازگرداندن طرح داخلی عدد 0 را بفرستید.',reply_markup=cancel_controls(True))
+
+async def save_dashboard_art(m,bot):
+    doc=m.document
+    if not doc or doc.file_size is None or not 0<doc.file_size<=5_000_000:
+        await m.answer('⚠️ فایل JPG حداکثر ۵ مگابایت بفرستید.');return
+    try:
+        from PIL import Image
+        f=await bot.download(doc,destination=BytesIO());f.seek(0)
+        with Image.open(f) as im:
+            if im.format!='JPEG' or im.size!=(1648,928):raise ValueError()
+            im.load()
+            tmp=fast_market.art.with_suffix('.tmp')
+            im.convert('RGB').save(tmp,format='JPEG',quality=95)
+        os.replace(tmp,fast_market.art)
+        fast_market.dashboard=None;ui_state.pop(ADMIN,None)
+        await m.answer('✅ طرح اختصاصی داشبورد فعال شد.',reply_markup=admin_home_controls())
+    except Exception:await m.answer('⚠️ تصویر معتبر نیست. فایل JPG با ابعاد 1648×928 بفرستید.')
+
+
 @dp.message(F.photo | F.video | F.document | F.animation | F.audio | F.voice | F.sticker)
 async def broadcast_media_input(m:Message,bot:Bot):
     if is_admin_private(m) and m.from_user and m.from_user.id==ADMIN:
         d=flow(ADMIN)
-        if d and d['stage']=='admin_broadcast': await capture_admin_ui(m,bot,d)
+        if d and d['stage']=='admin_dashboard_art': await save_dashboard_art(m,bot)
+        elif d and d['stage']=='admin_broadcast': await capture_admin_ui(m,bot,d)
 
 
 @dp.message(F.text)
@@ -1286,7 +1354,12 @@ async def quote_message(m:Message,bot:Bot):
         if allowed(m.from_user.id): await collection_lookup(m,text.partition(' ')[2])
         return
     req=parse(text)
-    if not req: return
+    if not req:
+        try: expression=smart_parse(text)
+        except ValueError: expression=None
+        if expression is not None and allowed(m.from_user.id):
+            await send_calculation(m,text)
+        return
     if m.from_user.id!=ADMIN and setting('maintenance')=='1':
         await public_send(m,'maintenance'); return
     if not allowed(m.from_user.id): return
@@ -1298,11 +1371,13 @@ async def send_quote(m:Message,bot:Bot,req):
     try:
         target,q,extra,pic=await produce(req)
         me=await bot.me(); key=remember(req); kb=keyboard(key,me.username)
+        file_id=fast_market.photo(pic)
         try:
-            sent=await m.reply_photo(BufferedInputFile(pic,'viper-rate.jpg'),caption=caption(req,target,q,extra),parse_mode='HTML',reply_markup=kb)
+            sent=await m.reply_photo(file_id or BufferedInputFile(pic,'viper-rate.jpg'),caption=caption(req,target,q,extra),parse_mode='HTML',reply_markup=kb)
         except TelegramBadRequest:
             sent=await m.reply_photo(BufferedInputFile(pic,'viper-rate.jpg'),caption=caption(req,target,q,extra,False),parse_mode='HTML',reply_markup=keyboard(key,me.username,False))
         if sent.photo:
+            fast_market.remember_photo(pic,sent.photo[-1].file_id)
             photo_cache[(req.base,req.target)]=(time.monotonic(),sent.photo[-1].file_id,target,q,tuple(extra))
             photo_cache.move_to_end((req.base,req.target))
             while len(photo_cache)>256: photo_cache.popitem(last=False)
@@ -1353,11 +1428,15 @@ async def main():
     bot=Bot(TOKEN)
     market.quote_ttl=int(setting('quote_ttl','12'))
     market.disabled=set(json.loads(setting('disabled_providers','[]')))
-    tasks=[asyncio.create_task(fn) for fn in (catalog_loop(),warm_loop(),alerts_loop(bot),channels_loop(bot))]
+    runner=None
+    try: runner=await start_web(fast_market,db,TOKEN,setting,ADMIN)
+    except Exception as e: logging.warning('Mini App local listener failed: %s',type(e).__name__)
+    tasks=[asyncio.create_task(fn) for fn in (catalog_loop(),fast_market.warm(lambda:setting('warm_cache','1')=='1'),alerts_loop(bot),channels_loop(bot))]
     try: await dp.start_polling(bot,allowed_updates=dp.resolve_used_update_types(),close_bot_session=False)
     finally:
         if broadcast_task: tasks.append(broadcast_task)
         for task in tasks: task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
-        await market.close(); await bot.session.close(); db.close()
+        if runner: await runner.cleanup()
+        await fast_market.close(); await market.close(); await bot.session.close(); db.close()
 if __name__=='__main__': asyncio.run(main())

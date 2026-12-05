@@ -53,3 +53,17 @@ Default captions now follow the compact English-unit layout: asset code, price(s
 
 ## Simplified welcome menu
 The default welcome menu now has just Market Tools, Add to Group and Viper Ping; the admin entry is added only in the administrator's private chat. Quote requests are typed, and the favorites/alerts/portfolio/chart buttons live in Market Tools. One-time migration backs up and compacts old customized welcome keyboards while retaining existing sponsor/group/custom links and emoji IDs. Saved custom welcome text is preserved; the new emoji-rich default is available by restoring the welcome text in Design.
+
+
+## Fast Market + Mini App
+Update via central manager (assets folder is included). Hot price/photo snapshots are prepared in the background, requests share a single flight, chart retrieval does not block a cold quote, and Telegram file IDs are reused for the same image. First requests, unavailable providers, uploads and Telegram network latency are not guaranteed subsecond. The dashboard shows real market quotes and real OHLC only; missing data is marked unavailable. An optional custom JPG template (1648x928, blank data fields) can be installed from Admin > طرح داشبورد.
+Smart calculator: type "100 USD + 20 USDT to IRT", "2 BTC - 500 USD به تومان", or "5 میلیون تومان چند گرم طلا میشه؟". No arbitrary code evaluation.
+Mini App: the bot serves HTTP only on 127.0.0.1:8765 by default (MINIAPP_PORT overrides). Set up a dedicated domain DNS record to the VPS and a trusted HTTPS reverse proxy. For example, a Caddy site (replace the hostname):
+
+```caddy
+exchange.example.com {
+    reverse_proxy 127.0.0.1:8765
+}
+```
+
+Then set the HTTPS URL in Admin > تنظیم Mini App (or MINIAPP_URL in the service env). The app button is shown in private chat. Telegram initData is HMAC verified, age limited, and all personal reads are scoped to the authenticated user. API endpoints are rate limited. The app has market, chart, calculator and read-only personal tabs. Adding alerts or holdings remains available in the bot. Never expose the local port directly or include the bot token in web client code. Live HTTPS and Telegram delivery require deployment verification.

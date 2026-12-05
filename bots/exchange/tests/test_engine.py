@@ -328,3 +328,41 @@ class CompactWelcomeTests(unittest.TestCase):
                 b.migrate_compact_welcome()
                 self.assertEqual(b.setting('buttons_welcome'),'[]')
         finally: db.close()
+
+
+class MarketPlusTests(unittest.IsolatedAsyncioTestCase):
+    def test_smart_parser_and_auth(self):
+        from assets.market_plus import smart_parse,verify_init_data
+        import hmac,hashlib,json
+        from urllib.parse import urlencode
+        items,target=smart_parse('100 دلار + 20 تتر به تومان')
+        self.assertEqual(target,'IRT')
+        self.assertEqual([(n,a) for _,n,a in items],[(Decimal(100),'USD'),(Decimal(20),'USDT')])
+        items,target=smart_parse('5 میلیون تومان چند گرم طلا میشه؟')
+        self.assertEqual(target,'GOLD18')
+        self.assertEqual(items[0][1],Decimal(5000000))
+        data={'auth_date':'1000','user':json.dumps({'id':123})}
+        check='\n'.join(k+'='+v for k,v in sorted(data.items()))
+        key=hmac.new(b'WebAppData',b'test',hashlib.sha256).digest()
+        data['hash']=hmac.new(key,check.encode(),hashlib.sha256).hexdigest()
+        self.assertEqual(verify_init_data(urlencode(data),'test',1001),123)
+        with self.assertRaises(ValueError):verify_init_data(urlencode(data),'wrong',1001)
+        with self.assertRaises(ValueError):verify_init_data(urlencode(data),'test',100000)
+    async def test_calculation(self):
+        from assets.market_plus import calculate
+        from engine import Quote
+        from unittest.mock import AsyncMock
+        m=Market()
+        try:
+            m.cached_rate=AsyncMock(side_effect=lambda a,b:Quote(Decimal(2 if a=='USD' else 3),'fixture',100))
+            result=await calculate(m,'100 USD + 20 USDT to IRT')
+            self.assertEqual(result['total'],'260')
+        finally:await m.close()
+    def test_dashboard_blank_data(self):
+        from assets.market_plus import dashboard_image,DASH_PAIRS
+        from engine import History
+        from pathlib import Path
+        from PIL import Image
+        from io import BytesIO
+        im=Image.open(BytesIO(dashboard_image([(p,None) for p in DASH_PAIRS],History(),Path('/nonexistent'))))
+        self.assertEqual(im.size,(1648,928))

@@ -1,0 +1,276 @@
+"""Fast market snapshots, safe arithmetic, live dashboard and Telegram Mini App."""
+import asyncio, time, re, json, hmac, hashlib, os
+from collections import OrderedDict
+from decimal import Decimal
+from urllib.parse import parse_qsl
+from pathlib import Path
+from io import BytesIO
+from datetime import datetime, timezone
+from PIL import Image, ImageDraw
+from aiohttp import web
+from engine import parse, norm, fmt, ASSETS, COINS, History, Request, with_chart_range
+from renderer import render, font, fit, blank_card, card_key
+
+D=Decimal
+DASH_PAIRS=(('BTC','USD'),('USDT','IRT'),('USD','IRT'),('GOLD18','IRT'),('EMAMI','IRT'),('BRENT','USD'))
+HOT=('BTC','USDT','USD','EUR','ETH','TON','SOL','GOLD18','EMAMI','BRENT')
+def native(base): return 'USD' if base in ASSETS and ASSETS[base][3]=='USD' else 'IRT'
+def smart_parse(value):
+    s=norm(value)
+    if len(s)>240: return None
+    s=re.sub(r'\s*(?:چند\s*(?:گرم|عدد|بشکه)?\s+)(.+?)(?:\s+میشه|\s+می شود|\s+است)?[؟?]*$',r' به \1',s)
+    s=s.strip(' ؟?')
+    s=re.sub(r'\s+(?:به علاوه|بعلاوه|جمع با)\s+',' + ',s)
+    s=re.sub(r'\s+(?:منهای|منها)\s+',' - ',s)
+    # Minus inside a hyphenated coin name is not an operator.
+    s=re.sub(r'(?<=\s)[−–](?=\s)','-',s)
+    target=None
+    m=re.search(r'\s+(?:به|to|معادل|→)\s+(.+)$',s)
+    if m:
+        req=parse(m[1])
+        if req and req.amount==1 and not req.target:
+            target=req.base; s=s[:m.start()]
+    if target is None:
+        # "100 USD + 20 USDT IRT" is also accepted.
+        tail=re.split(r'\+|\s+-\s+',s)[-1].strip()
+        req=parse(tail)
+        if req and req.target:
+            target=req.target
+    parts=re.split(r'(\+|\s+-\s+)',s)
+    if len(parts)==1:
+        if target is None: return None
+        r=parse(parts[0])
+        if r and not r.target: return [(1,r.amount,r.base)],target
+        return None
+    if len(parts)>15: raise ValueError('maximum eight terms')
+    items=[]
+    for i in range(0,len(parts),2):
+        r=parse(parts[i].strip())
+        if not r or (r.target and (i!=len(parts)-1 or r.target!=target)): raise ValueError('invalid term')
+        items.append((-1 if i and parts[i-1].strip()=='-' else 1,r.amount,r.base))
+    return items,target or 'IRT'
+
+async def calculate(market,expression):
+    spec=smart_parse(expression)
+    if spec is None:
+        r=parse(expression)
+        if not r: raise ValueError('invalid conversion')
+        spec=([(1,r.amount,r.base)],r.target or native(r.base))
+    items,target=spec
+    unique=list(dict.fromkeys(a for _,_,a in items))
+    quotes=await asyncio.gather(*(asyncio.wait_for(market.cached_rate(a,target),7) for a in unique))
+    rates=dict(zip(unique,quotes))
+    values=[(sign,amount,a,amount*rates[a].rate) for sign,amount,a in items]
+    total=sum((sign*v for sign,_,_,v in values),D(0))
+    return {'total':fmt(total),'target':target,'terms':[{'sign':sign,'amount':fmt(n),'asset':a,'value':fmt(v),'source':rates[a].source,'ts':rates[a].ts} for sign,n,a,v in values],
+            'approx':any(any(x in q.source.lower() for x in ('estimate','reference','dated purchase')) for q in quotes)}
+
+class FastMarket:
+    def __init__(self,market,brand,art):
+        self.market=market; self.brand=brand; self.art=Path(art)
+        self.ready=OrderedDict(); self.pending={}; self.hist=OrderedDict(); self.hist_tasks={}; self.files=OrderedDict()
+        self.render_sem=asyncio.Semaphore(2); self.dashboard=None; self.dash_lock=asyncio.Lock()
+        self.metrics={'hit':0,'miss':0,'file_hit':0}
+    def ttl(self): return max(5,min(60,self.market.quote_ttl))
+    def fresh(self,k):
+        hit=self.ready.get(k)
+        if hit and time.monotonic()-hit[0]<self.ttl() and hit[2]==self.brand():
+            self.ready.move_to_end(k); return hit[1]
+    def clear(self):
+        self.ready.clear(); self.hist.clear(); self.files.clear(); self.dashboard=None
+    def photo(self,pic):
+        key=hashlib.sha256(pic).digest()
+        if key in self.files:
+            self.metrics['file_hit']+=1; return self.files[key]
+        return None
+    def remember_photo(self,pic,file_id):
+        k=hashlib.sha256(pic).digest(); self.files[k]=file_id; self.files.move_to_end(k)
+        while len(self.files)>256: self.files.popitem(last=False)
+    async def history(self,a,b,q):
+        k=(a,b,q.source)
+        old=self.hist.get(k)
+        if old and time.monotonic()-old[0]<(120 if old[1] else 20):
+            self.hist.move_to_end(k); return old[1]
+        if k not in self.hist_tasks and len(self.hist_tasks)<24:
+            async def fetch():
+                try: h=await asyncio.wait_for(self.market.chart(a,b,q),5)
+                except Exception: h=History()
+                self.hist[k]=(time.monotonic(),h)
+                while len(self.hist)>128: self.hist.popitem(last=False)
+            task=asyncio.create_task(fetch()); self.hist_tasks[k]=task
+            task.add_done_callback(lambda _:self.hist_tasks.pop(k,None))
+        return History()
+    async def get(self,req):
+        k=(req.base,req.target)
+        hit=self.fresh(k)
+        if hit:
+            self.metrics['hit']+=1; return hit
+        self.metrics['miss']+=1
+        if k not in self.pending:
+            if len(self.pending)>=48: raise ValueError('market busy')
+            task=asyncio.create_task(self.build(k)); self.pending[k]=task
+            task.add_done_callback(lambda t:(self.pending.pop(k,None),t.exception() if not t.cancelled() else None))
+        return await asyncio.shield(self.pending[k])
+    async def build(self,k):
+        a,b=k; target=b or native(a); extra=[]
+        other='IRT' if target=='USD' else 'USD'
+        # Main rate never waits for optional history. Secondary request is concurrent.
+        second=asyncio.create_task(self.market.cached_rate(a,other)) if b is None and a!='USD' else None
+        try:
+            q=await asyncio.wait_for(self.market.cached_rate(a,target),8)
+            if second:
+                try: extra=[(other,await asyncio.wait_for(second,.22))]
+                except Exception: pass
+        finally:
+            if second and not second.done(): second.cancel()
+            if second: await asyncio.gather(second,return_exceptions=True)
+        h=await self.history(a,target,q); q=with_chart_range(q,h)
+        it,iq,ih=target,q,h
+        if extra:
+            c,x=extra[0]; hh=await self.history(a,c,x); x=with_chart_range(x,hh); extra=[(c,x)]
+            if hh and (a in COINS or not h): it,iq,ih=c,x,hh
+        brand=self.brand()
+        async with self.render_sem:
+            pic=await asyncio.to_thread(render,a,it,iq,ih,brand)
+        data=(target,q,tuple(extra),pic); self.ready[k]=(time.monotonic(),data,brand); self.ready.move_to_end(k)
+        while len(self.ready)>96: self.ready.popitem(last=False)
+        return data
+    async def warm(self,enabled):
+        await asyncio.to_thread(lambda:[blank_card(card_key(a)) for a in HOT])
+        while True:
+            if enabled():
+                keys=[(a,None) for a in HOT]+list(DASH_PAIRS)
+                for i in range(0,len(keys),4):
+                    await asyncio.gather(*(self.get(Request(D(1),a,b)) for a,b in keys[i:i+4]),return_exceptions=True)
+                try: await self.dashboard_data()
+                except Exception: pass
+            await asyncio.sleep(4)
+    async def dashboard_data(self):
+        old=self.dashboard
+        if old and time.monotonic()-old[0]<self.ttl(): return old[1:]
+        async with self.dash_lock:
+            old=self.dashboard
+            if old and time.monotonic()-old[0]<self.ttl(): return old[1:]
+            async def one(a,b):
+                try: return await asyncio.wait_for(self.market.cached_rate(a,b),5)
+                except Exception: return None
+            qs=await asyncio.gather(*(one(a,b) for a,b in DASH_PAIRS))
+            history=await self.history('BTC','USD',qs[0]) if qs[0] else History()
+            rows=list(zip(DASH_PAIRS,qs))
+            pic=await asyncio.to_thread(dashboard_image,rows,history,self.art)
+            self.dashboard=(time.monotonic(),rows,history,pic)
+            return rows,history,pic
+    async def close(self):
+        tasks=list(self.pending.values())+list(self.hist_tasks.values())
+        for t in tasks:t.cancel()
+        await asyncio.gather(*tasks,return_exceptions=True)
+
+def dashboard_image(rows,history,art):
+    w,h=1648,928
+    if art.is_file():
+        with Image.open(art) as source:
+            if source.size!=(w,h): raise ValueError('dashboard template dimensions')
+            im=source.convert('RGB')
+    else:
+        im=Image.new('RGB',(w,h),'#100e0b'); d=ImageDraw.Draw(im)
+        for i in range(160):
+            v=max(0,40-i//4); d.rounded_rectangle((i,i,w-i,h-i),radius=40,outline=(v+25,v+16,v))
+        d.text((70,58),'V  VIPER EXCHANGE',font=font(58,True),fill='#f0ce84')
+        d.text((1580,92),'MARKET OVERVIEW',font=font(56,True),fill='#f0ce84',anchor='ra')
+        d.rounded_rectangle((128,255,726,585),radius=25,fill='#111111',outline='#bc9550',width=3)
+        d.rounded_rectangle((155,600,726,741),radius=25,fill='#111111',outline='#bc9550',width=3)
+        names=['BTC / BITCOIN','USDT / TETHER','USD / DOLLAR','18K GOLD / GRAM','EMAMI COIN','BRENT / BARREL']
+        for i,name in enumerate(names):
+            x=743+(i%3)*297;y=255+(i//3)*245
+            d.rounded_rectangle((x,y,x+283,y+231),radius=24,fill='#171513',outline='#d7ad60',width=3)
+            d.text((x+141,y+57),name,font=fit(d,name,255,26),fill='#eeddb9',anchor='mm')
+            d.line((x+18,y+105,x+265,y+105),fill='#6b522c')
+        d.rounded_rectangle((495,781,1150,854),radius=35,fill='#171513',outline='#d7ad60',width=3)
+        d.text((667,815),'@viperping',font=font(37,True),fill='#fff4d5',anchor='mm')
+    d=ImageDraw.Draw(im)
+    white='#f5f2e9'; gold='#eac477'; green='#57e5a1'; red='#ff6b72'
+    d.text((530,295),'BTC / USD  •  OHLC',font=font(26,True),fill=gold,anchor='mm')
+    for i,((a,b),q) in enumerate(rows):
+        x=885+(i%3)*297;y=393+(i//3)*245
+        price=('≈' if q and any(s in q.source.lower() for s in ('estimate','reference')) else '')+(('$' if b=='USD' else '')+fmt(q.rate)+(' IRT' if b=='IRT' else '') if q else 'UNAVAILABLE')
+        d.text((x,y),price,font=fit(d,price,246,36),fill=white,anchor='mm')
+        change=f'{q.change:+.2f}%' if q and q.change is not None else '—'
+        color=green if q and q.change is not None and q.change>=0 else red if q and q.change is not None else '#a7a5a0'
+        d.rounded_rectangle((x-68,y+33,x+68,y+69),radius=12,outline=color,width=2)
+        d.text((x,y+51),change,font=font(23,True),fill=color,anchor='mm')
+    if history:
+        bars=history.candles[-48:]; lo=min(c.low for c in bars);hi=max(c.high for c in bars);span=hi-lo or max(hi*D('.001'),D('.00001'))
+        def yy(v):return 545-float((v-lo)/span)*195
+        for j in range(5):
+            y=350+j*48.75;d.line((155,y,635,y),fill='#33302b',width=1)
+            label=fmt(hi-span*D(j)/4);d.text((709,y),label,font=fit(d,label,70,15,False),fill='#b7b1a6',anchor='rm')
+        step=480/len(bars)
+        for j,c in enumerate(bars):
+            x=155+(j+.5)*step;color=green if c.close>=c.open else red
+            d.line((x,yy(c.high),x,yy(c.low)),fill=color,width=2)
+            top,bot=sorted((yy(c.open),yy(c.close)));d.rectangle((x-step*.28,top,x+step*.28,max(top+2,bot)),fill=color)
+        d.text((179,629),'BTC / USD  •  CLOSE TREND',font=font(20,True),fill=gold)
+        points=[(180+j*510/max(1,len(bars)-1),718-float((c.close-lo)/span)*66) for j,c in enumerate(bars)]
+        d.line(points,fill=gold,width=3)
+        d.text((706,566),history.interval,font=font(16),fill=white,anchor='ra')
+    else:
+        d.text((430,450),'HISTORY UNAVAILABLE',font=font(27,True),fill='#a7a5a0',anchor='mm')
+        d.text((445,670),'NO VERIFIED HISTORY',font=font(20),fill='#a7a5a0',anchor='mm')
+    stamps=[q.ts for _,q in rows if q]
+    stamp=datetime.fromtimestamp(min(stamps),timezone.utc).strftime('%d %b %H:%M UTC') if stamps else 'NO MARKET DATA'
+    d.text((985,815),stamp,font=fit(d,stamp,275,21),fill=white,anchor='mm')
+    out=BytesIO();im.save(out,format='JPEG',quality=90);return out.getvalue()
+
+def verify_init_data(raw,token,now=None):
+    if not raw or len(raw)>10000: raise ValueError('missing init data')
+    pairs=parse_qsl(raw,keep_blank_values=True,strict_parsing=True)
+    data=dict(pairs)
+    if len(data)!=len(pairs): raise ValueError('duplicate key')
+    received=data.pop('hash','')
+    check='\n'.join(k+'='+v for k,v in sorted(data.items()))
+    key=hmac.new(b'WebAppData',token.encode(),hashlib.sha256).digest()
+    expected=hmac.new(key,check.encode(),hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(received,expected): raise ValueError('invalid signature')
+    age=(time.time() if now is None else now)-int(data['auth_date'])
+    if not -60<=age<=86400: raise ValueError('expired')
+    uid=json.loads(data['user'])['id']
+    if type(uid) is not int or uid<=0: raise ValueError('user')
+    return uid
+
+async def start_web(fast,db,token,setting,admin):
+    app=web.Application(client_max_size=16*1024)
+    limits=OrderedDict()
+    def auth(request):
+        try: uid=verify_init_data(request.headers.get('X-Telegram-Init-Data',''),token)
+        except (ValueError,TypeError,KeyError): raise web.HTTPUnauthorized(text='Open the app inside Telegram')
+        if uid!=admin and (setting('maintenance')=='1' or db.execute('SELECT 1 FROM blocked WHERE uid=?',(uid,)).fetchone()): raise web.HTTPForbidden()
+        now=time.monotonic(); recent=[t for t in limits.get(uid,[]) if now-t<10]
+        if len(recent)>=20: raise web.HTTPTooManyRequests()
+        limits[uid]=recent+[now];limits.move_to_end(uid)
+        while len(limits)>5000: limits.popitem(last=False)
+        return uid
+    def response(data):return web.json_response(data,headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
+    async def page(request):
+        return web.FileResponse(Path(__file__).with_name('miniapp.html'),headers={'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'})
+    async def dashboard(request):
+        auth(request); rows,history,_=await fast.dashboard_data()
+        return response({'rows':[{'asset':a,'target':b,'price':fmt(q.rate) if q else None,'change':q.change if q else None,'ts':q.ts if q else None,'source':q.source if q else None} for (a,b),q in rows],
+          'candles':[{'t':c.ts,'o':float(c.open),'h':float(c.high),'l':float(c.low),'c':float(c.close)} for c in history.candles[-48:]],'interval':history.interval,'chartSource':history.source})
+    async def calc(request):
+        auth(request)
+        try:
+            data=await request.json(); expr=data['expression']
+            if not isinstance(expr,str) or len(expr)>240:raise ValueError()
+            return response(await calculate(fast.market,expr))
+        except Exception:return web.json_response({'error':'عبارت نامعتبر یا نرخ در دسترس نیست.'},status=400)
+    async def personal(request):
+        uid=auth(request)
+        favorites=db.execute('SELECT base,target FROM favorites WHERE uid=? ORDER BY base',(uid,)).fetchall()
+        alerts=db.execute('SELECT base,target,direction,threshold FROM alerts WHERE uid=? AND active=1',(uid,)).fetchall()
+        holdings=db.execute('SELECT base,amount,cost FROM holdings WHERE uid=?',(uid,)).fetchall()
+        return response({'favorites':favorites,'alerts':alerts,'holdings':holdings})
+    app.router.add_get('/',page);app.router.add_get('/api/market',dashboard);app.router.add_post('/api/calc',calc);app.router.add_get('/api/personal',personal)
+    runner=web.AppRunner(app,access_log=None);await runner.setup()
+    try: await web.TCPSite(runner,'127.0.0.1',int(os.getenv('MINIAPP_PORT','8765'))).start()
+    except Exception:await runner.cleanup();raise
+    return runner
