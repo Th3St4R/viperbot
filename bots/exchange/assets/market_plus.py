@@ -363,10 +363,10 @@ def verify_init_data(raw,token,now=None):
     if type(uid) is not int or uid<=0: raise ValueError('user')
     return uid
 
-async def start_web(fast,db,token,setting,admin):
+async def start_web(fast,db,token,setting,admin,join_check=None):
     app=web.Application(client_max_size=16*1024)
     limits=OrderedDict()
-    def auth(request):
+    async def auth(request,check_membership=True):
         try: uid=verify_init_data(request.headers.get('X-Telegram-Init-Data',''),token)
         except (ValueError,TypeError,KeyError): raise web.HTTPUnauthorized(text='Open the app inside Telegram')
         if uid!=admin and (setting('maintenance')=='1' or db.execute('SELECT 1 FROM blocked WHERE uid=?',(uid,)).fetchone()): raise web.HTTPForbidden()
@@ -374,18 +374,26 @@ async def start_web(fast,db,token,setting,admin):
         if len(recent)>=20: raise web.HTTPTooManyRequests()
         limits[uid]=recent+[now];limits.move_to_end(uid)
         while len(limits)>5000: limits.popitem(last=False)
+        if check_membership and join_check:
+            ok,missing,error=await join_check(uid)
+            if not ok:
+                raise web.HTTPForbidden(text=json.dumps({'error':'ابتدا عضو کانال‌های اسپانسر شو.' if not error else 'بررسی عضویت موقتاً ممکن نیست.','join_required':True,'channels':[{'title':row['title'],'url':row['url']} for row in missing]},ensure_ascii=False),content_type='application/json')
         return uid
     def response(data):return web.json_response(data,headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
     async def page(request):
         return web.FileResponse(Path(__file__).with_name('miniapp.html'),headers={'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'})
     async def dashboard(request):
-        auth(request); rows,history,_=await fast.dashboard_data()
+        await auth(request); rows,history,_=await fast.dashboard_data()
         return response({'rows':[{'asset':a,'target':b,'price':fmt(q.rate) if q else None,'change':q.change if q else None,'ts':q.ts if q else None,'source':q.source if q else None} for (a,b),q in rows],
           'candles':[{'t':c.ts,'o':float(c.open),'h':float(c.high),'l':float(c.low),'c':float(c.close)} for c in history.candles[-48:]],'interval':history.interval,'chartSource':history.source})
     async def health(request):
         return response({'status':'ok','service':'viper-exchange'})
+    async def join_status(request):
+        uid=await auth(request,check_membership=False)
+        ok,missing,error=await join_check(uid,True) if join_check else (True,[],False)
+        return response({'ok':ok,'join_required':not ok,'channels':[{'title':row['title'],'url':row['url']} for row in missing],'error':'بررسی عضویت موقتاً ممکن نیست.' if error else 'ابتدا عضو همه کانال‌های اسپانسر شو.' if not ok else ''})
     async def catalog(request):
-        auth(request)
+        await auth(request)
         query=norm(request.query.get('q',''))[:80]
         kind=request.query.get('kind','all')
         rows=[]
@@ -408,7 +416,7 @@ async def start_web(fast,db,token,setting,admin):
         except ValueError: offset=0
         return response({'rows':rows[offset:offset+60],'total':len(rows),'next':offset+60 if offset+60<len(rows) else None})
     async def calc(request):
-        auth(request)
+        await auth(request)
         try:
             data=await request.json(); expr=data['expression']
             if not isinstance(expr,str) or len(expr)>240:raise ValueError()
@@ -425,7 +433,7 @@ async def start_web(fast,db,token,setting,admin):
         if not x.is_finite() or x<0 or (not zero and x==0) or x>D('1e18'):raise ValueError('amount')
         return str(x)
     async def personal(request):
-        uid=auth(request)
+        uid=await auth(request)
         favorites=db.execute('SELECT base,target FROM favorites WHERE uid=? ORDER BY base',(uid,)).fetchall()
         alerts=db.execute('SELECT id,base,target,direction,threshold FROM alerts WHERE uid=? AND active=1',(uid,)).fetchall()
         holdings=db.execute('SELECT base,amount,cost FROM holdings WHERE uid=?',(uid,)).fetchall()
@@ -438,7 +446,7 @@ async def start_web(fast,db,token,setting,admin):
             except Exception:return dict(asset=a,amount=n,cost=c,value=None,profit=None,ts=None)
         return response({'favorites':favorites,'alerts':alerts,'holdings':await asyncio.gather(*(val(r) for r in holdings))})
     async def personal_write(request):
-        uid=auth(request)
+        uid=await auth(request)
         try:
             d=await request.json(); action=d['action']
             with db:
@@ -479,7 +487,7 @@ async def start_web(fast,db,token,setting,admin):
         data=await asyncio.to_thread(crop)
         if data is None:raise web.HTTPNotFound()
         return web.Response(body=data,content_type='image/jpeg',headers={'Cache-Control':'public,max-age=300'})
-    app.router.add_get('/',page);app.router.add_get('/healthz',health);app.router.add_get('/api/catalog',catalog);app.router.add_get('/api/market',dashboard);app.router.add_post('/api/calc',calc);app.router.add_get('/api/personal',personal);app.router.add_post('/api/personal',personal_write);app.router.add_get('/art/{name}',art_icon)
+    app.router.add_get('/',page);app.router.add_get('/healthz',health);app.router.add_post('/api/join',join_status);app.router.add_get('/api/catalog',catalog);app.router.add_get('/api/market',dashboard);app.router.add_post('/api/calc',calc);app.router.add_get('/api/personal',personal);app.router.add_post('/api/personal',personal_write);app.router.add_get('/art/{name}',art_icon)
     runner=web.AppRunner(app,access_log=None);await runner.setup()
     try: await web.TCPSite(runner,'127.0.0.1',int(os.getenv('MINIAPP_PORT','8765'))).start()
     except Exception:await runner.cleanup();raise

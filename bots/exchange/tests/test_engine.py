@@ -626,3 +626,59 @@ class MarketShortcutTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(b,'setting',return_value=''),patch.object(b,'allowed',return_value=False),patch.object(b,'send_market_dashboard',AsyncMock()) as dash:
             await b.run_shortcut(m,2,'dashboard')
             dash.assert_not_awaited()
+
+
+class PrivateSponsorTests(unittest.IsolatedAsyncioTestCase):
+    async def test_membership_and_toggle(self):
+        import json
+        from assets.sponsor_gate import SponsorGate
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        cfg={}
+        gate=SponsorGate(lambda k,d='':cfg.get(k,d),lambda k,v:cfg.__setitem__(k,v),1,AsyncMock(),lambda uid:False)
+        rows=[dict(id=-100123456,title='A',url='https://t.me/aaaaa'),dict(id=-100987654,title='B',url='https://t.me/bbbbb')]
+        bot=SimpleNamespace(get_chat_member=AsyncMock(side_effect=[SimpleNamespace(status='member'),SimpleNamespace(status='left')]))
+        self.assertTrue((await gate.check(bot,2))[0])
+        bot.get_chat_member.assert_not_awaited()
+        gate.set_channels(rows);gate.set_enabled(True)
+        self.assertEqual(await gate.check(bot,2),(False,[rows[1]],False))
+        await gate.check(bot,2)
+        self.assertEqual(bot.get_chat_member.await_count,2)
+        bot.get_chat_member=AsyncMock(return_value=SimpleNamespace(status='member'))
+        self.assertTrue((await gate.check(bot,2,True))[0])
+        gate.invalidate(2,rows[0]['id'])
+        bot.get_chat_member=AsyncMock(side_effect=RuntimeError('offline'))
+        self.assertEqual(await gate.check(bot,2),(False,rows,True))
+        self.assertTrue((await gate.check(bot,1))[0])
+        gate.set_enabled(False);self.assertTrue((await gate.check(bot,2))[0])
+        gate.set_enabled(True);gate.set_channels([]);self.assertFalse(gate.active())
+    async def test_group_and_inline_never_checked(self):
+        from datetime import datetime,timezone
+        from aiogram.types import Message,Chat,User,CallbackQuery,InlineQuery
+        from assets.sponsor_gate import SponsorGate,private_event
+        from unittest.mock import AsyncMock
+        user=User(id=2,is_bot=False,first_name='Test')
+        group=Message(message_id=1,date=datetime.now(timezone.utc),chat=Chat(id=-100123,type='supergroup'),from_user=user,text='تتر')
+        private=Message(message_id=2,date=datetime.now(timezone.utc),chat=Chat(id=2,type='private'),from_user=user,text='تتر')
+        callback=CallbackQuery(id='abc',from_user=user,chat_instance='x',message=group,data='r:abc')
+        inline=InlineQuery(id='abc',from_user=user,query='تتر',offset='')
+        gate=SponsorGate(lambda k,d='':'1' if k=='required_join' else d,lambda k,v:None,1,AsyncMock(),lambda uid:False)
+        gate.check=AsyncMock(return_value=(False,[],True));gate.notify=AsyncMock()
+        handler=AsyncMock()
+        for event in (group,callback,inline):
+            self.assertFalse(private_event(event))
+            await gate(handler,event,{'bot':None})
+        self.assertEqual(handler.await_count,3);gate.check.assert_not_awaited()
+        self.assertTrue(private_event(private))
+        await gate(handler,private,{'bot':None})
+        gate.check.assert_awaited_once_with(None,2);gate.notify.assert_awaited_once()
+        self.assertEqual(handler.await_count,3)
+    async def test_channel_registration(self):
+        from assets.sponsor_gate import channel_info
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        bot=SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(id=12)),get_chat=AsyncMock(return_value=SimpleNamespace(id=-100123456,title='Sponsor',type='channel',username='viperping')),get_chat_member=AsyncMock(return_value=SimpleNamespace(status='administrator')))
+        result=await channel_info(bot,'@viperping')
+        self.assertEqual(result['url'],'https://t.me/viperping')
+        bot.get_chat_member.return_value=SimpleNamespace(status='member')
+        with self.assertRaises(ValueError):await channel_info(bot,'@viperping')

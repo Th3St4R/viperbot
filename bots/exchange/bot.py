@@ -12,7 +12,7 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.types import (Message, CallbackQuery, InlineQuery, InlineQueryResultArticle, InlineQueryResultCachedPhoto,
     InputTextMessageContent, InlineKeyboardMarkup, InlineKeyboardButton, BufferedInputFile,
-    InputMediaPhoto, MessageEntity, WebAppInfo)
+    InputMediaPhoto, MessageEntity, WebAppInfo, ChatMemberUpdated)
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.utils.text_decorations import html_decoration
 from urllib.parse import urlsplit
@@ -20,6 +20,7 @@ import jdatetime
 from engine import Market, parse, norm, fmt, Request, ASSETS, COINS, FIAT, STARS_CODE, History, with_chart_range
 from renderer import render
 from assets.market_plus import FastMarket, calculate, smart_parse, start_web
+from assets.sponsor_gate import SponsorGate, channel_info, MAX_CHANNELS, private_event
 
 TOKEN=os.environ['BOT_TOKEN']; ADMIN=int(os.environ['ADMIN_ID'])
 BRAND=os.getenv('BRAND','Viper Exchange')
@@ -113,6 +114,10 @@ def text_payload(key,premium=True):
 # Appearance editor: existing settings/database are retained.
 FIELDS={
  'welcome':('خوش‌آمدگویی',''),
+ 'join_required':('متن عضویت اجباری','🔒 <b>عضویت در کانال‌های اسپانسر</b>\n\nبرای استفاده از ربات در پیوی، ابتدا در تمام کانال‌های زیر عضو شو و سپس «بررسی عضویت» را بزن.'),
+ 'join_verified':('تأیید عضویت','✅ عضویتت تأیید شد! حالا درخواستت رو دوباره بفرست.'),
+ 'join_unavailable':('خطای بررسی عضویت','⚠️ بررسی عضویت فعلاً ممکن نیست؛ کمی بعد دوباره امتحان کن.'),
+
  'help':('راهنمای جامع ربات',
     '📚 <b>راهنمای Viper Exchange</b>\n\n'
     '💎 <b>۱. استعلام قیمت</b>\n'
@@ -594,7 +599,7 @@ def remember(req):
     while len(recent)>2000: recent.popitem(last=False)
     return key
 
-@dp.message(Command('start','help'))
+@dp.message(Command('start'))
 async def start(m:Message,bot:Bot):
     if m.from_user: ui_state.pop(m.from_user.id,None)
     if m.chat.type=='private' and m.from_user and m.from_user.id==ADMIN: text_edit.clear()
@@ -1146,6 +1151,7 @@ async def alerts_loop(bot):
                 if not q or time.time()-q.ts>900 or q.ts>time.time()+300 or not alert_met(op,q.rate,Decimal(t)): continue
                 if not db.execute('SELECT 1 FROM alerts WHERE id=? AND active=1',(aid,)).fetchone(): continue
                 if db.execute('SELECT 1 FROM blocked WHERE uid=?',(uid,)).fetchone(): continue
+                if not (await sponsor_gate.check(bot,uid))[0]:continue
                 vals=dict(base=esc(a),target=esc(b),price=fmt(q.rate),threshold=fmt(Decimal(t)),time=market_stamp(q),source=esc(q.source))
                 try:
                     await bot.send_message(uid,tmpl('alert_hit',vals,False),parse_mode='HTML')
@@ -1281,12 +1287,48 @@ async def broadcast_confirm(c:CallbackQuery,bot:Bot):
     await c.message.answer('ارسال همگانی شروع شد.',reply_markup=admin_home_controls())
 
 
+sponsor_gate=SponsorGate(setting,save,ADMIN,public_send,lambda uid:bool(db.execute('SELECT 1 FROM blocked WHERE uid=?',(uid,)).fetchone()))
+
+@dp.callback_query(F.data=='join:check')
+async def verify_sponsor_join(c:CallbackQuery,bot:Bot):
+    if not private_event(c):await c.answer('در گروه عضویت اجباری نیست.');return
+    uid=c.from_user.id
+    if uid!=ADMIN and sponsor_gate.blocked(uid):await c.answer('دسترسی محدود است.',show_alert=True);return
+    await c.answer('در حال بررسی عضویت…')
+    ok,missing,error=await sponsor_gate.check(bot,uid,force=True)
+    if ok:
+        await public_send(c.message,'join_verified')
+        await send_welcome(c.message,bot)
+    else:await sponsor_gate.notify(c.message,uid,missing,error,force=True)
+
+@dp.chat_member()
+async def invalidate_membership(update:ChatMemberUpdated):
+    if update.chat.type=='channel' and sponsor_gate.active():
+        sponsor_gate.invalidate(update.new_chat_member.user.id,update.chat.id)
+
+@dp.my_chat_member()
+async def invalidate_bot_membership(update:ChatMemberUpdated):
+    if update.chat.type=='channel':sponsor_gate.clear()
+
+async def show_join_admin(m):
+    rows=sponsor_gate.channels()
+    lines=['🔒 جوین اجباری پیوی: '+('فعال ✅' if sponsor_gate.active() else 'غیرفعال ⛔'),'',
+           'گروه‌ها و Inline آزاد هستند. در پیوی و مینی‌اپ شخصی، عضویت در تمام کانال‌های زیر الزامی است.']
+    lines.extend(f'{i+1}. {row["title"]} | {row["id"]}' for i,row in enumerate(rows))
+    if not rows:lines.append('هنوز کانالی تعریف نشده.')
+    controls=[[('خاموش کردن' if sponsor_gate.active() else 'روشن کردن','a:join:off' if sponsor_gate.active() else 'a:join:on')],
+              [('➕ افزودن کانال اسپانسر','a:join:add')]]
+    controls += [[('🗑 '+row['title'][:32],'a:join:del:'+str(row['id']))] for row in rows]
+    controls += [[('بازگشت','a:home')]]
+    await m.answer('\n'.join(lines),reply_markup=menu(controls))
+
 def admin_home_controls():
     return menu([[('🎨 طراحی و متن‌ها','txt:menu'),('📊 آمار','a:stats')],
                  [('⚡ سرعت و کش','a:speed'),('🌐 منابع قیمت','a:providers')],
                  [('📢 کانال‌ها','a:channels'),('📣 ارسال همگانی','a:broadcast')],
                  [('👥 کاربران','a:users'),('🛠 تعمیرات','a:maintenance')],
-                 [('🏷 برند و اسپانسر','a:brand'),('🩺 سلامت API','a:health')],
+                 [('🏷 برند و اسپانسر','a:brand'),('🔒 جوین اجباری','a:join')],
+                 [('🩺 سلامت API','a:health')],
                  [('✨ تنظیم Mini App','plus:miniadmin'),('🖼 طرح داشبورد','plus:art')],
                  [('🏠 خانه','u:home')]])
 async def show_admin_home(m):
@@ -1322,6 +1364,29 @@ async def admin_ui(c:CallbackQuery,bot:Bot):
     await c.answer(); m=c.message; action=c.data[2:]; p=action.split(':')
     if action=='home':
         ui_state.pop(ADMIN,None); text_edit.clear(); await show_admin_home(m); return
+    if action=='join' or action.startswith('join:'):
+        ui_state.pop(ADMIN,None);text_edit.clear()
+        if action=='join:add':
+            if len(sponsor_gate.channels())>=MAX_CHANNELS:
+                await m.answer('حداکثر ۱۰ کانال.');await show_join_admin(m);return
+            set_flow(ADMIN,'admin_join_add')
+            await m.answer('ابتدا ربات را ادمین کانال کن. سپس @username یا لینک عمومی کانال را بفرست.\nبرای کانال خصوصی: شناسه عددی -100... و لینک دعوت معتبر را در یک پیام با فاصله بفرست.',reply_markup=cancel_controls(True));return
+        if action=='join:on':
+            rows=sponsor_gate.channels()
+            if not rows:await m.answer('اول حداقل یک کانال اضافه کن.');await show_join_admin(m);return
+            try:
+                me=await bot.me()
+                members=await asyncio.gather(*(asyncio.wait_for(bot.get_chat_member(row['id'],me.id),4) for row in rows))
+                if any(member.status not in ('creator','administrator') for member in members):raise ValueError('not admin')
+            except Exception:
+                await m.answer('⚠️ ربات باید در همه کانال‌ها ادمین باشد. فعال نشد.');await show_join_admin(m);return
+            sponsor_gate.set_enabled(True)
+        elif action=='join:off':sponsor_gate.set_enabled(False)
+        elif action.startswith('join:del:'):
+            try:cid=int(action.split(':')[-1])
+            except ValueError:return
+            sponsor_gate.set_channels([row for row in sponsor_gate.channels() if row['id']!=cid])
+        await show_join_admin(m);return
     if action=='stats':
         ui_state.pop(ADMIN,None); await m.answer(stats_text(),reply_markup=admin_back()); return
     if action=='speed':
@@ -1381,6 +1446,15 @@ async def admin_ui(c:CallbackQuery,bot:Bot):
 async def capture_admin_ui(m,bot,d):
     stage=d['stage']; value=(m.text or '').strip()
     try:
+        if stage=='admin_join_add':
+            try:row=await channel_info(bot,value)
+            except Exception:
+                await m.answer('⚠️ کانال یا لینک نامعتبر است، یا ربات ادمین کانال نیست. دوباره بفرست.',reply_markup=cancel_controls(True));return True
+            rows=sponsor_gate.channels()
+            if len(rows)>=MAX_CHANNELS and not any(x['id']==row['id'] for x in rows):
+                await m.answer('حداکثر ۱۰ کانال.');return True
+            sponsor_gate.set_channels([x for x in rows if x['id']!=row['id']]+[row])
+            ui_state.pop(ADMIN,None);await m.answer('✅ کانال اسپانسر ثبت شد.');await show_join_admin(m);return True
         if stage=='admin_fast_storage':
             if value=='0':chat=''
             else:
@@ -1696,10 +1770,11 @@ async def main():
     migrate_minimal_quote()
     migrate_help_button()
     bot=Bot(TOKEN)
+    dp.message.middleware(sponsor_gate);dp.callback_query.middleware(sponsor_gate)
     market.quote_ttl=int(setting('quote_ttl','12'))
     market.disabled=set(json.loads(setting('disabled_providers','[]')))
     runner=None
-    try: runner=await start_web(fast_market,db,TOKEN,setting,ADMIN)
+    try: runner=await start_web(fast_market,db,TOKEN,setting,ADMIN,join_check=lambda uid,force=False:sponsor_gate.check(bot,uid,force))
     except Exception as e: logging.warning('Mini App local listener failed: %s',type(e).__name__)
     tasks=[asyncio.create_task(fn) for fn in (catalog_loop(),fast_market.warm(lambda:setting('warm_cache','1')=='1'),alerts_loop(bot),channels_loop(bot),image_storage_loop(bot))]
     try: await dp.start_polling(bot,allowed_updates=dp.resolve_used_update_types(),close_bot_session=False)
