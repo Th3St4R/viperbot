@@ -391,3 +391,30 @@ class FastCacheTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(f.photo(b'changed-image'))
             await f.close()
         finally:await m.close()
+
+
+class BundledDashboardTests(unittest.TestCase):
+    def test_default_art_integrity_and_render(self):
+        import hashlib
+        from pathlib import Path
+        from io import BytesIO
+        from PIL import Image
+        from assets.market_plus import BUNDLED_DASHBOARD, dashboard_base, dashboard_image, DASH_PAIRS
+        from engine import History
+        self.assertEqual(hashlib.sha256(BUNDLED_DASHBOARD.read_bytes()).hexdigest(),'26225c38c432444ed2f1da19582aea6d41c8ff776558ea29038a6f733739dbab')
+        path=Path('/nonexistent/override.jpg')
+        base=dashboard_base(path)
+        self.assertEqual(base.size,(1648,928))
+        base.putpixel((0,0),(255,0,255))
+        self.assertNotEqual(dashboard_base(path).getpixel((0,0)),(255,0,255))
+        with Image.open(BytesIO(dashboard_image([(pair,None) for pair in DASH_PAIRS],History(),path))) as im:
+            self.assertEqual(im.size,(1648,928))
+    def test_custom_art_retained(self):
+        import tempfile
+        from pathlib import Path
+        from PIL import Image
+        from assets.market_plus import dashboard_base
+        with tempfile.TemporaryDirectory() as root:
+            custom=Path(root)/'dashboard-template.jpg'
+            Image.new('RGB',(1648,928),'white').save(custom,format='JPEG')
+            self.assertEqual(dashboard_base(custom).getpixel((0,0)),(255,255,255))

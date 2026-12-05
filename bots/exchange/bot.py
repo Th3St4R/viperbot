@@ -1245,7 +1245,7 @@ async def capture_admin_ui(m,bot,d):
         if stage=='admin_dashboard_art':
             if value!='0':await m.answer('قالب را به‌صورت فایل JPG بفرستید.');return True
             fast_market.art.unlink(missing_ok=True);fast_market.dashboard=None;ui_state.pop(ADMIN,None)
-            await m.answer('✅ طرح داخلی فعال شد.',reply_markup=admin_home_controls());return True
+            await m.answer('✅ طرح پیش‌فرض مشکی‌طلایی وایپر فعال شد.',reply_markup=admin_home_controls());return True
         if stage=='admin_broadcast':
             if broadcast_task and not broadcast_task.done(): await m.answer('ارسال دیگری در جریان است.',reply_markup=admin_back()); return True
             nonce=secrets.token_urlsafe(10); save('broadcast_draft',json.dumps(dict(nonce=nonce,mid=m.message_id,expires=time.time()+300)))
@@ -1325,7 +1325,7 @@ async def plus_action(c:CallbackQuery,bot:Bot):
         await m.answer('⚡ برای ارسال سریع‌تر حتی به کاربر اول، یک کانال خصوصی مخصوص کش تصاویر بسازید و ربات را با اجازه ارسال و حذف پیام ادمین کنید. شناسه عددی -100... را بفرستید. ربات بنرها را در آن آماده می‌کند و نسخه قدیمی را حذف می‌کند. برای خاموش کردن 0 بفرستید.',reply_markup=cancel_controls(True))
     elif action=='plus:art':
         set_flow(ADMIN,'admin_dashboard_art');text_edit.clear()
-        await m.answer('🖼 قالب آماده داشبورد را به‌صورت فایل JPG با ابعاد 1648×928 بفرستید؛ فقط قالب بدون اعداد نمونه. برای بازگرداندن طرح داخلی عدد 0 را بفرستید.',reply_markup=cancel_controls(True))
+        await m.answer('🖼 قالب آماده داشبورد را به‌صورت فایل JPG با ابعاد 1648×928 بفرستید؛ فقط قالب بدون اعداد نمونه. برای بازگرداندن طرح پیش‌فرض مشکی‌طلایی وایپر عدد 0 را بفرستید.',reply_markup=cancel_controls(True))
 
 async def save_dashboard_art(m,bot):
     doc=m.document

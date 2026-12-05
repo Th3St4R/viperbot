@@ -4,6 +4,7 @@ from collections import OrderedDict
 from decimal import Decimal, InvalidOperation
 from urllib.parse import parse_qsl
 from pathlib import Path
+from functools import lru_cache
 from io import BytesIO
 from datetime import datetime, timezone
 from PIL import Image, ImageDraw
@@ -12,6 +13,7 @@ from engine import parse, norm, fmt, ASSETS, COINS, FIAT, STARS_CODE, History, R
 from renderer import render, font, fit, blank_card, card_key
 
 D=Decimal
+BUNDLED_DASHBOARD=Path(__file__).with_name('dashboard-template.webp')
 DASH_PAIRS=(('BTC','USD'),('USDT','IRT'),('USD','IRT'),('GOLD18','IRT'),('EMAMI','IRT'),('BRENT','USD'))
 HOT=('BTC','USDT','USD','EUR','ETH','TON','SOL','GOLD18','EMAMI','BRENT')
 def native(base): return 'USD' if base in ASSETS and ASSETS[base][3]=='USD' else 'IRT'
@@ -198,13 +200,24 @@ class FastMarket:
         for t in tasks:t.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
 
-def dashboard_image(rows,history,art):
-    w,h=1648,928
+@lru_cache(maxsize=1)
+def bundled_dashboard():
+    with Image.open(BUNDLED_DASHBOARD) as source:
+        if source.size!=(824,464):raise ValueError('bundled dashboard dimensions')
+        return source.convert('RGB').resize((1648,928),Image.Resampling.LANCZOS)
+
+def dashboard_base(art):
     if art.is_file():
         with Image.open(art) as source:
-            if source.size!=(w,h): raise ValueError('dashboard template dimensions')
-            im=source.convert('RGB')
-    else:
+            if source.size!=(1648,928):raise ValueError('dashboard template dimensions')
+            return source.convert('RGB')
+    if BUNDLED_DASHBOARD.is_file():return bundled_dashboard().copy()
+    return None
+
+def dashboard_image(rows,history,art):
+    w,h=1648,928
+    im=dashboard_base(art)
+    if im is None:
         im=Image.new('RGB',(w,h),'#100e0b'); d=ImageDraw.Draw(im)
         for i in range(160):
             v=max(0,40-i//4); d.rounded_rectangle((i,i,w-i,h-i),radius=40,outline=(v+25,v+16,v))
@@ -353,11 +366,14 @@ async def start_web(fast,db,token,setting,admin):
         coords={'BTC':(772,274,858,359),'USDT':(1069,274,1158,359),'USD':(1365,274,1455,359),
                 'GOLD18':(766,525,862,604),'EMAMI':(1069,517,1159,607),'BRENT':(1369,516,1458,605),'brand':(72,40,520,155)}
         box=coords.get(request.match_info['name'])
-        if not box or not fast.art.is_file():raise web.HTTPNotFound()
+        if not box:raise web.HTTPNotFound()
         def crop():
-            with Image.open(fast.art) as source:
-                im=source.crop(box);out=BytesIO();im.save(out,format='JPEG',quality=92);return out.getvalue()
-        return web.Response(body=await asyncio.to_thread(crop),content_type='image/jpeg',headers={'Cache-Control':'public,max-age=3600'})
+            source=dashboard_base(fast.art)
+            if source is None:return None
+            im=source.crop(box);out=BytesIO();im.save(out,format='JPEG',quality=92);return out.getvalue()
+        data=await asyncio.to_thread(crop)
+        if data is None:raise web.HTTPNotFound()
+        return web.Response(body=data,content_type='image/jpeg',headers={'Cache-Control':'public,max-age=300'})
     app.router.add_get('/',page);app.router.add_get('/api/market',dashboard);app.router.add_post('/api/calc',calc);app.router.add_get('/api/personal',personal);app.router.add_post('/api/personal',personal_write);app.router.add_get('/art/{name}',art_icon)
     runner=web.AppRunner(app,access_log=None);await runner.setup()
     try: await web.TCPSite(runner,'127.0.0.1',int(os.getenv('MINIAPP_PORT','8765'))).start()
