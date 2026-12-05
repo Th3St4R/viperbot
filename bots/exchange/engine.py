@@ -216,7 +216,8 @@ def parse(text):
     s=re.sub(r'\b(?:to|به|معادل)\b',' ',s).replace('/',' ')
     s=' '.join(s.split())
     amount=D(1)
-    m=re.match(r'^(\d[\d,]*(?:\.\d+)?|\.\d+|یک|دو|سه|چهار|پنج|ده|صد)(?:\s+|(?=[a-z\u0600-\u06ff]))',s)
+    # Written numbers need a word boundary: "دوج" is DOGE, not "دو" + "ج".
+    m=re.match(r'^(\d[\d,]*(?:\.\d+)?|\.\d+|(?:یک|دو|سه|چهار|پنج|ده|صد)(?=\s))(?:\s+|(?=[a-z\u0600-\u06ff]))',s)
     if m:
         v=m[1]; words={'یک':1,'دو':2,'سه':3,'چهار':4,'پنج':5,'ده':10,'صد':100}
         try: amount=D(words[v] if v in words else v.replace(',',''))

@@ -14,6 +14,12 @@ class ParserTests(unittest.TestCase):
             ('12 تتر','12','USDT',None),
         ]:
             self.assertEqual(parse(text),Request(Decimal(amount),a,b))
+    def test_written_numbers_do_not_consume_currency_names(self):
+        self.assertEqual(parse('دوج'),Request(Decimal(1),'DOGE'))
+        self.assertEqual(parse('دوج تومان'),Request(Decimal(1),'DOGE','IRT'))
+        self.assertEqual(parse('دو دوج'),Request(Decimal(2),'DOGE'))
+        self.assertEqual(parse('100دوج'),Request(Decimal(100),'DOGE'))
+        self.assertEqual(parse('دونگ ویتنام'),Request(Decimal(1),'VND'))
     def test_invalid(self):
         self.assertIsNone(parse('hello world'))
         self.assertIsNone(parse('0 BTC'))
