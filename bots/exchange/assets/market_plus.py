@@ -70,7 +70,7 @@ class FastMarket:
         self.market=market; self.brand=brand; self.art=Path(art)
         self.ready=OrderedDict(); self.pending={}; self.hist=OrderedDict(); self.hist_tasks={}; self.files=OrderedDict()
         self.render_sem=asyncio.Semaphore(2); self.dashboard=None; self.dash_lock=asyncio.Lock()
-        self.metrics={'hit':0,'miss':0,'file_hit':0}; self.secondary=set(); self.generation=0
+        self.metrics={'hit':0,'miss':0,'file_hit':0}; self.secondary=set(); self.generation=0; self.rendered=OrderedDict()
     def ttl(self): return max(5,min(60,self.market.quote_ttl))
     def fresh(self,k):
         hit=self.ready.get(k)
@@ -78,7 +78,7 @@ class FastMarket:
             self.ready.move_to_end(k); return hit[1]
     def clear(self):
         self.generation+=1
-        self.ready.clear(); self.hist.clear(); self.files.clear(); self.dashboard=None
+        self.ready.clear(); self.hist.clear(); self.files.clear(); self.rendered.clear(); self.dashboard=None
         for task in list(self.pending.values())+list(self.hist_tasks.values())+list(self.secondary): task.cancel()
         self.pending.clear(); self.hist_tasks.clear(); self.secondary.clear()
     def photo(self,pic):
@@ -145,21 +145,39 @@ class FastMarket:
             c,x=extra[0]; hh=await self.history(a,c,x); x=with_chart_range(x,hh); extra=[(c,x)]
             if hh and (a in COINS or not h): it,iq,ih=c,x,hh
         brand=self.brand()
-        async with self.render_sem:
-            pic=await asyncio.to_thread(render,a,it,iq,ih,brand)
+        signature=(a,it,iq.rate,iq.change,int(iq.ts)//60,ih.interval,ih.source,ih.candles,brand)
+        pic=self.rendered.get(signature)
+        if pic is None:
+            async with self.render_sem:
+                pic=self.rendered.get(signature)
+                if pic is None:
+                    pic=await asyncio.to_thread(render,a,it,iq,ih,brand)
+                    if generation==self.generation:
+                        self.rendered[signature]=pic
+                        while len(self.rendered)>64:self.rendered.popitem(last=False)
+        elif signature in self.rendered:self.rendered.move_to_end(signature)
         data=(target,q,tuple(extra),pic)
         if generation!=self.generation:raise ValueError('settings changed')
         self.ready[k]=(time.monotonic(),data,brand); self.ready.move_to_end(k)
         while len(self.ready)>96: self.ready.popitem(last=False)
         return data
     async def warm(self,enabled):
-        await asyncio.to_thread(lambda:[blank_card(card_key(a)) for a in HOT])
-        while True:
-            if enabled():
-                keys=[(a,None) for a in HOT]+list(DASH_PAIRS)
-                # Independent refreshes: a slow market must not postpone other keys.
-                await asyncio.gather(*(self.prime(k) for k in keys),self.dashboard_data(),return_exceptions=True)
-            await asyncio.sleep(2)
+        try:await asyncio.to_thread(lambda:[blank_card(card_key(a)) for a in HOT])
+        except Exception:pass
+        async def loop(key=None):
+            while True:
+                if enabled():
+                    try:
+                        if key is None:await self.dashboard_data()
+                        else:await self.prime(key)
+                    except Exception:pass
+                await asyncio.sleep(2)
+        keys=list(dict.fromkeys([(a,None) for a in HOT]+list(DASH_PAIRS)))
+        tasks=[asyncio.create_task(loop(k)) for k in keys]+[asyncio.create_task(loop())]
+        try:await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:task.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
     async def dashboard_data(self):
         old=self.dashboard
         if old and time.monotonic()-old[0]<self.ttl(): return old[1:]

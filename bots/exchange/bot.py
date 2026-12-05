@@ -1141,7 +1141,7 @@ def stats_text():
 def speed_controls():
     return menu([[('کش ۵ ثانیه','a:ttl:5'),('۱۲ ثانیه','a:ttl:12'),('۳۰ ثانیه','a:ttl:30')],
                  [('۶۰ ثانیه','a:ttl:60'),('مدت دلخواه','a:input:cache')],
-                 [('فعال‌سازی کش گرم','a:warm:on'),('غیرفعال‌سازی','a:warm:off')],[('بازگشت','a:home')]])
+                 [('فعال‌سازی کش گرم','a:warm:on'),('غیرفعال‌سازی','a:warm:off')],[('⚡ کانال خصوصی کش تصاویر','plus:storage')],[('بازگشت','a:home')]])
 async def show_channels_admin(m):
     rows=db.execute('SELECT chat,pairs,minutes FROM channels ORDER BY chat').fetchall()
     text='\n'.join(f'{c}: '+', '.join(a+'/'+b for a,b in json.loads(p))+f' | {n} دقیقه' for c,p,n in rows) or 'کانالی ثبت نشده.'
@@ -1222,6 +1222,18 @@ async def admin_ui(c:CallbackQuery,bot:Bot):
 async def capture_admin_ui(m,bot,d):
     stage=d['stage']; value=(m.text or '').strip()
     try:
+        if stage=='admin_fast_storage':
+            if value=='0':chat=''
+            else:
+                if not re.fullmatch(r'-100[0-9]{5,18}',value):raise ValueError('chat')
+                try:
+                    info=await bot.get_chat(int(value))
+                    member=await bot.get_chat_member(info.id,(await bot.me()).id)
+                except (TelegramBadRequest,TelegramForbiddenError):raise ValueError('permission')
+                if info.type!='channel' or info.username or member.status!='administrator' or not getattr(member,'can_post_messages',False) or not getattr(member,'can_delete_messages',False):raise ValueError('private channel permission')
+                chat=str(info.id)
+            save('fast_storage_chat',chat);ui_state.pop(ADMIN,None)
+            await m.answer('✅ تنظیم کش تصاویر ذخیره شد.',reply_markup=speed_controls());return True
         if stage=='admin_miniapp':
             if value=='0': url=''
             else:
@@ -1308,6 +1320,9 @@ async def plus_action(c:CallbackQuery,bot:Bot):
     if action=='plus:miniadmin':
         set_flow(ADMIN,'admin_miniapp');text_edit.clear()
         await m.answer('🌐 آدرس HTTPS مینی‌اپ را وارد کنید؛ مثال https://exchange.example.com/\nبرای حذف 0 بفرستید. سرور محلی روی 127.0.0.1:8765 است و به reverse proxy HTTPS نیاز دارد.',reply_markup=cancel_controls(True))
+    elif action=='plus:storage':
+        set_flow(ADMIN,'admin_fast_storage');text_edit.clear()
+        await m.answer('⚡ برای ارسال سریع‌تر حتی به کاربر اول، یک کانال خصوصی مخصوص کش تصاویر بسازید و ربات را با اجازه ارسال و حذف پیام ادمین کنید. شناسه عددی -100... را بفرستید. ربات بنرها را در آن آماده می‌کند و نسخه قدیمی را حذف می‌کند. برای خاموش کردن 0 بفرستید.',reply_markup=cancel_controls(True))
     elif action=='plus:art':
         set_flow(ADMIN,'admin_dashboard_art');text_edit.clear()
         await m.answer('🖼 قالب آماده داشبورد را به‌صورت فایل JPG با ابعاد 1648×928 بفرستید؛ فقط قالب بدون اعداد نمونه. برای بازگرداندن طرح داخلی عدد 0 را بفرستید.',reply_markup=cancel_controls(True))
@@ -1424,6 +1439,40 @@ async def catalog_loop():
         try: await market.catalog()
         except Exception as e: logging.warning('Catalog unavailable: %s',type(e).__name__)
         await asyncio.sleep(3600)
+
+async def image_storage_loop(bot):
+    # Explicitly opt-in, private channel only. Rate limited and no public posting.
+    keys=[('USD',None),('BTC',None),('USDT',None),('GOLD18',None),('EMAMI',None),('BRENT',None)]
+    index=0
+    while True:
+        chat=setting('fast_storage_chat')
+        if not chat or setting('warm_cache','1')!='1':
+            await asyncio.sleep(5);continue
+        k=keys[index%len(keys)];index+=1
+        try:
+            hit=fast_market.fresh(k)
+            if hit:
+                pic=hit[3]
+                if not fast_market.photo(pic):
+                    # Do not publish unless the configured channel remains private.
+                    info=await bot.get_chat(int(chat))
+                    if info.type!='channel' or info.username:
+                        save('fast_storage_chat','')
+                        continue
+                    if setting('fast_storage_chat')!=chat:continue
+                    sent=await bot.send_photo(int(chat),BufferedInputFile(pic,'cache.jpg'),caption='Viper Exchange cache • '+k[0],disable_notification=True)
+                    if sent.photo:
+                        fast_market.remember_photo(pic,sent.photo[-1].file_id)
+                        key='fast_storage_message_'+chat+'_'+k[0]
+                        previous=setting(key)
+                        save(key,str(sent.message_id))
+                        if previous.isdigit() and int(previous)!=sent.message_id:
+                            try:await bot.delete_message(int(chat),int(previous))
+                            except (TelegramBadRequest,TelegramForbiddenError):pass
+        except TelegramRetryAfter as e:await asyncio.sleep(min(e.retry_after,60))
+        except Exception as e:logging.warning('Image storage: %s',type(e).__name__)
+        await asyncio.sleep(2)
+
 async def main():
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
     migrate_compact_caption()
@@ -1434,7 +1483,7 @@ async def main():
     runner=None
     try: runner=await start_web(fast_market,db,TOKEN,setting,ADMIN)
     except Exception as e: logging.warning('Mini App local listener failed: %s',type(e).__name__)
-    tasks=[asyncio.create_task(fn) for fn in (catalog_loop(),fast_market.warm(lambda:setting('warm_cache','1')=='1'),alerts_loop(bot),channels_loop(bot))]
+    tasks=[asyncio.create_task(fn) for fn in (catalog_loop(),fast_market.warm(lambda:setting('warm_cache','1')=='1'),alerts_loop(bot),channels_loop(bot),image_storage_loop(bot))]
     try: await dp.start_polling(bot,allowed_updates=dp.resolve_used_update_types(),close_bot_session=False)
     finally:
         if broadcast_task: tasks.append(broadcast_task)
