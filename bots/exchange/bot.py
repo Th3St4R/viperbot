@@ -188,6 +188,56 @@ def custom_data(m):
             fallback=m.text.encode('utf-16-le')[e.offset*2:(e.offset+e.length)*2].decode('utf-16-le')
             return {'id':e.custom_emoji_id,'fallback':fallback,'offset':e.offset,'length':e.length}
     return None
+def button_icon_data(spec):
+    eid=spec.get('emoji_id') or (setting('emoji_'+spec['icon']) if spec.get('icon') else '')
+    return eid if isinstance(eid,str) and eid.isdigit() else '',spec.get('fallback','')
+
+def button_label_html(spec,premium=True):
+    eid,fallback=button_icon_data(spec)
+    icon=f'<tg-emoji emoji-id="{eid}">{esc(fallback or "💎")}</tg-emoji>' if premium and eid else esc(fallback)
+    return (icon+' ' if icon else '')+esc(spec['label'])
+
+def relabel_button(spec,message):
+    """Only the displayed label/icon change. Telegram buttons support one leading custom icon."""
+    raw=message.text or ''
+    if '\n' in raw or '\r' in raw:raise ValueError('single line')
+    custom=custom_data(message)
+    label=raw.strip()
+    if custom:
+        if not str(custom['id']).isdigit():raise ValueError('invalid emoji')
+        encoded=raw.encode('utf-16-le')
+        start=custom['offset']*2;end=start+custom['length']*2
+        if start<0 or end>len(encoded) or end<=start:raise ValueError('invalid emoji span')
+        # Other custom emoji remain as their regular Unicode glyphs in the label.
+        label=(encoded[:start]+encoded[end:]).decode('utf-16-le').strip()
+    if not label or len(label)>60:raise ValueError('label length')
+    # Explicitly drop inherited icon linkage when replacing the label.
+    return dict(spec,label=label,icon='',emoji_id=custom['id'] if custom else '',fallback=custom['fallback'] if custom else '')
+
+def label_preview(spec,premium=True):
+    eid,fallback=button_icon_data(spec)
+    attrs={}
+    if spec.get('style'):attrs['style']=spec['style']
+    label=spec['label']
+    if premium and eid:attrs['icon_custom_emoji_id']=eid
+    elif fallback:label=fallback+' '+label
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label,callback_data='txt:noop',**attrs)]])
+
+async def show_current_text(m,key):
+    # A standalone message is easy to copy. Keep live placeholders literal,
+    # and preserve actual Telegram entities rather than showing stripped HTML.
+    try:
+        if key=='welcome':await m.answer(**text_payload('welcome'))
+        else:await m.answer(tmpl(key),parse_mode='HTML')
+    except TelegramBadRequest:
+        if key=='welcome':await m.answer(**text_payload('welcome',False))
+        else:await m.answer(tmpl(key,premium=False),parse_mode='HTML')
+        await m.answer('ℹ️ پیش‌نمایش با ایموجی معمولی؛ تلگرام نمایش ایموجی پرمیوم را نپذیرفت.')
+
+async def show_current_button(m,spec):
+    try:await m.answer(button_label_html(spec),parse_mode='HTML')
+    except TelegramBadRequest:await m.answer(button_label_html(spec,False),parse_mode='HTML')
+
 def asset_icon(code,premium=True,defaults=False):
     raw='' if defaults else setting('asset_emoji_'+code)
     if not raw and not defaults and code.endswith('_FREE'): raw=setting('asset_emoji_'+code.split('_')[0])
@@ -665,6 +715,8 @@ async def text_action(c:CallbackQuery,bot:Bot):
         await c.answer('دسترسی غیرمجاز',show_alert=True); return
     await c.answer()
     m=c.message; p=c.data.split(':'); action=p[1]; key=p[2] if len(p)>2 else ''
+    if action=='noop':return
+    ui_state.pop(ADMIN,None)
     if action in ('menu','cancel'):
         ui_state.pop(ADMIN,None); text_edit.clear(); await m.answer('🎨 پنل طراحی ربات',reply_markup=text_menu()); return
     if action=='list':
@@ -680,7 +732,9 @@ async def text_action(c:CallbackQuery,bot:Bot):
         await m.answer('✅ ذخیره شد؛ تغییر برای پیام‌های جدید فعال است.',reply_markup=buttons_menu(scope) if scope else text_menu()); return
     if key in FIELDS:
         if action=='field':
-            await m.answer(FIELDS[key][0],reply_markup=menu([[('ویرایش','txt:edit:'+key),('نمایش','txt:view:'+key)],[('بازگردانی پیش‌فرض','txt:reset:'+key)],[('بازگشت','txt:list:0')]])); return
+            await m.answer('📝 متن فعلی «'+FIELDS[key][0]+'» اینه:')
+            await show_current_text(m,key)
+            await m.answer('می‌خوای متن رو تغییر بدی؟',reply_markup=menu([[('✏️ ویرایش متن','txt:edit:'+key),('بازگردانی پیش‌فرض','txt:reset:'+key)],[('بازگشت','txt:list:0')]])); return
         if action=='view':
             if key=='welcome': await send_welcome(m,bot)
             else:
@@ -691,10 +745,10 @@ async def text_action(c:CallbackQuery,bot:Bot):
             begin(stage='text_input',key=key)
             tokens=sorted(set(TOKENS.findall(FIELDS[key][1])))
             if key=='quote': tokens+=['asset','amount','price','unit','emoji','time','notice','sponsor']
-            guide='\n\nمتغیرها: '+' '.join('{'+t+'}' for t in tokens) if tokens else ''
-            raw=setting('text_'+key)
-            source=json.loads(raw)['text'] if raw else html.unescape(re.sub(r'<[^>]*>','',FIELDS[key][1]))
-            await m.answer('متن را با قالب‌بندی تلگرام و ایموجی پرمیوم بفرستید. متغیرها را دقیقاً با آکولاد بنویسید.'+guide+('\n\nقالب فعلی:\n'+source if source else ''),reply_markup=menu([[('لغو','txt:cancel')]])); return
+            guide='\n\n📌 برای نمایش خودکار قیمت و اطلاعات، متغیرهای داخل آکولاد را در متن جدید نگه دار.' if tokens else ''
+            await m.answer('📝 متن فعلی «'+FIELDS[key][0]+'» اینه:')
+            await show_current_text(m,key)
+            await m.answer('✏️ دوست داری به چی تغییرش بدی؟\nمتن بالا رو کپی و ویرایش کن یا متن جدیدت رو بفرست. ایموجی‌های پرمیوم، بولد، لینک و سایر قالب‌بندی‌ها رو خودکار ذخیره می‌کنم.'+guide,reply_markup=menu([[('لغو','txt:cancel')]])); return
         if action=='reset':
             begin(stage='preview',setting='text_'+key,value='')
             await m.answer('متن پیش‌فرض بازگردانده شود؟',reply_markup=confirm()); return
@@ -712,13 +766,15 @@ async def text_action(c:CallbackQuery,bot:Bot):
     if action=='add':
         if len(specs)>=24: await m.answer('حداکثر ۲۴ دکمه در هر بخش.'); return
         i=len(specs)
-    elif action in ('button','be','bd','bu','bn'):
+    elif action in ('button','be','ba','bd','bu','bn'):
         if len(p)!=4 or not p[3].isdigit() or int(p[3])>=len(specs): return
         i=int(p[3])
     else: return
     if action=='button':
         b=specs[i]; tail=scope+':'+str(i)
-        await m.answer(f"{b['label']}\nعملکرد: {b['action']}\nردیف: {b['row']}\nرنگ: {b.get('style') or 'default'}",reply_markup=menu([[('ویرایش','txt:be:'+tail),('حذف','txt:bd:'+tail)],[('⬆️ بالا','txt:bu:'+tail),('⬇️ پایین','txt:bn:'+tail)],[('بازگشت','txt:scope:'+scope)]])); return
+        await m.answer('🎛 متن فعلی دکمه اینه:')
+        await show_current_button(m,b)
+        await m.answer('چه تغییری می‌خوای بدی؟',reply_markup=menu([[('✏️ ویرایش متن و ایموجی','txt:be:'+tail),('حذف','txt:bd:'+tail)],[('⬆️ بالا','txt:bu:'+tail),('⬇️ پایین','txt:bn:'+tail)],[('تنظیمات پیشرفته','txt:ba:'+tail)],[('بازگشت','txt:scope:'+scope)]])); return
     if action in ('bd','bu','bn'):
         if action=='bd': specs.pop(i)
         else:
@@ -727,13 +783,18 @@ async def text_action(c:CallbackQuery,bot:Bot):
             specs[i]['row'],specs[j]['row']=specs[j]['row'],specs[i]['row']; specs[i],specs[j]=specs[j],specs[i]
         begin(stage='preview',scope=scope,setting='buttons_'+scope,value=json.dumps(specs,ensure_ascii=False))
         await m.answer('تغییر دکمه‌ها ذخیره شود؟',reply_markup=confirm()); return
+    if action=='be':
+        begin(stage='button_label',scope=scope,index=i,original=dict(specs[i]))
+        await m.answer('🎛 متن فعلی دکمه:')
+        await show_current_button(m,specs[i])
+        await m.answer('✏️ به چی می‌خوای تغییرش بدی؟ فقط متن جدید رو بفرست. ایموجی پرمیوم رو هر جای متن بنویس؛ اولین ایموجی پرمیوم به آیکون ابتدای دکمه تبدیل می‌شه. رنگ، عملکرد و جای دکمه دست‌نخورده می‌مونه.',reply_markup=menu([[('لغو','txt:cancel')]]));return
     begin(stage='button_input',scope=scope,index=i)
     await m.answer('چهار خط بفرستید:\n۱. متن دکمه (ایموجی پرمیوم در همین خط)\n۲. عملکرد: quote:BTC یا url:https://t.me/viperping یا group / sponsor / gifts / stars / favorites / alerts / portfolio / charts / market / refresh (قیمت) / prev / next (گیفت) / nft (NFT) / items (مجموعه‌ها، {name} نام مجموعه است)\n۳. رنگ: primary / success / danger / default\n۴. شماره ردیف (۱ تا ۲۴)\n\nمثال:\nنرخ نفت\nquote:BRENT\nsuccess\n2',reply_markup=menu([[('لغو','txt:cancel')]]))
 
 async def capture_text(m,bot):
     if not is_admin_private(m) or not m.from_user or m.from_user.id!=ADMIN: return False
     stage=text_edit.get('stage')
-    if stage not in ('text_input','asset_code','asset_input','button_input'): return False
+    if stage not in ('text_input','asset_code','asset_input','button_input','button_label'): return False
     if time.monotonic()>text_edit.get('expires',0):
         text_edit.clear(); await m.answer('زمان ویرایش پایان یافت. /design را بزنید.'); return True
     if not m.text or not m.text.strip(): return True
@@ -754,6 +815,19 @@ async def capture_text(m,bot):
         else: await m.answer('یک ایموجی پرمیوم ارسال کنید، نه ایموجی عادی.'); return True
         text_edit.update(stage='preview',setting='asset_emoji_'+code,value=value)
         await m.answer('ایموجی اختصاصی ذخیره شود؟',reply_markup=confirm()); return True
+    if stage=='button_label':
+        scope=text_edit['scope'];i=text_edit['index'];specs=specs_for(scope)
+        if i>=len(specs) or specs[i]!=text_edit['original']:
+            text_edit.clear();await m.answer('⚠️ تنظیمات دکمه تغییر کرده. دوباره انتخابش کن.',reply_markup=buttons_menu(scope));return True
+        try:item=relabel_button(specs[i],m)
+        except (ValueError,UnicodeError):
+            await m.answer('⚠️ فقط یک خط متن (حداکثر ۶۰ کاراکتر) همراه ایموجی بفرست.');return True
+        try:await m.answer('👀 پیش‌نمایش دکمه جدید:',reply_markup=label_preview(item))
+        except TelegramBadRequest:
+            await m.answer('⚠️ تلگرام این ایموجی را برای دکمه نپذیرفت. ایموجی دیگری یا متن معمولی بفرست.');return True
+        specs[i]=item
+        text_edit.update(stage='preview',setting='buttons_'+scope,value=json.dumps(specs,ensure_ascii=False))
+        await m.answer('✅ همین تغییر ذخیره بشه؟',reply_markup=confirm());return True
     if stage=='button_input':
         lines=m.text.splitlines()
         if len(lines)!=4: await m.answer('دقیقاً چهار خط طبق نمونه بفرستید.'); return True

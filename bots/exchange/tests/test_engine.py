@@ -529,3 +529,49 @@ class MinimalNavigationTests(unittest.TestCase):
                 b.migrate_minimal_quote()
                 self.assertEqual(b.setting('buttons_quote'),'[]')
         finally:db.close()
+
+
+class SimpleAppearanceEditTests(unittest.IsolatedAsyncioTestCase):
+    def make_message(self,text,entities=None):
+        from types import SimpleNamespace
+        return SimpleNamespace(text=text,entities=entities or [])
+    def test_button_label_preserves_action_and_uses_utf16(self):
+        import importlib
+        from aiogram.types import MessageEntity
+        from unittest.mock import patch
+        b=importlib.import_module('bot')
+        original=dict(label='Old',action='url:https://t.me/viperping',row=2,style='success',icon='brand',fallback='🐍')
+        message=self.make_message('🐍 تبلیغ 💎 جدید ⭐',[
+            MessageEntity(type='custom_emoji',offset=len('🐍 تبلیغ '.encode('utf-16-le'))//2,length=2,custom_emoji_id='12345'),
+            MessageEntity(type='custom_emoji',offset=len('🐍 تبلیغ 💎 جدید '.encode('utf-16-le'))//2,length=1,custom_emoji_id='67890')])
+        item=b.relabel_button(original,message)
+        self.assertEqual(item['emoji_id'],'12345')
+        self.assertEqual(item['fallback'],'💎')
+        self.assertEqual(item['label'],'🐍 تبلیغ  جدید ⭐')
+        self.assertEqual((item['action'],item['row'],item['style']),(original['action'],2,'success'))
+        self.assertEqual(item['icon'],'')
+        self.assertEqual(original['label'],'Old')
+        with patch.object(b,'setting',side_effect=lambda k,d='':d):
+            preview=b.label_preview(item).inline_keyboard[0][0]
+            self.assertEqual(preview.icon_custom_emoji_id,'12345')
+            self.assertEqual(preview.callback_data,'txt:noop')
+            self.assertIn('emoji-id="12345"',b.button_label_html(item))
+            self.assertIn('⭐',b.button_label_html(item))
+        plain=b.relabel_button(item,self.make_message('متن عادی'))
+        self.assertEqual(plain['emoji_id'],'')
+        self.assertEqual(plain['fallback'],'')
+        with self.assertRaises(ValueError):b.relabel_button(item,self.make_message('a\nb'))
+    async def test_show_current_text_has_literal_placeholders_and_entities(self):
+        import importlib,json
+        from unittest.mock import patch,AsyncMock
+        b=importlib.import_module('bot')
+        m=AsyncMock()
+        data={'text':'💎 {price}','entities':[{'type':'custom_emoji','offset':0,'length':2,'custom_emoji_id':'12345'}]}
+        with patch.object(b,'setting',side_effect=lambda k,d='':json.dumps(data) if k=='text_price' else d):
+            await b.show_current_text(m,'price')
+            self.assertIn('{price}',m.answer.call_args.args[0])
+            self.assertIn('emoji-id="12345"',m.answer.call_args.args[0])
+        m.reset_mock()
+        with patch.object(b,'setting',side_effect=lambda k,d='':d):
+            await b.show_current_text(m,'welcome')
+            self.assertIn('دنیای بازار',m.answer.call_args.kwargs['text'])
