@@ -39,7 +39,7 @@ async function market(){
  }catch(e){$('status').textContent=e.message}finally{busy=false}
 }
 function switchPage(page){document.querySelectorAll('section').forEach(s=>s.classList.toggle('hidden',s.id!==page));document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('active',x.dataset.page===page));if(page==='market'){if(last)chart(last.candles);market()}if(['alerts','portfolio'].includes(page))personal()}
-async function calc(){const b=$('calculate');b.disabled=true;$('answer').textContent='در حال محاسبه…';try{const d=await api('/api/calc',{expression:$('expr').value});$('answer').textContent=(d.approx?'≈ ':'')+d.total+' '+d.target+'\n\n'+d.terms.map(x=>(x.sign<0?'− ':'+ ')+x.amount+' '+x.asset+' = '+x.value+' '+d.target).join('\n')}catch(e){$('answer').textContent=e.message}finally{b.disabled=false}}
+async function calc(){const b=$('calculate');b.disabled=true;$('answer').textContent='در حال محاسبه…';try{const d=await api('/api/calc',{expression:$('expr').value});$('answer').textContent=(d.approx?'≈ ':'')+d.total+' '+(d.target==='IRT'?'تومان':d.target)+(d.local?'\n💵 '+(d.local.approx?'≈ ':'')+d.local.total+' تومان':d.local_requested?'\nنرخ تومان فعلاً در دسترس نیست.':'')+'\n\n'+d.terms.map(x=>(x.sign<0?'− ':'+ ')+x.amount+' '+x.asset+' = '+x.value+' '+d.target).join('\n')}catch(e){$('answer').textContent=e.message}finally{b.disabled=false}}
 let searchTimer,next=null,searchId=0;
 async function catalog(append=false){
  const id=++searchId,q=$('assetSearch').value,kind=$('assetKind').value;

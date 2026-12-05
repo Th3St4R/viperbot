@@ -441,7 +441,7 @@ class ExpandedMarketTests(unittest.IsolatedAsyncioTestCase):
         try:
             m.cached_rate=AsyncMock(side_effect=AssertionError('identity should not call providers'))
             for expr,total,code in [('100 تتر + 200 تتر','300','USDT'),('۲ سکه + ۳ سکه','5','EMAMI'),('0.123456 BTC + 0.000001 BTC','0.123457','BTC'),('200 دوج-100 دوج','100','DOGE'),('2 گرم طلا + 3 گرم طلا','5','GOLD18')]:
-                result=await calculate(m,expr)
+                result=await calculate(m,expr,include_local=False)
                 self.assertEqual((result['total'],result['target']),(total,code),expr)
             self.assertEqual(m.cached_rate.await_count,0)
         finally:await m.close()
@@ -457,3 +457,36 @@ class ExpandedMarketTests(unittest.IsolatedAsyncioTestCase):
             result=await calculate(m,'100 تتر + 200 تتر به تومان')
             self.assertEqual((result['total'],result['target']),('600','IRT'))
         finally:await m.close()
+
+
+class DualCurrencyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_same_asset_and_toman(self):
+        from assets.market_plus import calculate
+        from engine import Quote
+        from unittest.mock import AsyncMock
+        m=Market()
+        try:
+            m.cached_rate=AsyncMock(return_value=Quote(Decimal(300000),'fixture',100))
+            result=await calculate(m,'100 تتر + 200 تتر')
+            self.assertEqual((result['total'],result['target']),('300','USDT'))
+            self.assertEqual(result['local']['total'],'90,000,000')
+            m.cached_rate.assert_awaited_once_with('USDT','IRT')
+            m.cached_rate=AsyncMock(side_effect=ValueError('offline'))
+            result=await calculate(m,'2 سکه + 3 سکه')
+            self.assertEqual((result['total'],result['target']),('5','EMAMI'))
+            self.assertIsNone(result['local'])
+            self.assertTrue(result['local_requested'])
+            m.cached_rate.reset_mock()
+            result=await calculate(m,'100 تومان + 200 تومان')
+            self.assertEqual(result['total'],'300')
+            self.assertFalse(result['local_requested'])
+            m.cached_rate.assert_not_awaited()
+        finally:await m.close()
+
+class DashboardHDTests(unittest.TestCase):
+    def test_native_details_dimensions(self):
+        from assets.market_plus import native_dashboard_details
+        from PIL import Image
+        im=native_dashboard_details(Image.new('RGB',(1648,928),'#14100a'))
+        self.assertEqual(im.size,(1648,928))
+        self.assertEqual(im.getpixel((890,403)),(18,17,15))

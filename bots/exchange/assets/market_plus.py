@@ -7,7 +7,7 @@ from pathlib import Path
 from functools import lru_cache
 from io import BytesIO
 from datetime import datetime, timezone
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter, features
 from aiohttp import web
 from engine import parse, norm, fmt, ASSETS, COINS, FIAT, STARS_CODE, History, Request, with_chart_range, COUNTRY_ALIASES
 from babel.numbers import get_currency_name
@@ -54,7 +54,7 @@ def smart_parse(value):
         items.append((-1 if i and parts[i-1].strip()=='-' else 1,r.amount,r.base))
     return items,target or (items[0][2] if all(a==items[0][2] for _,_,a in items) else 'IRT')
 
-async def calculate(market,expression):
+async def calculate(market,expression,include_local=True):
     spec=smart_parse(expression)
     if spec is None:
         r=parse(expression)
@@ -71,8 +71,22 @@ async def calculate(market,expression):
         val=format(x,',f')
         return val.rstrip('0').rstrip('.') if '.' in val else val
     output=precise if same else fmt
+    approximate=any(any(x in q.source.lower() for x in ('estimate','reference','dated purchase')) for q in quotes)
+    local=None
+    if include_local and target!='IRT':
+        if target=='IRR':
+            local=dict(total=fmt(total/D(10)),target='IRT',approx=approximate,ts=None)
+        elif total==0:
+            local=dict(total='0',target='IRT',approx=approximate,ts=None)
+        else:
+            try:
+                local_quote=await asyncio.wait_for(market.cached_rate(target,'IRT'),1.8)
+                if local_quote.rate>0 and local_quote.rate.is_finite():
+                    local=dict(total=fmt(total*local_quote.rate),target='IRT',approx=approximate or any(x in local_quote.source.lower() for x in ('estimate','reference','dated purchase')),ts=local_quote.ts)
+            except Exception:
+                pass
     return {'total':output(total),'target':target,'terms':[{'sign':sign,'amount':precise(n),'asset':a,'value':output(v),'source':rates[a].source if a in rates else 'identity','ts':rates[a].ts if a in rates else None} for sign,n,a,v in values],
-            'approx':any(any(x in q.source.lower() for x in ('estimate','reference','dated purchase')) for q in quotes)}
+            'approx':approximate,'local':local,'local_requested':include_local and target!='IRT'}
 
 class FastMarket:
     def __init__(self,market,brand,art):
@@ -207,11 +221,70 @@ class FastMarket:
         for t in tasks:t.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
 
+
+def native_dashboard_details(im):
+    """Preserve the decorative artwork; replace blurred functional typography
+    and data surfaces with native-resolution drawing."""
+    im=im.filter(ImageFilter.UnsharpMask(radius=1.5,percent=125,threshold=3))
+    d=ImageDraw.Draw(im)
+    # The original scenery is not replaced by a synthetic enlargement.
+    def patch(box):
+        x0,y0,x1,y1=box
+        # Feather the edge of each replacement into the existing dark panel.
+        w,h=x1-x0,y1-y0
+        layer=Image.new('RGB',(w,h))
+        ld=ImageDraw.Draw(layer)
+        for y in range(h):
+            v=16+int(9*(1-y/max(1,h-1)))
+            ld.line((0,y,w,y),fill=(v+2,v+1,v))
+        mask=Image.new('L',(w,h));md=ImageDraw.Draw(mask)
+        md.rounded_rectangle((4,4,w-5,h-5),radius=10,fill=255)
+        im.paste(layer,(x0,y0),mask.filter(ImageFilter.GaussianBlur(2)))
+    def metallic(txt,x,y,size,rtl=False):
+        mask=Image.new('L',im.size);md=ImageDraw.Draw(mask)
+        kw={'direction':'rtl','language':'fa'} if rtl and features.check('raqm') else {}
+        md.text((x,y),txt,font=font(size,True),anchor='mm',fill=255,**kw)
+        shadow=Image.new('L',im.size);shadow.paste(mask,(0,3))
+        im.paste('#583811',(0,0,im.width,im.height),shadow)
+        bounds=mask.getbbox()
+        if bounds:
+            x0,y0,x1,y1=bounds;g=Image.new('RGB',(x1-x0,y1-y0));gd=ImageDraw.Draw(g)
+            for i in range(y1-y0):
+                f=i/max(1,y1-y0-1)
+                gd.line((0,i,g.width,i),fill=(int(255-62*f),int(241-97*f),int(199-125*f)))
+            im.paste(g,(x0,y0),mask.crop(bounds))
+    patch((250,38,535,158))
+    d.text((264,45),'Viper',font=font(48,True),fill='#fff5df')
+    d.text((264,98),'Exchange',font=font(43,True),fill='#fff5df')
+    patch((600,35,1405,160))
+    if features.check('raqm'):metallic('داشبورد وضعیت بازار',1003,98,63,True)
+    else:metallic('MARKET DASHBOARD',1003,98,55)
+    patch((748,178,1237,224))
+    d.text((991,202),'V I P E R   E X C H A N G E',font=font(23),fill='#e8d5b3',anchor='mm')
+    labels=[('BTC','بیت‌کوین'),('USDT','تتر'),('USD','دلار آمریکا'),('GOLD','طلا ۱۸ عیار'),('COIN','سکه امامی'),('BRENT','نفت برنت')]
+    for i,(code,label) in enumerate(labels):
+        x=743+(i%3)*297;y=255+(i//3)*245
+        # Keep the original coin, flag and commodity art to the left.
+        patch((x+122,y+13,x+277,y+103))
+        d.text((x+130,y+23),code,font=font(29,True),fill='#fff8eb')
+        if features.check('raqm'):
+            d.text((x+262,y+76),label,font=font(22),fill='#e2d4bd',anchor='rm',direction='rtl',language='fa')
+        d.line((x+130,y+105,x+262,y+105),fill='#8a6c3e',width=1)
+        d.rounded_rectangle((x+14,y+110,x+269,y+220),radius=13,fill='#12110f')
+    d.rounded_rectangle((347,272,715,319),radius=12,fill='#12110f')
+    d.rounded_rectangle((144,326,715,574),radius=12,fill='#12110f')
+    d.rounded_rectangle((173,612,715,730),radius=12,fill='#12110f')
+    patch((583,789,830,847))
+    d.text((705,818),'@viperping',font=font(35,True),fill='#fff6df',anchor='mm')
+    return im
+
+
 @lru_cache(maxsize=1)
 def bundled_dashboard():
     with Image.open(BUNDLED_DASHBOARD) as source:
+        if source.size==(1648,928):return source.convert('RGB')
         if source.size!=(824,464):raise ValueError('bundled dashboard dimensions')
-        return source.convert('RGB').resize((1648,928),Image.Resampling.LANCZOS)
+        return native_dashboard_details(source.convert('RGB').resize((1648,928),Image.Resampling.LANCZOS))
 
 def dashboard_base(art):
     if art.is_file():
@@ -272,7 +345,7 @@ def dashboard_image(rows,history,art):
     stamps=[q.ts for _,q in rows if q]
     stamp=datetime.fromtimestamp(min(stamps),timezone.utc).strftime('%d %b %H:%M UTC') if stamps else 'NO MARKET DATA'
     d.text((985,815),stamp,font=fit(d,stamp,275,21),fill=white,anchor='mm')
-    out=BytesIO();im.save(out,format='JPEG',quality=90);return out.getvalue()
+    out=BytesIO();im.save(out,format='JPEG',quality=97,subsampling=0);return out.getvalue()
 
 def verify_init_data(raw,token,now=None):
     if not raw or len(raw)>10000: raise ValueError('missing init data')

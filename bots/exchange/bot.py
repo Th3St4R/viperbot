@@ -1292,7 +1292,12 @@ async def send_calculation(m,expression):
         lines=['🧮 <b>ماشین حساب هوشمند ارز</b>','']
         for v in result['terms']:
             lines.append(f'{"➕" if v["sign"]>0 else "➖"} {esc(v["amount"])} {esc(v["asset"])} = <b>{esc(v["value"])}</b> {esc(result["target"])}')
-        lines.extend(['',f'💰 <b>{"≈ " if result["approx"] else ""}{esc(result["total"])} {esc(result["target"])}</b>'])
+        lines.extend(['',f'💰 <b>{"≈ " if result["approx"] else ""}{esc(result["total"])} {esc("toman" if result["target"]=="IRT" else result["target"])}</b>'])
+        local=result.get('local')
+        if local:
+            lines.append(f'💵 <b>{"≈ " if local["approx"] else ""}{esc(local["total"])} toman</b>')
+        elif result.get('local_requested'):
+            lines.append('💵 نرخ تومان فعلاً در دسترس نیست.')
         await m.reply('\n'.join(lines),parse_mode='HTML',reply_markup=menu([[('🧮 محاسبه جدید','plus:calc'),('بازگشت','w:market')]]) if m.chat.type=='private' else None)
     except Exception: await m.answer('⚠️ عبارت نامعتبر است یا نرخ معتبر موجود نیست.',reply_markup=menu([[('تلاش مجدد','plus:calc')]]))
 
@@ -1304,15 +1309,19 @@ async def plus_action(c:CallbackQuery,bot:Bot):
     if action=='plus:calc':
         await c.answer();set_flow(uid,'smart_calc')
         await m.answer('🧮 ماشین حساب هوشمند\n\n⌨️ عبارت دلخواهت رو بنویس:\n100 تتر + 200 تتر\n100 دلار + 20 تتر به تومان\n5 میلیون تومان چند گرم طلا میشه؟\n2 BTC - 500 USD به تومان',reply_markup=cancel_controls());return
-    if action=='plus:dash':
+    if action in ('plus:dash','plus:dashhd'):
         await c.answer('📊 دریافت داشبورد')
         if not allowed(uid):return
         try:
             rows,history,pic=await fast_market.dashboard_data()
             photo=fast_market.photo(pic)
             cap='📊 <b>Viper Exchange | وضعیت بازار</b>\n🕒 زمان و تغییرات بر اساس داده موجود هر منبع.\n🐍 @viperping'
-            sent=await m.answer_photo(photo or BufferedInputFile(pic,'viper-dashboard.jpg'),caption=cap,parse_mode='HTML',reply_markup=menu([[('🔄 تازه‌سازی','plus:dash'),('بازگشت','w:market')]]))
-            if sent.photo:fast_market.remember_photo(pic,sent.photo[-1].file_id)
+            controls=menu([[('🔄 تازه‌سازی','plus:dash'),('💎 فایل HD','plus:dashhd')],[('بازگشت','w:market')]])
+            if action=='plus:dashhd':
+                await m.answer_document(BufferedInputFile(pic,'viper-dashboard-HD.jpg'),caption=cap,parse_mode='HTML',reply_markup=controls)
+            else:
+                sent=await m.answer_photo(photo or BufferedInputFile(pic,'viper-dashboard.jpg'),caption=cap,parse_mode='HTML',reply_markup=controls)
+                if sent.photo:fast_market.remember_photo(pic,sent.photo[-1].file_id)
         except Exception:await m.answer('⚠️ داشبورد فعلاً در دسترس نیست.')
         return
     if uid!=ADMIN or not is_admin_private(m): await c.answer('دسترسی غیرمجاز',show_alert=True);return
