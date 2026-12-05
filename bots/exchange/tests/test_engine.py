@@ -423,7 +423,10 @@ class BundledDashboardTests(unittest.TestCase):
 class ExpandedMarketTests(unittest.IsolatedAsyncioTestCase):
     def test_expanded_aliases(self):
         for name,code in [('اتر','ETH'),('دوج','DOGE'),('ترون','TRX'),('هایپر لیکویید','HYPE'),('تتر طلا','XAUT'),('پکس گلد','PAXG'),('دلار سنگاپور','SGD'),('ژاپن','JPY'),('وون کره جنوبی','KRW'),('منات آذربایجان','AZN'),('پزو آرژانتین','ARS'),('درهم مراکش','MAD'),('روپیه پاکستان','PKR'),('کرون سوئد','SEK')]:
-            self.assertEqual(parse(name).base,code,name)
+            with self.subTest(name=name,code=code):
+                result=parse(name)
+                self.assertIsNotNone(result,name)
+                self.assertEqual(result.base,code,name)
         self.assertEqual(parse('۱۰۰ تتر درهم امارات').target,'AED')
     async def test_same_asset_no_network(self):
         from assets.market_plus import calculate

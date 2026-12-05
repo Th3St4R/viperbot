@@ -48,7 +48,7 @@ COINS.update({
  'MATIC': ('matic-network','ماتیک'),
  'VET': ('vechain','وی چین|ویچین'),
  'INJ': ('injective-protocol','اینجکتیو|اینجکتیو پروتکل'),
- 'SEI': ('sei-network','سی|سی نتورک'),
+ 'SEI': ('sei-network','سی کوین|سی نتورک'),
  'RENDER': ('render-token','رندر'),
  'FET': ('fetch-ai','فچ ای آی|فچ'),
  'GRT': ('the-graph','گراف|د گراف'),
@@ -69,7 +69,7 @@ COINS.update({
  'XAUT': ('tether-gold','تتر گلد|تتر طلا'),
  'WLD': ('worldcoin-wld','ورلد کوین|ورد کوین'),
  'JUP': ('jupiter-exchange-solana','ژوپیتر|جوپیتر'),
- 'BONK': ('bonk','بانک|بونک'),
+ 'BONK': ('bonk','بونک|بانک کوین'),
  'WIF': ('dogwifcoin','داگ ویف هت|ویف'),
  'FLOKI': ('floki','فلوکی'),
  'BRETT': ('brett','برت'),
@@ -100,7 +100,6 @@ COINS.update({
  'S': ('sonic-3','سونیک'),
 })
 
-CORE_COIN_IDS=tuple(sorted({cid for cid,_ in COINS.values()}))
 FIAT = set(list_currencies()) | {'IRT'}
 # Keep fiat ISO identifiers authoritative in ambiguous ticker cases.
 for _code in tuple(COINS):
@@ -150,6 +149,8 @@ COUNTRY_ALIASES={
  'MNT':'مغولستان|توگریک','MVR':'مالدیو|روفیه','BND':'برونئی|دلار برونئی',
 }
 
+# Explicit country identifiers must work independently of the installed CLDR version.
+FIAT.update(COUNTRY_ALIASES)
 # Native units, not approximations of the intrinsic gold content of a coin.
 IRAN_FEED = 'https://raw.githubusercontent.com/iran-market/iran-market.github.io/main/data/'
 ASSETS = {
@@ -187,12 +188,13 @@ for code in sorted(FIAT):
     alias(code,[get_currency_name(code,locale='fa'),get_currency_name(code,locale='en')])
 for code in FIAT: ALIASES[norm(code)]=code
 for code,(cid,names) in COINS.items():
-    alias(code,[code,cid,*names.split('|')])
+    alias(code,[code,cid])
+    for name in names.split('|'):
+        if name: ALIASES[norm(name)]=code
 for code,names in {'IRT':'تومان|تومن|تومن ایران|toman','IRR':'ریال|ریال ایران','USD':'دلار|دلار آمریکا|دلار امریکا','EUR':'یورو','GBP':'پوند|پوند انگلیس','AED':'درهم|درهم امارات','SAR':'ریال عربستان|ریال سعودی','TRY':'لیر|لیر ترکیه','RUB':'روبل|روبل روسیه','CNY':'یوان|یوان چین','JPY':'ین|ین ژاپن','INR':'روپیه هند','AFN':'افغانی','CAD':'دلار کانادا','AUD':'دلار استرالیا','CHF':'فرانک سوئیس','KWD':'دینار کویت','IQD':'دینار عراق','QAR':'ریال قطر','OMR':'ریال عمان','BHD':'دینار بحرین'}.items():
     for n in names.split('|'): ALIASES[norm(n)]=code
 for code,names in COUNTRY_ALIASES.items():
-    if code in FIAT:
-        for name in names.split('|'): ALIASES[norm(name)]=code
+    for name in names.split('|'): ALIASES[norm(name)]=code
 for code,(_,name,aliases,_,_) in ASSETS.items():
     for value in [code,name,*aliases.split('|')]:
         ALIASES[norm(value)]=code
