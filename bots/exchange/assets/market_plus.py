@@ -1,14 +1,14 @@
 """Fast market snapshots, safe arithmetic, live dashboard and Telegram Mini App."""
 import asyncio, time, re, json, hmac, hashlib, os
 from collections import OrderedDict
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from urllib.parse import parse_qsl
 from pathlib import Path
 from io import BytesIO
 from datetime import datetime, timezone
 from PIL import Image, ImageDraw
 from aiohttp import web
-from engine import parse, norm, fmt, ASSETS, COINS, History, Request, with_chart_range
+from engine import parse, norm, fmt, ASSETS, COINS, FIAT, STARS_CODE, History, Request, with_chart_range
 from renderer import render, font, fit, blank_card, card_key
 
 D=Decimal
@@ -70,14 +70,17 @@ class FastMarket:
         self.market=market; self.brand=brand; self.art=Path(art)
         self.ready=OrderedDict(); self.pending={}; self.hist=OrderedDict(); self.hist_tasks={}; self.files=OrderedDict()
         self.render_sem=asyncio.Semaphore(2); self.dashboard=None; self.dash_lock=asyncio.Lock()
-        self.metrics={'hit':0,'miss':0,'file_hit':0}
+        self.metrics={'hit':0,'miss':0,'file_hit':0}; self.secondary=set(); self.generation=0
     def ttl(self): return max(5,min(60,self.market.quote_ttl))
     def fresh(self,k):
         hit=self.ready.get(k)
         if hit and time.monotonic()-hit[0]<self.ttl() and hit[2]==self.brand():
             self.ready.move_to_end(k); return hit[1]
     def clear(self):
+        self.generation+=1
         self.ready.clear(); self.hist.clear(); self.files.clear(); self.dashboard=None
+        for task in list(self.pending.values())+list(self.hist_tasks.values())+list(self.secondary): task.cancel()
+        self.pending.clear(); self.hist_tasks.clear(); self.secondary.clear()
     def photo(self,pic):
         key=hashlib.sha256(pic).digest()
         if key in self.files:
@@ -100,30 +103,42 @@ class FastMarket:
             task=asyncio.create_task(fetch()); self.hist_tasks[k]=task
             task.add_done_callback(lambda _:self.hist_tasks.pop(k,None))
         return History()
+    def flight(self,k):
+        if k not in self.pending:
+            if len(self.pending)>=48: raise ValueError('market busy')
+            task=asyncio.create_task(self.build(k));self.pending[k]=task
+            def done(t):
+                if self.pending.get(k) is t:self.pending.pop(k,None)
+                if not t.cancelled():t.exception()
+            task.add_done_callback(done)
+        return self.pending[k]
     async def get(self,req):
         k=(req.base,req.target)
         hit=self.fresh(k)
         if hit:
             self.metrics['hit']+=1; return hit
         self.metrics['miss']+=1
-        if k not in self.pending:
-            if len(self.pending)>=48: raise ValueError('market busy')
-            task=asyncio.create_task(self.build(k)); self.pending[k]=task
-            task.add_done_callback(lambda t:(self.pending.pop(k,None),t.exception() if not t.cancelled() else None))
-        return await asyncio.shield(self.pending[k])
+        return await asyncio.shield(self.flight(k))
+    async def prime(self,k):
+        old=self.ready.get(k)
+        if old and time.monotonic()-old[0]<self.ttl()*.65 and old[2]==self.brand():return
+        await asyncio.shield(self.flight(k))
     async def build(self,k):
+        generation=self.generation
         a,b=k; target=b or native(a); extra=[]
         other='IRT' if target=='USD' else 'USD'
-        # Main rate never waits for optional history. Secondary request is concurrent.
-        second=asyncio.create_task(self.market.cached_rate(a,other)) if b is None and a!='USD' else None
-        try:
-            q=await asyncio.wait_for(self.market.cached_rate(a,target),8)
-            if second:
-                try: extra=[(other,await asyncio.wait_for(second,.22))]
-                except Exception: pass
-        finally:
-            if second and not second.done(): second.cancel()
-            if second: await asyncio.gather(second,return_exceptions=True)
+        # Keep a slow secondary lookup running to warm its own rate cache.
+        second=None
+        if b is None and a!='USD' and len(self.secondary)<32:
+            second=asyncio.create_task(asyncio.wait_for(self.market.cached_rate(a,other),7));self.secondary.add(second)
+            def done(t):
+                self.secondary.discard(t)
+                if not t.cancelled():t.exception()
+            second.add_done_callback(done)
+        q=await asyncio.wait_for(self.market.cached_rate(a,target),8)
+        if second:
+            try:extra=[(other,await asyncio.wait_for(asyncio.shield(second),.30))]
+            except Exception:pass
         h=await self.history(a,target,q); q=with_chart_range(q,h)
         it,iq,ih=target,q,h
         if extra:
@@ -132,7 +147,9 @@ class FastMarket:
         brand=self.brand()
         async with self.render_sem:
             pic=await asyncio.to_thread(render,a,it,iq,ih,brand)
-        data=(target,q,tuple(extra),pic); self.ready[k]=(time.monotonic(),data,brand); self.ready.move_to_end(k)
+        data=(target,q,tuple(extra),pic)
+        if generation!=self.generation:raise ValueError('settings changed')
+        self.ready[k]=(time.monotonic(),data,brand); self.ready.move_to_end(k)
         while len(self.ready)>96: self.ready.popitem(last=False)
         return data
     async def warm(self,enabled):
@@ -140,11 +157,9 @@ class FastMarket:
         while True:
             if enabled():
                 keys=[(a,None) for a in HOT]+list(DASH_PAIRS)
-                for i in range(0,len(keys),4):
-                    await asyncio.gather(*(self.get(Request(D(1),a,b)) for a,b in keys[i:i+4]),return_exceptions=True)
-                try: await self.dashboard_data()
-                except Exception: pass
-            await asyncio.sleep(4)
+                # Independent refreshes: a slow market must not postpone other keys.
+                await asyncio.gather(*(self.prime(k) for k in keys),self.dashboard_data(),return_exceptions=True)
+            await asyncio.sleep(2)
     async def dashboard_data(self):
         old=self.dashboard
         if old and time.monotonic()-old[0]<self.ttl(): return old[1:]
@@ -161,7 +176,7 @@ class FastMarket:
             self.dashboard=(time.monotonic(),rows,history,pic)
             return rows,history,pic
     async def close(self):
-        tasks=list(self.pending.values())+list(self.hist_tasks.values())
+        tasks=list(self.pending.values())+list(self.hist_tasks.values())+list(self.secondary)
         for t in tasks:t.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
 
@@ -263,13 +278,69 @@ async def start_web(fast,db,token,setting,admin):
             if not isinstance(expr,str) or len(expr)>240:raise ValueError()
             return response(await calculate(fast.market,expr))
         except Exception:return web.json_response({'error':'عبارت نامعتبر یا نرخ در دسترس نیست.'},status=400)
+    def validated_code(v):
+        if not isinstance(v,str) or len(v)>80:raise ValueError('asset')
+        r=parse(v)
+        if not r or r.amount!=1 or r.target:raise ValueError('asset')
+        return r.base
+    def amount(v,zero=False):
+        if not isinstance(v,str) or len(v)>64:raise ValueError('amount')
+        x=D(norm(v).replace(',',''))
+        if not x.is_finite() or x<0 or (not zero and x==0) or x>D('1e18'):raise ValueError('amount')
+        return str(x)
     async def personal(request):
         uid=auth(request)
         favorites=db.execute('SELECT base,target FROM favorites WHERE uid=? ORDER BY base',(uid,)).fetchall()
-        alerts=db.execute('SELECT base,target,direction,threshold FROM alerts WHERE uid=? AND active=1',(uid,)).fetchall()
+        alerts=db.execute('SELECT id,base,target,direction,threshold FROM alerts WHERE uid=? AND active=1',(uid,)).fetchall()
         holdings=db.execute('SELECT base,amount,cost FROM holdings WHERE uid=?',(uid,)).fetchall()
-        return response({'favorites':favorites,'alerts':alerts,'holdings':holdings})
-    app.router.add_get('/',page);app.router.add_get('/api/market',dashboard);app.router.add_post('/api/calc',calc);app.router.add_get('/api/personal',personal)
+        async def val(row):
+            a,n,c=row
+            try:
+                q=await asyncio.wait_for(fast.market.cached_rate(a,'IRT'),4)
+                value=D(n)*q.rate
+                return dict(asset=a,amount=n,cost=c,value=fmt(value),profit=fmt(value-D(c)),ts=q.ts)
+            except Exception:return dict(asset=a,amount=n,cost=c,value=None,profit=None,ts=None)
+        return response({'favorites':favorites,'alerts':alerts,'holdings':await asyncio.gather(*(val(r) for r in holdings))})
+    async def personal_write(request):
+        uid=auth(request)
+        try:
+            d=await request.json(); action=d['action']
+            with db:
+                if action=='favadd':
+                    a,b=validated_code(d['base']),validated_code(d['target'])
+                    if db.execute('SELECT count(*) FROM favorites WHERE uid=?',(uid,)).fetchone()[0]>=20:raise ValueError()
+                    db.execute('INSERT OR IGNORE INTO favorites VALUES (?,?,?)',(uid,a,b))
+                elif action=='favdel':
+                    db.execute('DELETE FROM favorites WHERE uid=? AND base=? AND target=?',(uid,validated_code(d['base']),validated_code(d['target'])))
+                elif action=='alertadd':
+                    a,b=validated_code(d['base']),validated_code(d['target'])
+                    direction=d['direction'];threshold=amount(d['threshold'])
+                    if direction not in ('>','<') or STARS_CODE in (a,b):raise ValueError()
+                    if db.execute('SELECT count(*) FROM alerts WHERE uid=? AND active=1',(uid,)).fetchone()[0]>=20 or db.execute('SELECT count(*) FROM alerts WHERE active=1').fetchone()[0]>=500:raise ValueError()
+                    db.execute('INSERT INTO alerts(uid,base,target,direction,threshold) VALUES (?,?,?,?,?)',(uid,a,b,direction,threshold))
+                elif action=='alertdel':
+                    if type(d['id']) is not int:raise ValueError()
+                    db.execute('DELETE FROM alerts WHERE uid=? AND id=?',(uid,d['id']))
+                elif action=='holding':
+                    a=validated_code(d['base']);n=amount(d['amount']);cost=amount(d['cost'],True)
+                    if db.execute('SELECT count(*) FROM holdings WHERE uid=?',(uid,)).fetchone()[0]>=30 and not db.execute('SELECT 1 FROM holdings WHERE uid=? AND base=?',(uid,a)).fetchone():raise ValueError()
+                    db.execute('INSERT OR REPLACE INTO holdings VALUES (?,?,?,?)',(uid,a,n,cost))
+                elif action=='holdingdel':
+                    db.execute('DELETE FROM holdings WHERE uid=? AND base=?',(uid,validated_code(d['base'])))
+                else:raise ValueError()
+            return response({'ok':True})
+        except (ValueError,TypeError,KeyError,InvalidOperation,OverflowError):
+            return web.json_response({'error':'ورودی نامعتبر یا سقف ثبت‌ها.'},status=400)
+    async def art_icon(request):
+        coords={'BTC':(772,274,858,359),'USDT':(1069,274,1158,359),'USD':(1365,274,1455,359),
+                'GOLD18':(766,525,862,604),'EMAMI':(1069,517,1159,607),'BRENT':(1369,516,1458,605),'brand':(72,40,520,155)}
+        box=coords.get(request.match_info['name'])
+        if not box or not fast.art.is_file():raise web.HTTPNotFound()
+        def crop():
+            with Image.open(fast.art) as source:
+                im=source.crop(box);out=BytesIO();im.save(out,format='JPEG',quality=92);return out.getvalue()
+        return web.Response(body=await asyncio.to_thread(crop),content_type='image/jpeg',headers={'Cache-Control':'public,max-age=3600'})
+    app.router.add_get('/',page);app.router.add_get('/api/market',dashboard);app.router.add_post('/api/calc',calc);app.router.add_get('/api/personal',personal);app.router.add_post('/api/personal',personal_write);app.router.add_get('/art/{name}',art_icon)
     runner=web.AppRunner(app,access_log=None);await runner.setup()
     try: await web.TCPSite(runner,'127.0.0.1',int(os.getenv('MINIAPP_PORT','8765'))).start()
     except Exception:await runner.cleanup();raise

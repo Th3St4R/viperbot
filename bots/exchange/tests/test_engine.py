@@ -366,3 +366,28 @@ class MarketPlusTests(unittest.IsolatedAsyncioTestCase):
         from io import BytesIO
         im=Image.open(BytesIO(dashboard_image([(p,None) for p in DASH_PAIRS],History(),Path('/nonexistent'))))
         self.assertEqual(im.size,(1648,928))
+
+
+class FastCacheTests(unittest.IsolatedAsyncioTestCase):
+    async def test_hot_requests_singleflight_and_file_id(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        from assets.market_plus import FastMarket
+        from engine import Quote, Request, History
+        m=Market()
+        try:
+            m.cached_rate=AsyncMock(return_value=Quote(Decimal(100),'fixture',100))
+            m.chart=AsyncMock(return_value=History())
+            f=FastMarket(m,lambda:'Viper','/tmp/nonexistent-art.jpg')
+            req=Request(Decimal(1),'BTC','USD')
+            with patch('assets.market_plus.render',return_value=b'image') as renderer:
+                a,b=await asyncio.gather(f.get(req),f.get(req))
+                self.assertEqual(a,b);self.assertEqual(renderer.call_count,1)
+                self.assertEqual(m.cached_rate.await_count,1)
+                for _ in range(20):self.assertEqual(await f.get(req),a)
+                self.assertEqual(renderer.call_count,1)
+                f.remember_photo(a[3],'telegram-file')
+                self.assertEqual(f.photo(a[3]),'telegram-file')
+                self.assertIsNone(f.photo(b'changed-image'))
+            await f.close()
+        finally:await m.close()

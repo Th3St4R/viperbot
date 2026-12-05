@@ -1399,21 +1399,24 @@ async def refresh(c:CallbackQuery,bot:Bot):
     try:
         req=item[0]; target,q,extra,pic=await produce(req); me=await bot.me()
         try:
-            await c.message.edit_media(InputMediaPhoto(media=BufferedInputFile(pic,'rate.jpg'),caption=caption(req,target,q,extra),parse_mode='HTML'),reply_markup=keyboard(c.data[2:],me.username))
-        except TelegramBadRequest:
-            await c.message.edit_media(InputMediaPhoto(media=BufferedInputFile(pic,'rate.jpg'),caption=caption(req,target,q,extra,False),parse_mode='HTML'),reply_markup=keyboard(c.data[2:],me.username,False))
+            result=await c.message.edit_media(InputMediaPhoto(media=fast_market.photo(pic) or BufferedInputFile(pic,'rate.jpg'),caption=caption(req,target,q,extra),parse_mode='HTML'),reply_markup=keyboard(c.data[2:],me.username))
+        except TelegramBadRequest as exc:
+            if 'message is not modified' in str(exc).lower():return
+            result=await c.message.edit_media(InputMediaPhoto(media=BufferedInputFile(pic,'rate.jpg'),caption=caption(req,target,q,extra,False),parse_mode='HTML'),reply_markup=keyboard(c.data[2:],me.username,False))
+        if isinstance(result,Message) and result.photo:fast_market.remember_photo(pic,result.photo[-1].file_id)
     except Exception as e: logging.warning('Refresh failed: %s',type(e).__name__)
 @dp.inline_query()
 async def inline(i:InlineQuery):
     req=parse(i.query)
     if not req or not allowed(i.from_user.id): await i.answer([],cache_time=1,is_personal=True); return
     try:
-        cached=photo_cache.get((req.base,req.target))
-        if cached and time.monotonic()-cached[0]<min(12,market.quote_ttl):
-            _,file_id,target,q,extra=cached
-            result=InlineQueryResultCachedPhoto(id=hashlib.sha256((i.query+'photo').encode()).hexdigest()[:32],photo_file_id=file_id,caption=caption(req,target,q,extra,False),parse_mode='HTML')
-            await i.answer([result],cache_time=1,is_personal=True); return
-        target,q,extra=await snapshot(req)
+        cached=fast_market.fresh((req.base,req.target))
+        if cached:
+            target,q,extra,pic=cached;file_id=fast_market.photo(pic)
+            if file_id:
+                result=InlineQueryResultCachedPhoto(id=hashlib.sha256((i.query+'photo').encode()).hexdigest()[:32],photo_file_id=file_id,caption=caption(req,target,q,extra,False),parse_mode='HTML')
+                await i.answer([result],cache_time=1,is_personal=True);return
+        else:target,q,extra=await snapshot(req)
         await i.answer([InlineQueryResultArticle(id=hashlib.sha256(i.query.encode()).hexdigest()[:32],title=html.unescape(re.sub(r'<[^>]*>','',tmpl('inline_title',dict(amount=fmt(req.amount),asset=esc(req.base),price=fmt(req.amount*q.rate),unit=esc(target)),False)))[:256],input_message_content=InputTextMessageContent(message_text=caption(req,target,q,extra,False),parse_mode='HTML'))],cache_time=10,is_personal=True)
     except Exception: await i.answer([],cache_time=1,is_personal=True)
 async def catalog_loop():
