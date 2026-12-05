@@ -9,13 +9,14 @@ from io import BytesIO
 from datetime import datetime, timezone
 from PIL import Image, ImageDraw
 from aiohttp import web
-from engine import parse, norm, fmt, ASSETS, COINS, FIAT, STARS_CODE, History, Request, with_chart_range
+from engine import parse, norm, fmt, ASSETS, COINS, FIAT, STARS_CODE, History, Request, with_chart_range, COUNTRY_ALIASES
+from babel.numbers import get_currency_name
 from renderer import render, font, fit, blank_card, card_key
 
 D=Decimal
 BUNDLED_DASHBOARD=Path(__file__).with_name('dashboard-template.webp')
 DASH_PAIRS=(('BTC','USD'),('USDT','IRT'),('USD','IRT'),('GOLD18','IRT'),('EMAMI','IRT'),('BRENT','USD'))
-HOT=('BTC','USDT','USD','EUR','ETH','TON','SOL','GOLD18','EMAMI','BRENT')
+HOT=('BTC','USDT','USD','EUR','ETH','TON','SOL','DOGE','TRX','GOLD18','EMAMI','BRENT')
 def native(base): return 'USD' if base in ASSETS and ASSETS[base][3]=='USD' else 'IRT'
 def smart_parse(value):
     s=norm(value)
@@ -25,7 +26,8 @@ def smart_parse(value):
     s=re.sub(r'\s+(?:به علاوه|بعلاوه|جمع با)\s+',' + ',s)
     s=re.sub(r'\s+(?:منهای|منها)\s+',' - ',s)
     # Minus inside a hyphenated coin name is not an operator.
-    s=re.sub(r'(?<=\s)[−–](?=\s)','-',s)
+    s=re.sub(r'[−–]','-',s)
+    s=re.sub(r'(?<=[a-z\u0600-\u06ff])\s*-\s*(?=\d+(?:\.\d+)?\s*[a-z\u0600-\u06ff])',' - ',s)
     target=None
     m=re.search(r'\s+(?:به|to|معادل|→)\s+(.+)$',s)
     if m:
@@ -50,7 +52,7 @@ def smart_parse(value):
         r=parse(parts[i].strip())
         if not r or (r.target and (i!=len(parts)-1 or r.target!=target)): raise ValueError('invalid term')
         items.append((-1 if i and parts[i-1].strip()=='-' else 1,r.amount,r.base))
-    return items,target or 'IRT'
+    return items,target or (items[0][2] if all(a==items[0][2] for _,_,a in items) else 'IRT')
 
 async def calculate(market,expression):
     spec=smart_parse(expression)
@@ -59,12 +61,17 @@ async def calculate(market,expression):
         if not r: raise ValueError('invalid conversion')
         spec=([(1,r.amount,r.base)],r.target or native(r.base))
     items,target=spec
-    unique=list(dict.fromkeys(a for _,_,a in items))
+    same=all(a==target for _,_,a in items)
+    unique=list(dict.fromkeys(a for _,_,a in items if a!=target))
     quotes=await asyncio.gather(*(asyncio.wait_for(market.cached_rate(a,target),7) for a in unique))
     rates=dict(zip(unique,quotes))
-    values=[(sign,amount,a,amount*rates[a].rate) for sign,amount,a in items]
+    values=[(sign,amount,a,amount*rates[a].rate if a in rates else amount) for sign,amount,a in items]
     total=sum((sign*v for sign,_,_,v in values),D(0))
-    return {'total':fmt(total),'target':target,'terms':[{'sign':sign,'amount':fmt(n),'asset':a,'value':fmt(v),'source':rates[a].source,'ts':rates[a].ts} for sign,n,a,v in values],
+    def precise(x):
+        val=format(x,',f')
+        return val.rstrip('0').rstrip('.') if '.' in val else val
+    output=precise if same else fmt
+    return {'total':output(total),'target':target,'terms':[{'sign':sign,'amount':precise(n),'asset':a,'value':output(v),'source':rates[a].source if a in rates else 'identity','ts':rates[a].ts if a in rates else None} for sign,n,a,v in values],
             'approx':any(any(x in q.source.lower() for x in ('estimate','reference','dated purchase')) for q in quotes)}
 
 class FastMarket:
@@ -302,6 +309,31 @@ async def start_web(fast,db,token,setting,admin):
         auth(request); rows,history,_=await fast.dashboard_data()
         return response({'rows':[{'asset':a,'target':b,'price':fmt(q.rate) if q else None,'change':q.change if q else None,'ts':q.ts if q else None,'source':q.source if q else None} for (a,b),q in rows],
           'candles':[{'t':c.ts,'o':float(c.open),'h':float(c.high),'l':float(c.low),'c':float(c.close)} for c in history.candles[-48:]],'interval':history.interval,'chartSource':history.source})
+    async def health(request):
+        return response({'status':'ok','service':'viper-exchange'})
+    async def catalog(request):
+        auth(request)
+        query=norm(request.query.get('q',''))[:80]
+        kind=request.query.get('kind','all')
+        rows=[]
+        if kind in ('all','crypto'):
+            for code,(cid,names) in sorted(COINS.items()):
+                label=names.split('|')[0] or cid.replace('-',' ')
+                if not query or query in norm(code+' '+cid+' '+names):
+                    rows.append({'code':code,'label':label,'kind':'crypto'})
+        if kind in ('all','fiat'):
+            for code in sorted(FIAT):
+                label='تومان' if code=='IRT' else get_currency_name(code,locale='fa')
+                if not query or query in norm(code+' '+label+' '+COUNTRY_ALIASES.get(code,'')):
+                    rows.append({'code':code,'label':label,'kind':'fiat'})
+        if kind in ('all','asset'):
+            for code,(_,label,names,_,_) in sorted(ASSETS.items()):
+                if not query or query in norm(code+' '+label+' '+names):
+                    rows.append({'code':code,'label':names.split('|')[0],'kind':'asset'})
+        rows.sort(key=lambda x:(not norm(x['code']).startswith(query),x['code']))
+        try: offset=max(0,min(100000,int(request.query.get('offset','0'))))
+        except ValueError: offset=0
+        return response({'rows':rows[offset:offset+60],'total':len(rows),'next':offset+60 if offset+60<len(rows) else None})
     async def calc(request):
         auth(request)
         try:
@@ -374,7 +406,7 @@ async def start_web(fast,db,token,setting,admin):
         data=await asyncio.to_thread(crop)
         if data is None:raise web.HTTPNotFound()
         return web.Response(body=data,content_type='image/jpeg',headers={'Cache-Control':'public,max-age=300'})
-    app.router.add_get('/',page);app.router.add_get('/api/market',dashboard);app.router.add_post('/api/calc',calc);app.router.add_get('/api/personal',personal);app.router.add_post('/api/personal',personal_write);app.router.add_get('/art/{name}',art_icon)
+    app.router.add_get('/',page);app.router.add_get('/healthz',health);app.router.add_get('/api/catalog',catalog);app.router.add_get('/api/market',dashboard);app.router.add_post('/api/calc',calc);app.router.add_get('/api/personal',personal);app.router.add_post('/api/personal',personal_write);app.router.add_get('/art/{name}',art_icon)
     runner=web.AppRunner(app,access_log=None);await runner.setup()
     try: await web.TCPSite(runner,'127.0.0.1',int(os.getenv('MINIAPP_PORT','8765'))).start()
     except Exception:await runner.cleanup();raise

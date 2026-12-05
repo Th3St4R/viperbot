@@ -19,7 +19,137 @@ COINS = {
  'AVAX': ('avalanche-2','آوالانچ'), 'SUI': ('sui','سویی'),
  'LINK': ('chainlink','چین لینک'), 'DAI': ('dai','دای'),
 }
+# Important currencies are available before dynamic catalog discovery.
+COINS.update({
+ 'ETH': ('ethereum','اتریوم|اتر|ایتریوم'),
+ 'TRX': ('tron','ترون|ترکس|تی آر ایکس'),
+ 'SOL': ('solana','سولانا|سول'),
+ 'TON': ('the-open-network','تون|تون کوین|تن کوین'),
+ 'BNB': ('binancecoin','بایننس کوین|بی ان بی'),
+ 'XRP': ('ripple','ریپل|ایکس آر پی'),
+ 'ADA': ('cardano','کاردانو|آدا'),
+ 'SHIB': ('shiba-inu','شیبا|شیبا اینو'),
+ 'XLM': ('stellar','استلار|استلار لومن'),
+ 'HBAR': ('hedera-hashgraph','هدرا|هبار'),
+ 'HYPE': ('hyperliquid','هایپر لیکویید|هایپرلیکوئید'),
+ 'TRUMP': ('official-trump','ترامپ|ترامپ رسمی'),
+ 'NEAR': ('near','نیر|نیر پروتکل'),
+ 'UNI': ('uniswap','یونی سواپ|یونیسواپ'),
+ 'ATOM': ('cosmos','کازماس|اتم|کاسموس'),
+ 'APT': ('aptos','اپتوس|آپتوس'),
+ 'ARB': ('arbitrum','آربیتروم|اربیتروم'),
+ 'OP': ('optimism','آپتیمیزم|اپتیمیزم'),
+ 'AAVE': ('aave','آوه|اوه'),
+ 'ETC': ('ethereum-classic','اتریوم کلاسیک'),
+ 'FIL': ('filecoin','فایل کوین'),
+ 'ICP': ('internet-computer','اینترنت کامپیوتر|آی سی پی'),
+ 'ALGO': ('algorand','الگوراند'),
+ 'POL': ('polygon-ecosystem-token','پالیگان|پول پالیگان'),
+ 'MATIC': ('matic-network','ماتیک'),
+ 'VET': ('vechain','وی چین|ویچین'),
+ 'INJ': ('injective-protocol','اینجکتیو|اینجکتیو پروتکل'),
+ 'SEI': ('sei-network','سی|سی نتورک'),
+ 'RENDER': ('render-token','رندر'),
+ 'FET': ('fetch-ai','فچ ای آی|فچ'),
+ 'GRT': ('the-graph','گراف|د گراف'),
+ 'QNT': ('quant-network','کوانت'),
+ 'IMX': ('immutable-x','ایمیوتبل ایکس|ایمیوتبل'),
+ 'STX': ('blockstack','استکس'),
+ 'TAO': ('bittensor','بیت تنسور|تائو'),
+ 'KAS': ('kaspa','کاسپا'),
+ 'RUNE': ('thorchain','رون|تورچین'),
+ 'CRV': ('curve-dao-token','کرو'),
+ 'LDO': ('lido-dao','لیدو'),
+ 'ENA': ('ethena','اتنا'),
+ 'USDE': ('ethena-usde','یو اس دی ای|اتنا دلار'),
+ 'PYUSD': ('paypal-usd','دلار پی پال|پی پال یو اس دی'),
+ 'TUSD': ('true-usd','ترو یو اس دی'),
+ 'FDUSD': ('first-digital-usd','فرست دیجیتال دلار'),
+ 'PAXG': ('pax-gold','پکس گلد'),
+ 'XAUT': ('tether-gold','تتر گلد|تتر طلا'),
+ 'WLD': ('worldcoin-wld','ورلد کوین|ورد کوین'),
+ 'JUP': ('jupiter-exchange-solana','ژوپیتر|جوپیتر'),
+ 'BONK': ('bonk','بانک|بونک'),
+ 'WIF': ('dogwifcoin','داگ ویف هت|ویف'),
+ 'FLOKI': ('floki','فلوکی'),
+ 'BRETT': ('brett','برت'),
+ 'MEME': ('memecoin-2','میم کوین'),
+ 'DOGS': ('dogs-2','داگز|داگس'),
+ 'HMSTR': ('hamster-kombat','همستر|همستر کامبت'),
+ 'CATI': ('catizen','کتیزن|کتی زن'),
+ 'BOME': ('book-of-meme','بوک آف میم'),
+ 'CAKE': ('pancakeswap-token','پنکیک سواپ|کیک'),
+ 'PENDLE': ('pendle','پندل'),
+ 'MKR': ('maker','میکر'),
+ 'SKY': ('sky','اسکای'),
+ 'COMP': ('compound-governance-token','کامپاند'),
+ 'SNX': ('havven','سینتتیکس'),
+ 'ZEC': ('zcash','زی کش|زد کش'),
+ 'DASH': ('dash','دش'),
+ 'EOS': ('eos','ایاس'),
+ 'IOTA': ('iota','آیوتا'),
+ 'XTZ': ('tezos','تزوس'),
+ 'THETA': ('theta-token','تتا'),
+ 'SAND': ('the-sandbox','سندباکس|سند باکس'),
+ 'MANA': ('decentraland','مانا|دیسنترالند'),
+ 'AXS': ('axie-infinity','اکسی اینفینیتی|اکسی'),
+ 'CHZ': ('chiliz','چیلیز'),
+ 'ENS': ('ethereum-name-service','ای ان اس'),
+ 'ONDO': ('ondo-finance','اوندو|اندو'),
+ 'PENGU': ('pudgy-penguins','پنگو'),
+ 'S': ('sonic-3','سونیک'),
+})
+
+CORE_COIN_IDS=tuple(sorted({cid for cid,_ in COINS.values()}))
 FIAT = set(list_currencies()) | {'IRT'}
+# Keep fiat ISO identifiers authoritative in ambiguous ticker cases.
+for _code in tuple(COINS):
+    if _code in FIAT: del COINS[_code]
+CORE_COIN_IDS=tuple(sorted({cid for cid,_ in COINS.values()}))
+COUNTRY_ALIASES={
+ 'USD':'آمریکا|ایالات متحده|دلار ایالات متحده|دلار آمریکایی',
+ 'EUR':'اروپا|اتحادیه اروپا|یورو اروپا',
+ 'GBP':'انگلیس|بریتانیا|پوند بریتانیا|پوند استرلینگ',
+ 'AED':'امارات|دبی|درهم دبی','SAR':'عربستان|عربستان سعودی',
+ 'TRY':'ترکیه|لیر ترک','RUB':'روسیه','CNY':'چین|رنمینبی','JPY':'ژاپن',
+ 'INR':'هند|روپیه هندوستان','PKR':'پاکستان|روپیه پاکستان',
+ 'AFN':'افغانستان|افغانی افغانستان','CAD':'کانادا','AUD':'استرالیا',
+ 'NZD':'نیوزیلند|دلار نیوزیلند|دلار نیوزلند','CHF':'سوئیس|سوییس|فرانک سوییس',
+ 'KWD':'کویت','IQD':'عراق','QAR':'قطر','OMR':'عمان','BHD':'بحرین',
+ 'KZT':'قزاقستان|تنگه قزاقستان|تنگه','UZS':'ازبکستان|سوم ازبکستان',
+ 'TJS':'تاجیکستان|سامانی تاجیکستان|سامانی','KGS':'قرقیزستان|سوم قرقیزستان',
+ 'TMT':'ترکمنستان|منات ترکمنستان','AZN':'آذربایجان|منات آذربایجان',
+ 'AMD':'ارمنستان|درام ارمنستان|درام','GEL':'گرجستان|لاری گرجستان|لاری',
+ 'HKD':'هنگ کنگ|دلار هنگ کنگ','SGD':'سنگاپور|دلار سنگاپور',
+ 'KRW':'کره جنوبی|وون کره جنوبی|وون','TWD':'تایوان|دلار تایوان',
+ 'THB':'تایلند|بات تایلند|بات','MYR':'مالزی|رینگیت مالزی|رینگیت',
+ 'IDR':'اندونزی|روپیه اندونزی','VND':'ویتنام|دونگ ویتنام|دانگ',
+ 'PHP':'فیلیپین|پزو فیلیپین','BDT':'بنگلادش|تاکا بنگلادش|تاکا',
+ 'LKR':'سریلانکا|روپیه سریلانکا','NPR':'نپال|روپیه نپال',
+ 'EGP':'مصر|پوند مصر','JOD':'اردن|دینار اردن',
+ 'LBP':'لبنان|لیره لبنان|پوند لبنان','SYP':'سوریه|لیره سوریه',
+ 'ILS':'اسرائیل|شکل اسرائیل|شیکل','YER':'یمن|ریال یمن',
+ 'MAD':'مراکش|درهم مراکش','DZD':'الجزایر|دینار الجزایر',
+ 'TND':'تونس|دینار تونس','LYD':'لیبی|دینار لیبی',
+ 'ZAR':'آفریقای جنوبی|رند آفریقای جنوبی|رند',
+ 'NGN':'نیجریه|نایرا','KES':'کنیا|شیلینگ کنیا','ETB':'اتیوپی|بیر اتیوپی',
+ 'GHS':'غنا|سدی غنا','SEK':'سوئد|کرون سوئد','NOK':'نروژ|کرون نروژ',
+ 'DKK':'دانمارک|کرون دانمارک','ISK':'ایسلند|کرون ایسلند',
+ 'PLN':'لهستان|زلوتی لهستان|زلوتی','CZK':'چک|جمهوری چک|کرون چک',
+ 'HUF':'مجارستان|فورینت مجارستان|فورینت','RON':'رومانی|لئو رومانی',
+ 'UAH':'اوکراین|گریونا|هریونیا','BYN':'بلاروس|روبل بلاروس',
+ 'RSD':'صربستان|دینار صربستان','ALL':'آلبانی|لک آلبانی',
+ 'BAM':'بوسنی|مارک بوسنی','MDL':'مولداوی|لئو مولداوی',
+ 'BRL':'برزیل|رئال برزیل','MXN':'مکزیک|پزو مکزیک',
+ 'ARS':'آرژانتین|پزو آرژانتین','CLP':'شیلی|پزو شیلی',
+ 'COP':'کلمبیا|پزو کلمبیا','PEN':'پرو|سول پرو',
+ 'UYU':'اروگوئه|پزو اروگوئه','BOB':'بولیوی|بولیویانو',
+ 'VES':'ونزوئلا|بولیوار ونزوئلا','CRC':'کاستاریکا|کولون کاستاریکا',
+ 'DOP':'دومینیکن|پزو دومینیکن','JMD':'جامائیکا|دلار جامائیکا',
+ 'MMK':'میانمار|کیات','KHR':'کامبوج|ریل کامبوج','LAK':'لائوس|کیپ لائوس',
+ 'MNT':'مغولستان|توگریک','MVR':'مالدیو|روفیه','BND':'برونئی|دلار برونئی',
+}
+
 # Native units, not approximations of the intrinsic gold content of a coin.
 IRAN_FEED = 'https://raw.githubusercontent.com/iran-market/iran-market.github.io/main/data/'
 ASSETS = {
@@ -53,17 +183,23 @@ def norm(s):
     return ' '.join(s.split())
 def alias(code, names):
     for n in names: ALIASES.setdefault(norm(n),code)
-for code in FIAT:
-    alias(code,[code,get_currency_name(code,locale='fa'),get_currency_name(code,locale='en')])
+for code in sorted(FIAT):
+    alias(code,[get_currency_name(code,locale='fa'),get_currency_name(code,locale='en')])
+for code in FIAT: ALIASES[norm(code)]=code
 for code,(cid,names) in COINS.items():
     alias(code,[code,cid,*names.split('|')])
 for code,names in {'IRT':'تومان|تومن|تومن ایران|toman','IRR':'ریال|ریال ایران','USD':'دلار|دلار آمریکا|دلار امریکا','EUR':'یورو','GBP':'پوند|پوند انگلیس','AED':'درهم|درهم امارات','SAR':'ریال عربستان|ریال سعودی','TRY':'لیر|لیر ترکیه','RUB':'روبل|روبل روسیه','CNY':'یوان|یوان چین','JPY':'ین|ین ژاپن','INR':'روپیه هند','AFN':'افغانی','CAD':'دلار کانادا','AUD':'دلار استرالیا','CHF':'فرانک سوئیس','KWD':'دینار کویت','IQD':'دینار عراق','QAR':'ریال قطر','OMR':'ریال عمان','BHD':'دینار بحرین'}.items():
     for n in names.split('|'): ALIASES[norm(n)]=code
+for code,names in COUNTRY_ALIASES.items():
+    if code in FIAT:
+        for name in names.split('|'): ALIASES[norm(name)]=code
 for code,(_,name,aliases,_,_) in ASSETS.items():
     for value in [code,name,*aliases.split('|')]:
         ALIASES[norm(value)]=code
 for value in ['XTR','star','stars','telegram stars','استارز','استار','استار تلگرام','استارز تلگرام','ستاره تلگرام','ستاره های تلگرام']:
     ALIASES[norm(value)]=STARS_CODE
+# Prefer canonical fiat codes even if another asset has an ambiguous name.
+for code in FIAT: ALIASES[norm(code)]=code
 @dataclass(frozen=True)
 class Request:
     amount: Decimal
@@ -221,6 +357,7 @@ class Market:
         for c in data: by.setdefault(c['symbol'].upper(),[]).append(c)
         for symbol,items in by.items():
             if len(items)!=1 or symbol in FIAT or symbol in COINS or symbol in ASSETS or symbol==STARS_CODE: continue
+            if not re.fullmatch(r'[A-Z0-9][A-Z0-9_]{0,19}',symbol): continue
             c=items[0]; COINS[symbol]=(c['id'],''); alias(symbol,[symbol,c['id'],c['name']])
     async def fx(self):
         key=os.getenv('FX_KEY')
@@ -285,14 +422,16 @@ class Market:
             return Quote(1/positive(rates[code]),'ExchangeRate-API (reference)',ts)
         cid=COINS[code][0]
         try:
-            rows=await self.get(('cg-market',cid),'https://api.coingecko.com/api/v3/coins/markets',{'ids':cid,'vs_currency':'usd','sparkline':'false'},ttl=40,headers=self.cgheaders())
+            # One request serves the curated list. Rare coins are fetched on demand.
+            ids=','.join(CORE_COIN_IDS) if cid in CORE_COIN_IDS else cid
+            rows=await self.get(('cg-market',ids),'https://api.coingecko.com/api/v3/coins/markets',{'ids':ids,'vs_currency':'usd','sparkline':'false','per_page':250},ttl=40,headers=self.cgheaders())
             row=next(r for r in rows if r.get('id')==cid)
             ts=timestamp(row['last_updated'])
             if not -300<=time.time()-ts<=900: raise ValueError('stale crypto')
             hi,lo=optional_positive(row.get('high_24h')),optional_positive(row.get('low_24h'))
             if not valid_range(hi,lo): hi=lo=None
             return Quote(positive(row['current_price']),'CoinGecko',ts,finite_change(row.get('price_change_percentage_24h')),hi,lo,'24h')
-        except (httpx.HTTPError,KeyError,ValueError,TypeError,StopIteration,InvalidOperation):
+        except (httpx.HTTPError,KeyError,ValueError,TypeError,StopIteration,InvalidOperation,RuntimeError):
             pass
         try:
             row=(await self.get(('cg',cid),'https://api.coingecko.com/api/v3/simple/price',{'ids':cid,'vs_currencies':'usd','include_24hr_change':'true','include_last_updated_at':'true'},ttl=40,headers=self.cgheaders()))[cid]

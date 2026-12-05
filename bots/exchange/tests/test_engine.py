@@ -418,3 +418,33 @@ class BundledDashboardTests(unittest.TestCase):
             custom=Path(root)/'dashboard-template.jpg'
             Image.new('RGB',(1648,928),'white').save(custom,format='JPEG')
             self.assertEqual(dashboard_base(custom).getpixel((0,0)),(255,255,255))
+
+
+class ExpandedMarketTests(unittest.IsolatedAsyncioTestCase):
+    def test_expanded_aliases(self):
+        for name,code in [('اتر','ETH'),('دوج','DOGE'),('ترون','TRX'),('هایپر لیکویید','HYPE'),('تتر طلا','XAUT'),('پکس گلد','PAXG'),('دلار سنگاپور','SGD'),('ژاپن','JPY'),('وون کره جنوبی','KRW'),('منات آذربایجان','AZN'),('پزو آرژانتین','ARS'),('درهم مراکش','MAD'),('روپیه پاکستان','PKR'),('کرون سوئد','SEK')]:
+            self.assertEqual(parse(name).base,code,name)
+        self.assertEqual(parse('۱۰۰ تتر درهم امارات').target,'AED')
+    async def test_same_asset_no_network(self):
+        from assets.market_plus import calculate
+        from unittest.mock import AsyncMock
+        m=Market()
+        try:
+            m.cached_rate=AsyncMock(side_effect=AssertionError('identity should not call providers'))
+            for expr,total,code in [('100 تتر + 200 تتر','300','USDT'),('۲ سکه + ۳ سکه','5','EMAMI'),('0.123456 BTC + 0.000001 BTC','0.123457','BTC'),('200 دوج-100 دوج','100','DOGE'),('2 گرم طلا + 3 گرم طلا','5','GOLD18')]:
+                result=await calculate(m,expr)
+                self.assertEqual((result['total'],result['target']),(total,code),expr)
+            self.assertEqual(m.cached_rate.await_count,0)
+        finally:await m.close()
+    async def test_mixed_default_and_explicit(self):
+        from assets.market_plus import calculate
+        from engine import Quote
+        from unittest.mock import AsyncMock
+        m=Market()
+        try:
+            m.cached_rate=AsyncMock(return_value=Quote(Decimal(2),'fixture',100))
+            result=await calculate(m,'100 تتر + 200 دلار')
+            self.assertEqual((result['total'],result['target']),('600','IRT'))
+            result=await calculate(m,'100 تتر + 200 تتر به تومان')
+            self.assertEqual((result['total'],result['target']),('600','IRT'))
+        finally:await m.close()

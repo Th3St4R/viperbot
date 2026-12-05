@@ -1293,7 +1293,7 @@ async def send_calculation(m,expression):
         for v in result['terms']:
             lines.append(f'{"➕" if v["sign"]>0 else "➖"} {esc(v["amount"])} {esc(v["asset"])} = <b>{esc(v["value"])}</b> {esc(result["target"])}')
         lines.extend(['',f'💰 <b>{"≈ " if result["approx"] else ""}{esc(result["total"])} {esc(result["target"])}</b>'])
-        await m.answer('\n'.join(lines),parse_mode='HTML',reply_markup=menu([[('🧮 محاسبه جدید','plus:calc'),('بازگشت','w:market')]]))
+        await m.reply('\n'.join(lines),parse_mode='HTML',reply_markup=menu([[('🧮 محاسبه جدید','plus:calc'),('بازگشت','w:market')]]) if m.chat.type=='private' else None)
     except Exception: await m.answer('⚠️ عبارت نامعتبر است یا نرخ معتبر موجود نیست.',reply_markup=menu([[('تلاش مجدد','plus:calc')]]))
 
 @dp.callback_query(F.data.startswith('plus:'))
@@ -1303,7 +1303,7 @@ async def plus_action(c:CallbackQuery,bot:Bot):
     if uid!=ADMIN and setting('maintenance')=='1': await c.answer('ربات در حال تعمیر است.',show_alert=True); return
     if action=='plus:calc':
         await c.answer();set_flow(uid,'smart_calc')
-        await m.answer('🧮 ماشین حساب هوشمند\n\n⌨️ عبارت دلخواهت رو بنویس:\n100 دلار + 20 تتر به تومان\n5 میلیون تومان چند گرم طلا میشه؟\n2 BTC - 500 USD به تومان',reply_markup=cancel_controls());return
+        await m.answer('🧮 ماشین حساب هوشمند\n\n⌨️ عبارت دلخواهت رو بنویس:\n100 تتر + 200 تتر\n100 دلار + 20 تتر به تومان\n5 میلیون تومان چند گرم طلا میشه؟\n2 BTC - 500 USD به تومان',reply_markup=cancel_controls());return
     if action=='plus:dash':
         await c.answer('📊 دریافت داشبورد')
         if not allowed(uid):return
@@ -1319,6 +1319,14 @@ async def plus_action(c:CallbackQuery,bot:Bot):
     await c.answer()
     if action=='plus:miniadmin':
         set_flow(ADMIN,'admin_miniapp');text_edit.clear()
+        import httpx
+        try:
+            async with httpx.AsyncClient(timeout=2,trust_env=False) as client:
+                health=await client.get('http://127.0.0.1:'+os.getenv('MINIAPP_PORT','8765')+'/healthz')
+                local='✅ سرویس داخلی فعال' if health.status_code==200 else '⚠️ سرویس داخلی پاسخ نامعتبر داد'
+        except Exception: local='❌ سرویس داخلی در دسترس نیست'
+        url=setting('miniapp_url',os.getenv('MINIAPP_URL',''))
+        await m.answer(local+'\n🌐 آدرس فعلی: '+(url or 'تنظیم نشده'))
         await m.answer('🌐 آدرس HTTPS مینی‌اپ را وارد کنید؛ مثال https://exchange.example.com/\nبرای حذف 0 بفرستید. سرور محلی روی 127.0.0.1:8765 است و به reverse proxy HTTPS نیاز دارد.',reply_markup=cancel_controls(True))
     elif action=='plus:storage':
         set_flow(ADMIN,'admin_fast_storage');text_edit.clear()
@@ -1373,6 +1381,7 @@ async def quote_message(m:Message,bot:Bot):
         try: expression=smart_parse(text)
         except ValueError: expression=None
         if expression is not None and allowed(m.from_user.id):
+            track(m.from_user.id)
             await send_calculation(m,text)
         return
     if m.from_user.id!=ADMIN and setting('maintenance')=='1':

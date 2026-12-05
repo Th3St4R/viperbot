@@ -15,3 +15,19 @@ jobs:
       - run: python -m pip install -r bots/exchange/requirements.txt
       - run: python -m unittest discover -s tests
         working-directory: bots/exchange
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check Mini App JavaScript syntax and HTML closure
+        run: |
+          python - <<'PY'
+          import re, pathlib
+          p=pathlib.Path('bots/exchange/assets/miniapp.html').read_text()
+          assert p.rstrip().endswith('</script></body></html>'), 'trailing corrupted content'
+          assert p.count('</html>')==1, 'duplicate page'
+          scripts=re.findall(r'<script(?:\s[^>]*)?>(.*?)</script>',p,re.S)
+          assert len(scripts)==2 and scripts[1].strip()
+          pathlib.Path('/tmp/viper-miniapp.js').write_text(scripts[1])
+          PY
+          node --check /tmp/viper-miniapp.js
