@@ -761,3 +761,71 @@ class VerifiedChartUpgradeTests(unittest.TestCase):
         q=Quote(Decimal(126),'fixture',now,2.0)
         im=Image.open(BytesIO(render('BTC','USD',q,h,extra=(('IRT',Quote(Decimal(37800000),'fixture',now)),))))
         self.assertEqual(im.size,(1800,1012))
+
+
+class FixedSourcePriceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_shared_nobitex_snapshot_units_and_no_alternative(self):
+        import time, asyncio
+        from unittest.mock import AsyncMock
+        m=Market()
+        try:
+            now=time.monotonic()
+            data={'status':'ok','stats':{
+                'usdt-rls':{'latest':'3000000','dayHigh':'3100000','dayLow':'2900000','dayChange':'2.1','isClosed':False},
+                'btc-rls':{'latest':'140000000000','isClosed':False}}}
+            async def get(key,url,params,ttl):
+                self.assertEqual(params,{'dstCurrency':'rls'})
+                self.assertIn('apiv2.nobitex.ir',url)
+                m.cache[key]=(now,data);return data
+            m.get=AsyncMock(side_effect=get)
+            a,b,c=await asyncio.gather(m.cached_rate('USDT','IRT'),m.cached_rate('USDT','IRR'),m.cached_rate('IRT','USDT'))
+            self.assertEqual(a.rate,Decimal(300000))
+            self.assertEqual(b.rate,Decimal(3000000))
+            self.assertEqual(a.high,Decimal(310000))
+            self.assertEqual(a.ts,b.ts)
+            self.assertEqual(c.rate,1/a.rate)
+            self.assertEqual(m.get.await_count,1)
+            btc=await m.cached_rate('BTC','IRT')
+            self.assertEqual(btc.rate,Decimal(14000000000))
+            self.assertEqual(btc.source,a.source)
+            m.usd=AsyncMock(side_effect=AssertionError('no USD cross'))
+            m.get=AsyncMock(side_effect=RuntimeError('offline'))
+            m.quotes.clear();m.cache.clear()
+            for coin in ('USDT','BTC'):
+                with self.assertRaises((ValueError,RuntimeError)):
+                    await m.cached_rate(coin,'IRT')
+            m.usd.assert_not_awaited()
+            self.assertEqual(m.get.await_count,1)
+        finally:await m.close()
+    async def test_dollar_gold_fiat_no_automatic_fallback(self):
+        import time
+        from unittest.mock import AsyncMock
+        m=Market()
+        try:
+            row=dict(currency='IRT',unit='unit',unit_size=1,price=290000,timestamp=time.time(),source='tgju')
+            m.market_rows=AsyncMock(return_value={'USD_IRR_FREE':row,'TRY_IRR_FREE':dict(row,price=5800)})
+            q=await m.cached_rate('USD','IRT')
+            alias=await m.cached_rate('USD_FREE','IRT')
+            self.assertEqual(alias,q)
+            self.assertEqual(m.market_rows.await_count,1)
+            self.assertEqual((await m.cached_rate('TRY','IRT')).rate,Decimal(5800))
+            m.market_rows=AsyncMock(side_effect=RuntimeError('offline'))
+            m.usd=AsyncMock(side_effect=AssertionError('no fallback'))
+            m.nob=AsyncMock(side_effect=AssertionError('no USDT fallback'))
+            m.quotes.clear()
+            for code in ('USD','TRY','GOLD18','EMAMI'):
+                with self.assertRaises(RuntimeError):await m.cached_rate(code,'IRT')
+            m.usd.assert_not_awaited();m.nob.assert_not_awaited()
+        finally:await m.close()
+    async def test_old_local_quote_rejected_and_usd_source_fixed(self):
+        import time
+        from unittest.mock import AsyncMock
+        m=Market()
+        try:
+            m.market_rows=AsyncMock(return_value={'USD_IRR_FREE':dict(currency='IRT',unit='unit',unit_size=1,price=100000,timestamp=time.time()-91*60,source='tgju')})
+            with self.assertRaises(ValueError):await m.rate('USD','IRT')
+            m.get=AsyncMock(side_effect=RuntimeError('CoinGecko offline'))
+            with self.assertRaises(RuntimeError):await m.rate('BTC','USD')
+            self.assertEqual(m.get.await_count,1)
+            self.assertIn('api.coingecko.com',m.get.call_args.args[1])
+        finally:await m.close()

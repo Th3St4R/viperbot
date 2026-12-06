@@ -372,6 +372,7 @@ class Market:
         self.http=httpx.AsyncClient(timeout=httpx.Timeout(5.0,connect=3.0),limits=httpx.Limits(max_connections=15),headers={'User-Agent':'ViperExchange/1.0'})
         self.cache={}; self.locks={}; self.sem=asyncio.Semaphore(8)
         self.quotes={}; self.quote_locks={}; self.provider_stats={}; self.disabled=set(); self.quote_ttl=12
+        self.nob_lock=asyncio.Lock();self.nob_retry_after=0
     async def close(self): await self.http.aclose()
     async def get(self,key,url,params=None,ttl=30,headers=None):
         now=time.monotonic()
@@ -427,7 +428,7 @@ class Market:
             raise ValueError('unexpected market unit')
         ts=timestamp(row['timestamp'])
         # Market closes on holidays. Show the real last quote, reject very old data.
-        if row.get('stale') or time.time()-ts>3*86400 or ts>time.time()+300 or 'spike' in (row.get('quality') or []):
+        if row.get('stale') or time.time()-ts>90*60 or ts>time.time()+300 or 'spike' in (row.get('quality') or []):
             raise ValueError('market data stale or flagged')
         high,low=optional_positive(row.get('high')),optional_positive(row.get('low'))
         if high is None or low is None or high<low: high=low=None
@@ -438,7 +439,7 @@ class Market:
         if row.get('currency')!='IRT' or row.get('unit')!='unit' or D(str(row.get('unit_size')))!=units:
             raise ValueError('unexpected currency unit')
         ts=timestamp(row['timestamp'])
-        if row.get('stale') or not -300<=time.time()-ts<=3*86400 or 'spike' in (row.get('quality') or []):
+        if row.get('stale') or not -300<=time.time()-ts<=90*60 or 'spike' in (row.get('quality') or []):
             raise ValueError('market data stale or flagged')
         high,low=optional_positive(row.get('high')),optional_positive(row.get('low'))
         if not valid_range(high,low):high=low=None
@@ -450,114 +451,116 @@ class Market:
         ts=datetime.fromisoformat(row['checked']).replace(tzinfo=timezone.utc).timestamp()
         return Quote(positive(row['usd_per_star']),'Gift Club dataset / Fragment (dated purchase reference)',ts)
     async def nob(self,code):
-        if code not in COINS: raise ValueError('not crypto')
-        sym=code.lower()
-        data=await self.get(('nob',sym),'https://apiv2.nobitex.ir/market/stats',{'srcCurrency':sym,'dstCurrency':'rls'},ttl=15)
-        row=data['stats'][sym+'-rls']
-        # Nobitex market stats rls is IRR, not toman.
-        hi,lo=optional_positive(row.get('dayHigh')),optional_positive(row.get('dayLow'))
-        if not valid_range(hi,lo): hi=lo=None
-        return Quote(positive(row['latest'])/10,'Nobitex (last trade; fetched)',time.time(),finite_change(row.get('dayChange')),hi/10 if hi else None,lo/10 if lo else None,'24h')
+        """One shared snapshot of Nobitex's direct rial markets. No USD cross."""
+        if code not in COINS:raise ValueError('not crypto')
+        key='nob-rls-all'
+        async with self.nob_lock:
+            if 'apiv2.nobitex.ir' in self.disabled:raise ValueError('Nobitex disabled')
+            if time.monotonic()<self.nob_retry_after:raise ValueError('Nobitex temporarily unavailable')
+            try:
+                data=await self.get(key,'https://apiv2.nobitex.ir/market/stats',{'dstCurrency':'rls'},ttl=10)
+                if data.get('status')!='ok' or not isinstance(data.get('stats'),dict):raise ValueError('Nobitex invalid response')
+            except Exception:
+                self.nob_retry_after=time.monotonic()+8
+                self.cache.pop(key,None)
+                raise
+            fetched=time.time()-max(0,time.monotonic()-self.cache[key][0]) if key in self.cache else time.time()
+            row=data['stats'].get(code.lower()+'-rls')
+            if not isinstance(row,dict) or row.get('isClosed') is True:raise ValueError('Nobitex market unavailable')
+            hi,lo=optional_positive(row.get('dayHigh')),optional_positive(row.get('dayLow'))
+            if not valid_range(hi,lo):hi=lo=None
+            return Quote(positive(row['latest'])/10,'Nobitex (last trade; fetched)',fetched,finite_change(row.get('dayChange')),hi/10 if hi else None,lo/10 if lo else None,'24h')
     async def usd(self,code):
-        if code=='USD': return Quote(D(1),'USD',time.time())
+        if code=='USD':return Quote(D(1),'USD',time.time())
         if code==STARS_CODE:
             q=await self.stars_reference()
-            if time.time()-q.ts>7*86400 or q.ts>time.time()+300: raise ValueError('Stars reference is not recent')
+            if time.time()-q.ts>7*86400 or q.ts>time.time()+300:raise ValueError('Stars reference is not recent')
             return q
         if code in ASSETS:
-            q=await self.asset(code)
-            if ASSETS[code][3]=='USD': return q
-            fx=await self.asset('USD_FREE')
+            if ASSETS[code][3]=='USD':return await self.asset(code)
+            q,fx=await asyncio.gather(self.cached_rate(code,'IRT'),self.cached_rate('USD','IRT'))
             return Quote(q.rate/fx.rate,q.source+' / USD free market (estimate)',min(q.ts,fx.ts))
         if code in ('IRR','IRT'):
-            try:
-                q=await self.asset('USD_FREE')
-                return Quote(D(1)/q.rate/(10 if code=='IRR' else 1),q.source,q.ts)
-            except (httpx.HTTPError,KeyError,ValueError,TypeError,InvalidOperation):
-                pass
-            n,u=await asyncio.gather(self.nob('USDT'),self.usd('USDT'))
-            return Quote(u.rate/n.rate/(10 if code=='IRR' else 1),'Nobitex USDT cross (estimate) + '+u.source,min(n.ts,u.ts))
+            q=await self.cached_rate('USD','IRT')
+            return Quote(D(1)/q.rate/(10 if code=='IRR' else 1),q.source,q.ts)
         if code in FIAT:
             rates,ts=await self.fx()
             return Quote(1/positive(rates[code]),'ExchangeRate-API (reference)',ts)
+        # One fixed global USD price provider/endpoint; no exchange switching.
         cid=COINS[code][0]
-        try:
-            # One request serves the curated list. Rare coins are fetched on demand.
-            ids=','.join(CORE_COIN_IDS) if cid in CORE_COIN_IDS else cid
-            rows=await self.get(('cg-market',ids),'https://api.coingecko.com/api/v3/coins/markets',{'ids':ids,'vs_currency':'usd','sparkline':'false','per_page':250},ttl=40,headers=self.cgheaders())
-            row=next(r for r in rows if r.get('id')==cid)
-            ts=timestamp(row['last_updated'])
-            if not -300<=time.time()-ts<=900: raise ValueError('stale crypto')
-            hi,lo=optional_positive(row.get('high_24h')),optional_positive(row.get('low_24h'))
-            if not valid_range(hi,lo): hi=lo=None
-            return Quote(positive(row['current_price']),'CoinGecko',ts,finite_change(row.get('price_change_percentage_24h')),hi,lo,'24h')
-        except (httpx.HTTPError,KeyError,ValueError,TypeError,StopIteration,InvalidOperation,RuntimeError):
-            pass
-        try:
-            row=(await self.get(('cg',cid),'https://api.coingecko.com/api/v3/simple/price',{'ids':cid,'vs_currencies':'usd','include_24hr_change':'true','include_last_updated_at':'true'},ttl=40,headers=self.cgheaders()))[cid]
-            ts=float(row['last_updated_at'])
-            if time.time()-ts>900: raise ValueError('stale crypto')
-            return Quote(positive(row['usd']),'CoinGecko',ts,finite_change(row.get('usd_24h_change')))
-        except (httpx.HTTPError,KeyError,ValueError,InvalidOperation):
-            # Kraken USD markets only; no USDT=USD assumption.
-            pair=('XBT' if code=='BTC' else code)+'USD'
-            data=await self.get(('kraken',pair),'https://api.kraken.com/0/public/Ticker',{'pair':pair},ttl=15)
-            if data.get('error'): raise ValueError('Kraken unavailable')
-            row=next(iter(data['result'].values()))
-            return Quote(positive(row['c'][0]),'Kraken (last trade; fetched)',time.time(),None,optional_positive(row['h'][1]),optional_positive(row['l'][1]),'24h')
+        ids=','.join(CORE_COIN_IDS) if cid in CORE_COIN_IDS else cid
+        rows=await self.get(('cg-market',ids),'https://api.coingecko.com/api/v3/coins/markets',{'ids':ids,'vs_currency':'usd','sparkline':'false','per_page':250},ttl=40,headers=self.cgheaders())
+        row=next((r for r in rows if r.get('id')==cid),None)
+        if row is None:raise ValueError('CoinGecko asset unavailable')
+        ts=timestamp(row['last_updated'])
+        if not -300<=time.time()-ts<=900:raise ValueError('stale crypto')
+        hi,lo=optional_positive(row.get('high_24h')),optional_positive(row.get('low_24h'))
+        if not valid_range(hi,lo):hi=lo=None
+        return Quote(positive(row['current_price']),'CoinGecko',ts,finite_change(row.get('price_change_percentage_24h')),hi,lo,'24h')
+    @staticmethod
+    def canonical_pair(a,b):
+        # Normalize local currency units and market aliases to one cache entry.
+        if a==b or {a,b}=={'IRT','IRR'}:return a,b,D(1)
+        factor=D(1)
+        if a=='IRR':a='IRT';factor/=10
+        if b=='IRR':b='IRT';factor*=10
+        aliases={v:k for k,v in FREE_FX.items()}
+        if b=='IRT':a=aliases.get(a,a)
+        if a=='IRT':b=aliases.get(b,b)
+        return a,b,factor
+    @staticmethod
+    def scaled_quote(q,factor):
+        if factor==1:return q
+        return replace(q,rate=q.rate*factor,high=q.high*factor if q.high is not None else None,low=q.low*factor if q.low is not None else None)
+    def quote_is_current(self,a,b,q):
+        a,b,factor=self.canonical_pair(a,b)
+        hit=self.quotes.get((a,b))
+        if hit is None:return True
+        old,current=hit
+        return time.monotonic()-old<self.quote_ttl and q.rate==current.rate*factor and q.ts==current.ts and q.source==current.source
     async def cached_rate(self,a,b):
+        ca,cb,factor=self.canonical_pair(a,b)
+        if (ca,cb)!=(a,b):return self.scaled_quote(await self.cached_rate(ca,cb),factor)
         key=(a,b)
         old=self.quotes.get(key)
-        if old and time.monotonic()-old[0]<self.quote_ttl: return old[1]
+        if old and time.monotonic()-old[0]<self.quote_ttl:return old[1]
         lock=self.quote_locks.setdefault(key,asyncio.Lock())
         async with lock:
             old=self.quotes.get(key)
-            if old and time.monotonic()-old[0]<self.quote_ttl: return old[1]
+            if old and time.monotonic()-old[0]<self.quote_ttl:return old[1]
             quote=await self.rate(a,b)
-            if len(self.quotes)>=2000: self.quotes.pop(next(iter(self.quotes)))
+            if len(self.quotes)>=2000:self.quotes.pop(next(iter(self.quotes)))
             self.quotes[key]=(time.monotonic(),quote)
             return quote
     async def rate(self,a,b):
-        if a==b: return Quote(D(1),'identity',time.time())
-        if {a,b}=={'IRT','IRR'}: return Quote(D(10 if a=='IRT' else '0.1'),'unit conversion',time.time())
-        if a in FREE_FX and b in ('IRT','IRR'):
-            try:
-                return await self.rate(FREE_FX[a],b)
-            except (httpx.HTTPError,KeyError,ValueError,TypeError,InvalidOperation):
-                pass
-        if a in LOCAL_FX and a not in FREE_FX and b in ('IRT','IRR'):
-            try:
-                q=await self.local_fx(a);factor=D(10 if b=='IRR' else 1)
-                return Quote(q.rate*factor,q.source,q.ts,q.change,q.high*factor if q.high else None,q.low*factor if q.low else None,q.period)
-            except (httpx.HTTPError,KeyError,ValueError,TypeError,InvalidOperation):pass
-        if b in LOCAL_FX and b not in FREE_FX and a in ('IRT','IRR'):
-            q=await self.rate(b,a)
+        if a==b:return Quote(D(1),'identity',time.time())
+        if {a,b}=={'IRT','IRR'}:return Quote(D(10 if a=='IRT' else '0.1'),'unit conversion',time.time())
+        ca,cb,factor=self.canonical_pair(a,b)
+        if (ca,cb)!=(a,b):return self.scaled_quote(await self.cached_rate(ca,cb),factor)
+        # A direct market never falls back to another source or a synthetic cross.
+        if b=='IRT':
+            if a in FREE_FX:return await self.asset(FREE_FX[a])
+            if a in LOCAL_FX:return await self.local_fx(a)
+            if a in COINS:return await self.nob(a)
+            if a in ASSETS and ASSETS[a][3]=='IRT':return await self.asset(a)
+            x,y=await asyncio.gather(self.usd(a),self.cached_rate('USD','IRT'))
+            return Quote(x.rate*y.rate,x.source+' / '+y.source+' (estimate)',min(x.ts,y.ts))
+        if a=='IRT':
+            q=await self.cached_rate(b,'IRT')
             return Quote(1/q.rate,q.source,q.ts)
-        if b in FREE_FX and a in ('IRT','IRR'):
-            try:
-                q=await self.rate(FREE_FX[b],a)
-                return Quote(1/q.rate,q.source,q.ts)
-            except (httpx.HTTPError,KeyError,ValueError,TypeError,InvalidOperation):
-                pass
-        if a in ASSETS:
-            native=ASSETS[a][3]
-            if b==native or (native=='IRT' and b=='IRR'):
-                q=await self.asset(a); factor=D(10 if b=='IRR' else 1)
-                return Quote(q.rate*factor,q.source,q.ts,q.change,q.high*factor if q.high else None,q.low*factor if q.low else None,q.period)
-        if b in ASSETS and a==ASSETS[b][3]:
-            q=await self.asset(b)
+        if b=='USD':return await self.usd(a)
+        if a=='USD':
+            q=await self.cached_rate(b,'USD')
             return Quote(1/q.rate,q.source,q.ts)
-        if a in COINS and b in ('IRT','IRR'):
-            try:
-                q=await self.nob(a)
-                factor=D(10 if b=='IRR' else 1)
-                return Quote(q.rate*factor,q.source,q.ts,q.change,q.high*factor if q.high else None,q.low*factor if q.low else None,q.period)
-            except Exception: pass
-        if b in COINS and a in ('IRT','IRR'):
-            q=await self.rate(b,a)
-            return Quote(1/q.rate,q.source,q.ts)
-        x,y=await asyncio.gather(self.usd(a),self.usd(b))
-        return Quote(x.rate/y.rate,x.source+' / '+y.source+(' (estimate)' if b!='USD' else ''),min(x.ts,y.ts),x.change if b=='USD' else None,x.high if b=='USD' else None,x.low if b=='USD' else None,x.period if b=='USD' else None)
+        # Cross-conversion is explicitly an estimate, calculated consistently
+        # from local markets when both have a fixed local price.
+        def local(code):return code in COINS or code in LOCAL_FX or (code in ASSETS and ASSETS[code][3]=='IRT')
+        if local(a) and local(b):
+            x,y=await asyncio.gather(self.cached_rate(a,'IRT'),self.cached_rate(b,'IRT'))
+        else:
+            x,y=await asyncio.gather(self.cached_rate(a,'USD'),self.cached_rate(b,'USD'))
+        return Quote(x.rate/y.rate,x.source+' / '+y.source+' (estimate)',min(x.ts,y.ts))
+
     async def iran_daily(self,symbol,native,scale=D(1),quote=None):
         data=await self.get(('daily',symbol),IRAN_FEED+'history/'+symbol+'.json',ttl=1800)
         meta=data['meta']

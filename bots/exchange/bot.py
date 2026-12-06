@@ -748,7 +748,7 @@ async def config(m:Message):
         ids=[e.custom_emoji_id for e in (src.entities or src.caption_entities or []) if e.custom_emoji_id]
         await m.answer('\n'.join(ids) or 'ایموجی پرمیوم را ریپلای کنید.'); return
     if cmd=='/health':
-        for name,fn in [('Nobitex',lambda:market.nob('USDT')),('CoinGecko/Kraken',lambda:market.usd('BTC')),('Forex',market.fx)]:
+        for name,fn in [('Nobitex',lambda:market.nob('USDT')),('CoinGecko',lambda:market.usd('BTC')),('Forex',market.fx)]:
             try: await fn(); await m.answer(name+': OK')
             except Exception: await m.answer(name+': unavailable')
         return
@@ -1239,7 +1239,7 @@ async def run_admin(m,bot,cmd,tail):
             if host not in market.provider_stats or switch not in ('on','off'): raise ValueError('provider')
             if switch=='on': market.disabled.discard(host)
             else: market.disabled.add(host)
-            market.cache.clear(); market.quotes.clear(); photo_cache.clear(); fast_market.clear(); save('disabled_providers',json.dumps(sorted(market.disabled)))
+            market.cache.clear(); market.quotes.clear(); market.nob_retry_after=0; photo_cache.clear(); fast_market.clear(); save('disabled_providers',json.dumps(sorted(market.disabled)))
         elif cmd=='/channeladd':
             chat,minutes,assets=tail.split(maxsplit=2); minutes=int(minutes)
             if not re.fullmatch(r'@[A-Za-z0-9_]{5,32}|-100[0-9]{5,18}',chat) or not 5<=minutes<=1440: raise ValueError('channel')
@@ -1411,7 +1411,7 @@ async def admin_ui(c:CallbackQuery,bot:Bot):
         async def check(name,call):
             try: await asyncio.wait_for(call(),6); return name+': OK'
             except Exception: return name+': unavailable'
-        lines=await asyncio.gather(check('Nobitex',lambda:market.nob('USDT')),check('CoinGecko/Kraken',lambda:market.usd('BTC')),check('Forex',market.fx))
+        lines=await asyncio.gather(check('Nobitex',lambda:market.nob('USDT')),check('CoinGecko',lambda:market.usd('BTC')),check('Forex',market.fx))
         await m.answer('\n'.join(lines),reply_markup=admin_back()); return
     if action=='broadcast':
         ui_state.pop(ADMIN,None)
@@ -1709,7 +1709,9 @@ async def refresh(c:CallbackQuery,bot:Bot):
             if 'message is not modified' in str(exc).lower():return
             result=await c.message.edit_media(InputMediaPhoto(media=BufferedInputFile(pic,'rate.jpg'),caption=caption(req,target,q,extra,False),parse_mode='HTML'),reply_markup=keyboard(c.data[2:],me.username,False))
         if isinstance(result,Message) and result.photo:fast_market.remember_photo(pic,result.photo[-1].file_id)
-    except Exception as e: logging.warning('Refresh failed: %s',type(e).__name__)
+    except Exception as e:
+        logging.warning('Refresh failed: %s',type(e).__name__)
+        await public_send(c.message,'quote_error')
 @dp.inline_query()
 async def inline(i:InlineQuery):
     req=parse(i.query)

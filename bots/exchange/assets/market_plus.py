@@ -98,7 +98,9 @@ class FastMarket:
     def fresh(self,k):
         hit=self.ready.get(k)
         if hit and time.monotonic()-hit[0]<self.ttl() and hit[2]==self.brand():
-            self.ready.move_to_end(k); return hit[1]
+            target,q,extra,_=hit[1]
+            if self.market.quote_is_current(k[0],target,q) and all(self.market.quote_is_current(k[0],c,x) for c,x in extra):
+                self.ready.move_to_end(k);return hit[1]
     def clear(self):
         self.generation+=1
         self.ready.clear(); self.hist.clear(); self.files.clear(); self.rendered.clear(); self.dashboard=None
@@ -155,7 +157,7 @@ class FastMarket:
         return await asyncio.shield(self.flight(k))
     async def prime(self,k):
         old=self.ready.get(k)
-        if old and time.monotonic()-old[0]<self.ttl()*.65 and old[2]==self.brand():return
+        if old and time.monotonic()-old[0]<self.ttl()*.65 and self.fresh(k):return
         await asyncio.shield(self.flight(k))
     async def build(self,k):
         generation=self.generation
@@ -216,11 +218,13 @@ class FastMarket:
             for task in tasks:task.cancel()
             await asyncio.gather(*tasks,return_exceptions=True)
     async def dashboard_data(self):
+        def current(old):
+            return old and time.monotonic()-old[0]<self.ttl() and all(q is not None and self.market.quote_is_current(a,b,q) for (a,b),q in old[1])
         old=self.dashboard
-        if old and time.monotonic()-old[0]<self.ttl(): return old[1:]
+        if current(old):return old[1:]
         async with self.dash_lock:
             old=self.dashboard
-            if old and time.monotonic()-old[0]<self.ttl(): return old[1:]
+            if current(old):return old[1:]
             async def one(a,b):
                 try: return await asyncio.wait_for(self.market.cached_rate(a,b),5)
                 except Exception: return None
