@@ -1,6 +1,6 @@
 import asyncio, os, re, time, unicodedata, math
 from datetime import datetime, timezone
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 import httpx
 from babel.numbers import list_currencies, get_currency_name
@@ -180,6 +180,8 @@ FREE_FX={'USD':'USD_FREE','EUR':'EUR_FREE','GBP':'GBP_FREE'}
 # except JPY, whose feed explicitly quotes 100 yen.
 LOCAL_FX=frozenset(('USD','EUR','GBP','AED','TRY','CAD','CHF','CNY','JPY','IQD','AUD','SGD','NZD','HKD','AFN','PKR','RUB','INR','SAR','QAR','BHD','AZN','OMR','KWD','NOK'))
 LOCAL_FX_UNITS={'JPY':D(100)}
+DAILY_CRYPTO_USD=frozenset(('BTC','ETH','DOGE','SOL','XRP','BNB','ADA','TRX','LTC','DASH','XMR','XLM','USDT','ETC','BCH','LINK','USDC','SHIB','DOT','AVAX','TON'))
+DAILY_CRYPTO_IRT=frozenset(('USDT','BTC','BNB','DOGE','ADA','TRX','SOL','DOT','AVAX','LINK','USDC'))
 
 
 ALIASES = {}
@@ -247,6 +249,8 @@ class Quote:
     high: Decimal|None=None
     low: Decimal|None=None
     period: str|None=None
+    change_period: str|None=None
+    change_reference: float|None=None
 
 @dataclass(frozen=True)
 class Candle:
@@ -255,6 +259,7 @@ class Candle:
     high: Decimal
     low: Decimal
     close: Decimal
+    volume: Decimal|None=None
 
 @dataclass(frozen=True)
 class History:
@@ -273,13 +278,19 @@ def timestamp(value):
 def candle_rows(rows,scale=D(1)):
     """Reject malformed OHLC; never synthesize bars from a line series."""
     out={}
-    for t,o,h,l,c in rows:
+    for row in rows:
         try:
+            t,o,h,l,c=row[:5]
+            volume=None
+            if len(row)>5 and row[5] is not None:
+                try:
+                    v=D(str(row[5]));volume=v if v.is_finite() and v>=0 and math.isfinite(float(v)) else None
+                except (ValueError,TypeError,InvalidOperation,OverflowError):pass
             t=timestamp(t)
             o,h,l,c=(positive(v)*scale for v in (o,h,l,c))
             if not math.isfinite(t) or t<=0 or h<max(o,c) or l>min(o,c) or l>h: continue
             if not all(math.isfinite(float(x)) for x in (o,h,l,c)): continue
-            out[t]=Candle(t,o,h,l,c)
+            out[t]=Candle(t,o,h,l,c,volume)
         except (ValueError,TypeError,InvalidOperation,OverflowError): continue
     return tuple(out[t] for t in sorted(out))
 
@@ -291,6 +302,18 @@ def aggregate_history(history,interval):
     if current not in durations or interval not in durations: return History()
     step=durations[current]; width=durations[interval]
     if width<=step or width%step: return History()
+    if current=='1D' and interval=='1W':
+        # Market weeks may legitimately omit closed sessions. Aggregate only
+        # completed interior weeks, with no fabricated missing bars.
+        groups={}
+        for c in history.candles:
+            day=int(c.ts)//86400; start=(day-(day+3)%7)*86400
+            groups.setdefault(start,[]).append(c)
+        weeks=[]
+        for start,bars in sorted(groups.items())[1:]:
+            if start+604800>time.time() or len(bars)<2:continue
+            weeks.append(Candle(start,bars[0].open,max(c.high for c in bars),min(c.low for c in bars),bars[-1].close,sum((c.volume for c in bars),D(0)) if all(c.volume is not None for c in bars) else None))
+        return History(tuple(weeks),'1W',history.source,'weekly') if len(weeks)>=2 else History()
     groups={}
     for c in history.candles:
         # Keep the source's timestamp convention for intraday candles.
@@ -299,7 +322,7 @@ def aggregate_history(history,interval):
     out=[]
     for start,bars in sorted(groups.items()):
         if len(bars)!=width//step or any(b.ts-a.ts!=step for a,b in zip(bars,bars[1:])): continue
-        out.append(Candle(start,bars[0].open,max(c.high for c in bars),min(c.low for c in bars),bars[-1].close))
+        out.append(Candle(start,bars[0].open,max(c.high for c in bars),min(c.low for c in bars),bars[-1].close,sum((c.volume for c in bars),D(0)) if all(c.volume is not None for c in bars) else None))
     return History(tuple(out),interval,history.source,history.period) if len(out)>=2 else History()
 def optional_positive(v):
     try: return positive(v)
@@ -318,8 +341,26 @@ def with_chart_range(q,h):
     if valid_range(q.high,q.low): return q
     if h and h.period in ('24h','available'):
         label=('24h chart' if h.period=='24h' else 'available chart')+' ('+h.source+')'
-        return Quote(q.rate,q.source,q.ts,q.change,max(c.high for c in h.candles),min(c.low for c in h.candles),label)
+        return replace(q,high=max(c.high for c in h.candles),low=min(c.low for c in h.candles),period=label)
     return q
+
+def with_verified_change(q,h):
+    """Provider zero may mean the feed rolled its reference to the current
+    close. Compare against a prior actual daily close, explicitly labelled.
+    Never overwrite a nonzero provider change or manufacture a 24h figure."""
+    if q.change not in (0,None):return q
+    local='Iran Market Data' in q.source and 'estimate' not in q.source.lower()
+    if not local and q.change is not None:return q
+    if not h or h.interval!='1D':
+        return replace(q,change=None) if local and q.change==0 else q
+    # Tehran trading days start at UTC 20:30. Exclude the current quote day.
+    offset=12600 if local or 'Nobitex' in h.source else 0
+    day=int((q.ts+offset)//86400)
+    prior=[c for c in h.candles if int((c.ts+offset)//86400)<day and 0<q.ts-c.ts<=7*86400]
+    if not prior:return replace(q,change=None) if local and q.change==0 else q
+    ref=prior[-1]
+    change=finite_change((q.rate/ref.close-D(1))*100)
+    return replace(q,change=change,change_period='prior daily close',change_reference=ref.ts)
 
 def positive(v):
     x=D(str(v))
@@ -522,20 +563,30 @@ class Market:
         meta=data['meta']
         if meta.get('currency')!=native or meta.get('interval')!='1d' or meta.get('symbol',symbol)!=symbol:return History()
         now=time.time()
-        candles=candle_rows(((r['t'],r['open'],r['high'],r['low'],r['close']) for r in data['data'][-90:] if r.get('origin')=='source' and not r.get('quality')),scale)
+        # A derived row is allowed only if explicitly backed by multiple real
+        # observed ticks and has no price-quality flags. Estimated timestamps
+        # are daily bucket labels, not exact trade times. Never invent candles.
+        def observed(r):
+            return r.get('origin')=='derived' and isinstance(r.get('ticks'),int) and r['ticks']>=2 and set(r.get('quality') or [])<= {'timestamp_estimated'}
+        rows=[r for r in data['data'][-90:] if (r.get('origin')=='source' and not r.get('quality')) or (symbol.endswith('_IRR') and symbol[:-4] in DAILY_CRYPTO_IRT and observed(r))]
+        candles=candle_rows(((r['t'],r['open'],r['high'],r['low'],r['close']) for r in rows),scale)
+        source='Iran Market Data / '+str(meta.get('source','TGJU'))
+        if any(observed(r) for r in rows):source+=' (sampled OHLC)'
         candles=tuple(c for c in candles if c.ts<=now)
         # Weekend/holiday gaps are legitimate. Label the series daily; never
         # use its multi-day extrema as today's high/low.
         if len(candles)<2 or now-candles[-1].ts>7*86400:return History()
         if quote and not D('0.4')<=candles[-1].close/quote.rate<=D('2.5'):return History()
-        return History(candles[-45:],'1D','Iran Market Data / '+str(meta.get('source','TGJU')),'daily')
+        return History(candles[-60:],'1D',source,'daily')
     async def nob_history(self,a,b,quote,resolution='15'):
         end=int(time.time())
         step=900 if resolution=='15' else 86400
         start=end-(86400 if resolution=='15' else 60*86400)
         data=await self.get(('ohlc-nob',a,resolution),'https://apiv2.nobitex.ir/market/udf/history',{'symbol':a+'IRT','resolution':resolution,'from':start,'to':end},ttl=120 if resolution=='15' else 900)
         if data.get('s')!='ok':return History()
-        candles=candle_rows(zip(data['t'],data['o'],data['h'],data['l'],data['c']),D(10 if b=='IRR' else 1))
+        volume=data.get('v')
+        if not isinstance(volume,list) or len(volume)!=len(data['t']):volume=[None]*len(data['t'])
+        candles=candle_rows(zip(data['t'],data['o'],data['h'],data['l'],data['c'],volume),D(10 if b=='IRR' else 1))
         candles=tuple(c for c in candles if start<=c.ts and c.ts+step<=end)
         if len(candles)<2 or end-candles[-1].ts>(3600 if resolution=='15' else 5*86400):return History()
         if quote and not D('0.4')<=candles[-1].close/quote.rate<=D('2.5'):return History()
@@ -563,29 +614,41 @@ class Market:
                                 h=History(h.candles,h.interval,h.source,'separate market')
                             return h
                     except Exception:pass
-                if a=='USDT':
-                    return await self.iran_daily('USDT_IRR','IRT',D(10 if b=='IRR' else 1),quote)
+                if a in DAILY_CRYPTO_IRT:
+                    return await self.iran_daily(a+'_IRR','IRT',D(10 if b=='IRR' else 1),quote)
                 return History()
             if b!='USD': return History()
             cid=COINS[a][0]
-            if not quote or 'CoinGecko' in quote.source:
+            daily=interval in ('1D','1W')
+            async def kraken(res):
+                pair=('XBT' if a=='BTC' else a)+'USD';end=int(time.time())
+                step=res*60;start=end-(60*86400 if res==1440 else 86400)
+                data=await self.get(('ohlc-kraken',pair,res),'https://api.kraken.com/0/public/OHLC',{'pair':pair,'interval':res,'since':start},ttl=900 if res==1440 else 120)
+                if data.get('error'):return History()
+                series=next(v for k,v in data['result'].items() if k!='last')
+                candles=candle_rows((row[0],row[1],row[2],row[3],row[4],row[6] if len(row)>6 else None) for row in series[:-1])
+                candles=tuple(c for c in candles if start<=c.ts and c.ts+step<=end)
+                if len(candles)<2 or end-candles[-1].ts>(5*86400 if res==1440 else 3600):return History()
+                return History(candles[-60:] if res==1440 else candles[-96:],'1D' if res==1440 else '15m','Kraken','daily' if res==1440 else '24h' if candles[-1].ts-candles[0].ts>=22*3600 else 'available')
+            if not daily:
+                try:
+                    h=await kraken(15)
+                    if h:return h
+                except Exception:pass
                 try:
                     data=await self.get(('ohlc-cg',cid),'https://api.coingecko.com/api/v3/coins/'+cid+'/ohlc',{'vs_currency':'usd','days':1},ttl=300,headers=self.cgheaders())
                     candles=candle_rows((float(t)/1000,o,h,l,c) for t,o,h,l,c in data)
-                    now=time.time()
-                    candles=tuple(c for c in candles if now-86400<=c.ts<=now)
+                    now=time.time();candles=tuple(c for c in candles if now-86400<=c.ts<=now)
                     if len(candles)>=2 and now-candles[-1].ts<=7200:
                         return History(candles[-48:],'30m','CoinGecko','24h' if candles[-1].ts-candles[0].ts>=22*3600 else 'available')
-                except Exception: pass
-            pair=('XBT' if a=='BTC' else a)+'USD'
-            end=int(time.time())
-            data=await self.get(('ohlc-kraken',pair),'https://api.kraken.com/0/public/OHLC',{'pair':pair,'interval':15,'since':end-86400},ttl=120)
-            if data.get('error'): return History()
-            series=next(v for k,v in data['result'].items() if k!='last')
-            candles=candle_rows((row[0],row[1],row[2],row[3],row[4]) for row in series[:-1])
-            candles=tuple(c for c in candles if end-86400<=c.ts and c.ts+900<=end)
-            if not candles or end-candles[-1].ts>3600: return History()
-            return History(candles[-96:],'15m','Kraken','24h' if candles[-1].ts-candles[0].ts>=22*3600 else 'available')
+                except Exception:pass
+            try:
+                h=await kraken(1440)
+                if h:return h
+            except Exception:pass
+            if a in DAILY_CRYPTO_USD:return await self.iran_daily(a+'_USD','USD',quote=quote)
+            return History()
+
         except Exception:
             return History()
 

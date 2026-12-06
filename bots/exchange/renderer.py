@@ -6,6 +6,7 @@ from io import BytesIO
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 from engine import fmt, COINS, ASSETS, History
+from decimal import Decimal as D
 
 THEMES={
     'BTC':('#F7931A','#FFD46D','₿'),
@@ -82,7 +83,7 @@ def blank_card(key):
                 if im.size!=(1800,1012): raise ValueError('invalid card dimensions')
                 return im.convert('RGB')
 
-def render(base,target,quote,points,brand='Viper Exchange'):
+def render(base,target,quote,points,brand='Viper Exchange',extra=()):
     # Clone the cached, fixed artwork before adding changing text and OHLC.
     w,h=1800,1012
     accent,pale,symbol=theme(base); dark,light=rgb(accent),rgb(pale)
@@ -94,42 +95,78 @@ def render(base,target,quote,points,brand='Viper Exchange'):
     d.text((105,166),pair,font=fit(d,pair,1050,27,False),fill=muted)
     price=('$' if target=='USD' else '')+fmt(quote.rate)
     d.text((102,220),price,font=fit(d,price,1080,100),fill=ink)
-    d.text((109,342),'UNIT PRICE  ·  '+target,font=font(21,True),fill=muted)
+    unit='UNIT PRICE  ·  '+target
+    if extra:
+        unit+='  |  '+'  •  '.join(('≈ ' if 'estimate' in q.source.lower() or 'reference' in q.source.lower() else '')+fmt(q.rate)+' '+code for code,q in extra)
+    d.text((109,342),unit,font=fit(d,unit,730,23,False),fill=muted)
     if quote.change is not None:
         change=f'{quote.change:+.2f}%'
-        color=green if quote.change>=0 else red
-        d.text((1190,354),change,font=fit(d,change,400,32),fill=color,anchor='ra')
-    else:
-        d.text((1190,354),'CHANGE —',font=font(22),fill=muted,anchor='ra')
+        reference=' vs daily close' if quote.change_period=='prior daily close' else ' session' if quote.period=='market session' else ' 24h'
+        color=green if quote.change>0 else red if quote.change<0 else muted
+        d.text((1190,354),change+reference,font=fit(d,change+reference,440,27),fill=color,anchor='ra')
+    else:d.text((1190,354),'CHANGE —',font=font(22),fill=muted,anchor='ra')
     history=points if isinstance(points,History) else History()
-    d.text((109,430),'PRICE HISTORY',font=font(24,True),fill=ink)
     if history:
         bars=history.candles
+        hi=max(c.high for c in bars);lo=min(c.low for c in bars)
+        opening=bars[0].open;last=bars[-1].close
+        delta=last-opening
+        volume=sum((c.volume for c in bars),D(0)) if all(c.volume is not None for c in bars) else None
+        values=[('HIGH',fmt(hi),green),('LOW',fmt(lo),red),('OPEN',fmt(opening),ink),('VOLUME' if volume is not None else 'NET MOVE',fmt(volume) if volume is not None else ('+' if delta>0 else '')+fmt(delta),ink if volume is not None else green if delta>0 else red if delta<0 else muted)]
+        for i,(label,val,col) in enumerate(values):
+            x=105+i*273
+            d.rounded_rectangle((x,389,x+261,465),radius=15,fill='#F0F2F1',outline='#E1E5E3')
+            d.text((x+130,408),label,font=font(17,True),fill=muted,anchor='mm')
+            d.text((x+130,443),val,font=fit(d,val,245,30),fill=col,anchor='mm')
+        d.text((109,487),'PRICE HISTORY',font=font(22,True),fill=ink)
         tag=history.interval+' OHLC  •  '+history.source
-        d.text((1190,444),tag,font=fit(d,tag,730,20,False),anchor='ra',fill=muted)
-        x0,y0,x1,y1=295,510,1190,770
-        lo=min(c.low for c in bars); hi=max(c.high for c in bars)
-        span=hi-lo
-        pad=span*type(span)('0.06') if span else max(abs(hi)*type(span)('0.002'),type(span)('0.000000000001'))
-        lo-=pad; hi+=pad; span=hi-lo
-        def yy(value): return y1-float((value-lo)/span)*(y1-y0)
-        for i in range(5):
-            value=hi-span*i/4; y=yy(value)
-            d.line((x0,y,x1,y),fill='#DFE2E4',width=2)
-            label=short_number(value)
-            d.text((x0-20,y),label,font=fit(d,label,190,20,False),anchor='rm',fill=muted)
-        step=(x1-x0)/len(bars); half=max(2,min(11,step*.32))
+        d.text((1190,498),tag,font=fit(d,tag,730,19,False),anchor='ra',fill=muted)
+        x0,y0,x1,y1=290,540,1190,735 if volume is not None else 770
+        span=hi-lo;pad=span*D('.10') if span else max(abs(hi)*D('.002'),D('.000000000001'))
+        lower=lo-pad;upper=hi+pad;span=upper-lower
+        def yy(value):return y1-float((value-lower)/span)*(y1-y0)
+        for i in range(4):
+            value=upper-span*i/3;y=yy(value)
+            d.line((x0,y,x1,y),fill='#DFE2E4',width=1)
+            label=fmt(value)
+            d.text((x0-20,y),label,font=fit(d,label,174,18,False),anchor='rm',fill=muted)
+        step=(x1-x0)/len(bars);half=max(2,min(11,step*.31))
+        def xx(i):return x0+(i+.5)*step
         for i,c in enumerate(bars):
-            x=x0+(i+.5)*step; color=green if c.close>=c.open else red
-            d.line((x,yy(c.high),x,yy(c.low)),fill=color,width=3)
+            x=xx(i);color=green if c.close>=c.open else red
+            d.line((x,yy(c.high),x,yy(c.low)),fill=color,width=2)
             top,bot=sorted((yy(c.open),yy(c.close)))
             d.rounded_rectangle((x-half,top,x+half,max(top+3,bot)),radius=2,fill=color)
+        if len(bars)>=20:
+            points=[(xx(i),yy(sum((c.close for c in bars[i-19:i+1]),D(0))/20)) for i in range(19,len(bars))]
+            if len(points)>1:d.line(points,fill='#9B7D38',width=2)
+            d.text((x0,519),'MA20',font=font(15,True),fill='#9B7D38')
+        for val,idx,col,above in [(hi,max(range(len(bars)),key=lambda i:bars[i].high),green,True),(lo,min(range(len(bars)),key=lambda i:bars[i].low),red,False)]:
+            label=fmt(val);f=fit(d,label,170,16);w=d.textlength(label,font=f)+12
+            x=max(x0+w/2,min(x1-w/2,xx(idx)));y=max(y0+9,min(y1-9,yy(val)+(-13 if above else 13)))
+            d.rounded_rectangle((x-w/2,y-9,x+w/2,y+9),radius=4,fill='#FAFBFA',outline=col)
+            d.text((x,y),label,font=f,fill=col,anchor='mm')
+        # Last completed close belongs to this exact series; quote may be newer.
+        y=yy(last)
+        for x in range(x0,x1,12):d.line((x,y,min(x+6,x1),y),fill='#68717D',width=1)
+        label=fmt(last);f=fit(d,label,170,17);w=d.textlength(label,font=f)+14
+        d.rounded_rectangle((x1-w,y-12,x1,y+12),radius=5,fill=ink)
+        d.text((x1-7,y),label,font=f,fill='white',anchor='rm')
+        if volume is not None:
+            peak=max(c.volume for c in bars)
+            if peak:
+                for i,c in enumerate(bars):
+                    x=xx(i);height=float(c.volume/peak)*30
+                    d.rectangle((x-half,780-height,x+half,780),fill='#B9DCD0' if c.close>=c.open else '#E9BFC3')
+            d.text((x0-20,763),'VOL '+base,font=fit(d,'VOL '+base,170,15,False),fill=muted,anchor='rm')
         def stamp(t):
             dt=datetime.fromtimestamp(t,timezone.utc)
-            return dt.strftime('%d %b' if history.interval=='1D' else '%d %b %H:%M')
-        d.text((x0,805),stamp(bars[0].ts)+' UTC',font=font(19),fill=muted)
-        d.text((x1,805),stamp(bars[-1].ts)+' UTC',font=font(19),anchor='ra',fill=muted)
+            return dt.strftime('%d %b' if history.interval in ('1D','1W') else '%d %b %H:%M')
+        for i in sorted({0,len(bars)//3,2*len(bars)//3,len(bars)-1}):
+            x=xx(i);d.text((x,805),stamp(bars[i].ts),font=font(16),fill=muted,anchor='mm')
+        d.text((109,826),'Range: '+('+' if delta>0 else '')+fmt(delta)+'  |  '+f'{(last/opening-1)*100:+.2f}%  •  LAST CLOSE',font=fit(d,'Range: '+fmt(delta)+'  |  '+f'{(last/opening-1)*100:+.2f}%  •  LAST CLOSE',1080,18,False),fill=muted)
     else:
+        d.text((109,430),'PRICE HISTORY',font=font(24,True),fill=ink)
         d.text((650,635),'HISTORY UNAVAILABLE',font=font(29,True),fill=muted,anchor='mm')
     stamp=datetime.fromtimestamp(quote.ts,timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
     d.text((105,868),stamp,font=font(19),fill=muted)
@@ -138,4 +175,4 @@ def render(base,target,quote,points,brand='Viper Exchange'):
     d.rounded_rectangle((105,910,610,986),radius=18,fill='#111827')
     d.text((357,948),'@viperping',font=font(43,True),fill='#FFFFFF',anchor='mm')
     # Telegram recompresses photos anyway; JPEG avoids slow PNG optimization.
-    out=BytesIO(); im.save(out,format='JPEG',quality=92,subsampling=0); return out.getvalue()
+    out=BytesIO(); im.save(out,format='JPEG',quality=96,subsampling=0); return out.getvalue()

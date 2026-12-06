@@ -9,7 +9,7 @@ from io import BytesIO
 from datetime import datetime, timezone
 from PIL import Image, ImageDraw, ImageFilter, features
 from aiohttp import web
-from engine import parse, norm, fmt, ASSETS, COINS, FIAT, STARS_CODE, History, Request, with_chart_range, COUNTRY_ALIASES
+from engine import parse, norm, fmt, ASSETS, COINS, FIAT, STARS_CODE, History, Request, with_chart_range, with_verified_change, COUNTRY_ALIASES
 from babel.numbers import get_currency_name
 from renderer import render, font, fit, blank_card, card_key
 
@@ -125,13 +125,13 @@ class FastMarket:
                 if h:
                     for key in list(self.ready):
                         if key[0]==a and (key[1] or native(a))==b:self.ready.pop(key,None)
-                    if (a,b)==('BTC','USD'):self.dashboard=None
+                    if (a,b) in DASH_PAIRS:self.dashboard=None
                 while len(self.hist)>128: self.hist.popitem(last=False)
             task=asyncio.create_task(fetch()); self.hist_tasks[k]=task
             task.add_done_callback(lambda _:self.hist_tasks.pop(k,None))
         # Allow a small bounded wait on a cold important pair; warm hits stay immediate.
         task=self.hist_tasks.get(k)
-        if a in ('USD','USDT','TRY','EUR','AED') and task:
+        if (a in ('USD','USDT','TRY','EUR','AED') or (a,b) in DASH_PAIRS) and task:
             try:
                 await asyncio.wait_for(asyncio.shield(task),.65)
                 return self.hist.get(k,(0,History()))[1]
@@ -173,20 +173,20 @@ class FastMarket:
         if second:
             try:extra=[(other,await asyncio.wait_for(asyncio.shield(second),.30))]
             except Exception:pass
-        h=await self.history(a,target,q); q=with_chart_range(q,h)
+        h=await self.history(a,target,q); q=with_verified_change(with_chart_range(q,h),h)
         it,iq,ih=target,q,h
         if extra:
-            c,x=extra[0]; hh=await self.history(a,c,x); x=with_chart_range(x,hh); extra=[(c,x)]
+            c,x=extra[0]; hh=await self.history(a,c,x); x=with_verified_change(with_chart_range(x,hh),hh); extra=[(c,x)]
             # Use the requested/native currency whenever its history exists.
-            if hh and not h and a not in ('USDT','USD','TRY'): it,iq,ih=c,x,hh
+            # Keep the image pair identical to the requested quote.
         brand=self.brand()
-        signature=(a,it,iq.rate,iq.change,int(iq.ts)//60,ih.interval,ih.source,ih.candles,brand)
+        signature=(a,it,iq,tuple(extra),ih,brand)
         pic=self.rendered.get(signature)
         if pic is None:
             async with self.render_sem:
                 pic=self.rendered.get(signature)
                 if pic is None:
-                    pic=await asyncio.to_thread(render,a,it,iq,ih,brand)
+                    pic=await asyncio.to_thread(render,a,it,iq,ih,brand,extra=tuple(extra))
                     if generation==self.generation:
                         self.rendered[signature]=pic
                         while len(self.rendered)>64:self.rendered.popitem(last=False)
@@ -223,7 +223,9 @@ class FastMarket:
                 try: return await asyncio.wait_for(self.market.cached_rate(a,b),5)
                 except Exception: return None
             qs=await asyncio.gather(*(one(a,b) for a,b in DASH_PAIRS))
-            history=await self.history('BTC','USD',qs[0]) if qs[0] else History()
+            histories=await asyncio.gather(*(self.history(a,b,q) if q else asyncio.sleep(0,result=History()) for (a,b),q in zip(DASH_PAIRS,qs)))
+            history=histories[0]
+            qs=[with_verified_change(with_chart_range(q,h),h) if q else None for q,h in zip(qs,histories)]
             rows=list(zip(DASH_PAIRS,qs))
             pic=await asyncio.to_thread(dashboard_image,rows,history,self.art)
             self.dashboard=(time.monotonic(),rows,history,pic)
@@ -333,9 +335,11 @@ def dashboard_image(rows,history,art):
         price=('≈' if q and any(s in q.source.lower() for s in ('estimate','reference')) else '')+(('$' if b=='USD' else '')+fmt(q.rate)+(' IRT' if b=='IRT' else '') if q else 'UNAVAILABLE')
         d.text((x,y),price,font=fit(d,price,246,36),fill=white,anchor='mm')
         change=f'{q.change:+.2f}%' if q and q.change is not None else '—'
-        color=green if q and q.change is not None and q.change>=0 else red if q and q.change is not None else '#a7a5a0'
-        d.rounded_rectangle((x-68,y+33,x+68,y+69),radius=12,outline=color,width=2)
-        d.text((x,y+51),change,font=font(23,True),fill=color,anchor='mm')
+        color=green if q and q.change is not None and q.change>0 else red if q and q.change is not None and q.change<0 else '#a7a5a0'
+        reference='D CLOSE' if q and q.change_period=='prior daily close' else 'SESSION' if q and q.period=='market session' else '24H'
+        if q and q.change is not None:change+='  '+reference
+        d.rounded_rectangle((x-105,y+33,x+105,y+69),radius=12,outline=color,width=2)
+        d.text((x,y+51),change,font=fit(d,change,196,22),fill=color,anchor='mm')
     if history:
         bars=history.candles[-48:]; lo=min(c.low for c in bars);hi=max(c.high for c in bars);span=hi-lo or max(hi*D('.001'),D('.00001'))
         def yy(v):return 545-float((v-lo)/span)*195
@@ -355,7 +359,7 @@ def dashboard_image(rows,history,art):
         d.text((430,450),'HISTORY UNAVAILABLE',font=font(27,True),fill='#a7a5a0',anchor='mm')
         d.text((445,670),'NO VERIFIED HISTORY',font=font(20),fill='#a7a5a0',anchor='mm')
     stamps=[q.ts for _,q in rows if q]
-    stamp=datetime.fromtimestamp(min(stamps),timezone.utc).strftime('%d %b %H:%M UTC') if stamps else 'NO MARKET DATA'
+    stamp=datetime.fromtimestamp(min(stamps),timezone.utc).strftime('Oldest: %d %b %H:%M UTC') if stamps else 'NO MARKET DATA'
     d.text((985,815),stamp,font=fit(d,stamp,275,21),fill=white,anchor='mm')
     out=BytesIO();im.save(out,format='JPEG',quality=97,subsampling=0);return out.getvalue()
 

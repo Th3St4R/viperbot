@@ -732,3 +732,32 @@ class LocalHistoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(h.candles[-1].close,Decimal(300000))
             self.assertEqual(m.get.call_args.args[2]['resolution'],'D')
         finally:await m.close()
+
+
+class VerifiedChartUpgradeTests(unittest.TestCase):
+    def test_change_prior_day_zero_and_missing(self):
+        import time
+        from engine import Quote,History,candle_rows,with_verified_change
+        now=time.time()
+        h=History(candle_rows([(now-3*86400,100,105,95,100),(now-2*86400,100,105,98,100)]),'1D','TGJU','daily')
+        q=Quote(Decimal(110),'Iran Market Data / TGJU',now,0)
+        out=with_verified_change(q,h)
+        self.assertAlmostEqual(out.change,10)
+        self.assertEqual(out.change_period,'prior daily close')
+        self.assertEqual(with_verified_change(Quote(Decimal(100),q.source,now,0),h).change,0)
+        self.assertIsNone(with_verified_change(q,History()).change)
+        self.assertEqual(with_verified_change(Quote(Decimal(110),q.source,now,2),h).change,2)
+    def test_volume_and_card(self):
+        import time
+        from engine import Quote,History,candle_rows
+        from renderer import render
+        from PIL import Image
+        from io import BytesIO
+        now=time.time()
+        bars=candle_rows([(now-(25-i)*900,100+i,103+i,99+i,102+i,i+1) for i in range(25)])
+        self.assertEqual(bars[-1].volume,Decimal(25))
+        self.assertIsNone(candle_rows([(now,100,105,99,102,-1)])[0].volume)
+        h=History(bars,'15m','fixture','available')
+        q=Quote(Decimal(126),'fixture',now,2.0)
+        im=Image.open(BytesIO(render('BTC','USD',q,h,extra=(('IRT',Quote(Decimal(37800000),'fixture',now)),))))
+        self.assertEqual(im.size,(1800,1012))

@@ -571,7 +571,7 @@ def caption(req,target,q,extra,premium=True,defaults=False):
     prices.extend(part('extra',emoji=currency_icon(code,'extra',premium,defaults),approx=approx_mark(x),price=esc(shown_price(req.amount*x.rate,code)),unit=esc(unit_name(code))) for code,x in extra)
     change=''
     if q.change is not None:
-        change=part('change',direction='🟢' if q.change>=0 else '🔴',change=f'{q.change:+.2f}%',period='جلسه بازار' if q.period=='market session' else '۲۴ ساعت')
+        change=part('change',direction='🟢' if q.change>=0 else '🔴',change=f'{q.change:+.2f}%'+(' (نسبت به آخرین بسته‌شدن روزانه)' if q.change_period=='prior daily close' else ''),period='مرجع روزانه' if q.change_period=='prior daily close' else 'جلسه بازار' if q.period=='market session' else '۲۴ ساعت')
     ranges=[]
     for code,x in [(target,q),*extra]:
         if x.high is not None and x.low is not None and x.high>=x.low>0:
