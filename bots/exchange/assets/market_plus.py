@@ -219,7 +219,7 @@ class FastMarket:
             await asyncio.gather(*tasks,return_exceptions=True)
     async def dashboard_data(self):
         def current(old):
-            return old and time.monotonic()-old[0]<self.ttl() and all(q is not None and self.market.quote_is_current(a,b,q) for (a,b),q in old[1])
+            return old and time.monotonic()-old[0]<(self.ttl() if all(q is not None for _,q in old[1]) else 5) and all(q is None or self.market.quote_is_current(a,b,q) for (a,b),q in old[1])
         old=self.dashboard
         if current(old):return old[1:]
         async with self.dash_lock:

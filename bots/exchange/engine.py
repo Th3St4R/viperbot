@@ -424,10 +424,11 @@ class Market:
     async def asset(self,code):
         symbol,_,_,currency,unit=ASSETS[code]
         row=(await self.market_rows())[symbol]
+        if str(row.get('source','')).lower()!='tgju':raise ValueError('unexpected market source')
         if row.get('currency')!=currency or row.get('unit')!=unit or D(str(row.get('unit_size')))!=1:
             raise ValueError('unexpected market unit')
         ts=timestamp(row['timestamp'])
-        # Market closes on holidays. Show the real last quote, reject very old data.
+        # Do not present an old session as a current quote, including on holidays.
         if row.get('stale') or time.time()-ts>90*60 or ts>time.time()+300 or 'spike' in (row.get('quality') or []):
             raise ValueError('market data stale or flagged')
         high,low=optional_positive(row.get('high')),optional_positive(row.get('low'))
@@ -435,6 +436,7 @@ class Market:
         return Quote(positive(row['price']),'Iran Market Data / '+str(row.get('source','TGJU'))+' (last market quote)',ts,finite_change(row.get('change_pct')),high,low,'market session')
     async def local_fx(self,code):
         row=(await self.market_rows())[code+'_IRR_FREE']
+        if str(row.get('source','')).lower()!='tgju':raise ValueError('unexpected market source')
         units=LOCAL_FX_UNITS.get(code,D(1))
         if row.get('currency')!='IRT' or row.get('unit')!='unit' or D(str(row.get('unit_size')))!=units:
             raise ValueError('unexpected currency unit')

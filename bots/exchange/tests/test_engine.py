@@ -829,3 +829,15 @@ class FixedSourcePriceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(m.get.await_count,1)
             self.assertIn('api.coingecko.com',m.get.call_args.args[1])
         finally:await m.close()
+
+    async def test_upstream_market_source_cannot_switch(self):
+        import time
+        from unittest.mock import AsyncMock
+        m=Market()
+        try:
+            row=dict(currency='IRT',unit='unit',unit_size=1,price=300000,timestamp=time.time(),source='other')
+            m.market_rows=AsyncMock(return_value={'USD_IRR_FREE':row,'TRY_IRR_FREE':row,'COIN_EMAMI_IRR':dict(row,unit='coin')})
+            for code in ('USD','TRY','EMAMI'):
+                with self.assertRaisesRegex(ValueError,'unexpected market source'):
+                    await m.rate(code,'IRT')
+        finally:await m.close()
