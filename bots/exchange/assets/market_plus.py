@@ -180,7 +180,9 @@ class FastMarket:
             # Use the requested/native currency whenever its history exists.
             # Keep the image pair identical to the requested quote.
         brand=self.brand()
-        signature=(a,it,iq,tuple(extra),ih,brand)
+        def quote_key(q):
+            return (q.rate,q.source,int(q.ts)//60,q.change,q.high,q.low,q.period,q.change_period,q.change_reference)
+        signature=(a,it,quote_key(iq),tuple((code,quote_key(q)) for code,q in extra),ih,brand)
         pic=self.rendered.get(signature)
         if pic is None:
             async with self.render_sem:
