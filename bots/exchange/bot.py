@@ -1003,11 +1003,11 @@ async def run_market(m,uid,cmd,tail,throttle=True):
             a,b=pair_from(pair)
             q=await rate_or_none(a,b)
             if not q: raise ValueError('rate')
-            h=await optional_market(market.chart(a,b,q),4,History())
+            h=await optional_market(market.chart(a,b,q,interval=interval.upper()),12,History())
             from engine import aggregate_history
             h=aggregate_history(h,interval.upper())
             if not h:
-                await m.answer('داده کافی برای این تایم‌فریم و جفت ارز موجود نیست.',reply_markup=chart_controls()); return
+                await m.answer('داده کافی برای این تایم‌فریم و جفت ارز موجود نیست. برای دلار و ارزهای فیات، بازه روزانه را امتحان کن.',reply_markup=chart_controls()); return
             pic=await asyncio.to_thread(render,a,b,q,h,setting('brand',BRAND))
             await m.answer_photo(BufferedInputFile(pic,'chart.jpg'),caption=f'{a}/{b} • {h.interval} • {h.source}',reply_markup=chart_controls())
             return

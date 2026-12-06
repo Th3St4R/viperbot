@@ -682,3 +682,53 @@ class PrivateSponsorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['url'],'https://t.me/viperping')
         bot.get_chat_member.return_value=SimpleNamespace(status='member')
         with self.assertRaises(ValueError):await channel_info(bot,'@viperping')
+
+
+class LocalHistoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_try_direct_and_yen_units(self):
+        import time
+        from unittest.mock import AsyncMock
+        m=Market()
+        try:
+            now=time.time()
+            row=dict(currency='IRT',unit='unit',unit_size=1,price=5820,high=5900,low=5810,timestamp=now,source='tgju')
+            m.market_rows=AsyncMock(return_value={'TRY_IRR_FREE':row,'JPY_IRR_FREE':dict(row,unit_size=100,price=184300,high=185000,low=184000)})
+            self.assertEqual((await m.rate('TRY','IRT')).rate,Decimal(5820))
+            self.assertEqual((await m.rate('TRY','IRR')).high,Decimal(59000))
+            self.assertEqual((await m.rate('JPY','IRT')).rate,Decimal(1843))
+            self.assertEqual((await m.rate('IRT','TRY')).rate,Decimal(1)/Decimal(5820))
+        finally:await m.close()
+    async def test_daily_history_preserves_source_and_scale(self):
+        import time
+        from engine import Quote,with_chart_range
+        from unittest.mock import AsyncMock
+        m=Market()
+        try:
+            now=time.time()
+            rows=[dict(t=now-i*86400,open=5800,high=5900,low=5700,close=5820,origin='source',quality=[]) for i in (4,3,2)]
+            rows.append(dict(rows[-1],t=now-86400,origin='derived',quality=[]))
+            m.get=AsyncMock(return_value=dict(meta=dict(symbol='TRY_IRR_FREE',currency='IRT',interval='1d',source='TGJU'),data=rows))
+            q=Quote(Decimal(5820),'Iran Market Data',now)
+            h=await m.chart('TRY','IRT',q)
+            self.assertEqual(h.interval,'1D')
+            self.assertEqual(len(h.candles),3)
+            self.assertEqual(h.candles[-1].close,Decimal(5820))
+            self.assertIsNone(with_chart_range(q,h).high)
+            h=await m.chart('TRY','IRR',Quote(Decimal(58200),'Iran Market Data',now))
+            self.assertEqual(h.candles[-1].close,Decimal(58200))
+            self.assertIn('TRY_IRR_FREE.json',m.get.call_args.args[1])
+        finally:await m.close()
+    async def test_usdt_nobitex_daily_fallback(self):
+        import time
+        from unittest.mock import AsyncMock
+        from engine import Quote
+        m=Market()
+        try:
+            now=int(time.time())
+            rows={'s':'ok','t':[now-3*86400,now-2*86400,now-86401],'o':[290000]*3,'h':[310000]*3,'l':[280000]*3,'c':[300000]*3}
+            m.get=AsyncMock(side_effect=[{'s':'no_data'},rows])
+            h=await m.chart('USDT','IRT',Quote(Decimal(300000),'Nobitex (last trade; fetched)',now))
+            self.assertEqual((h.interval,h.period,h.source),('1D','daily','Nobitex'))
+            self.assertEqual(h.candles[-1].close,Decimal(300000))
+            self.assertEqual(m.get.call_args.args[2]['resolution'],'D')
+        finally:await m.close()

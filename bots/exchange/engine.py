@@ -176,6 +176,11 @@ ASSETS = {
 }
 STARS_CODE='XTR'
 FREE_FX={'USD':'USD_FREE','EUR':'EUR_FREE','GBP':'GBP_FREE'}
+# Verified free-market symbols with published daily OHLC. Prices are per unit
+# except JPY, whose feed explicitly quotes 100 yen.
+LOCAL_FX=frozenset(('USD','EUR','GBP','AED','TRY','CAD','CHF','CNY','JPY','IQD','AUD','SGD','NZD','HKD','AFN','PKR','RUB','INR','SAR','QAR','BHD','AZN','OMR','KWD','NOK'))
+LOCAL_FX_UNITS={'JPY':D(100)}
+
 
 ALIASES = {}
 def norm(s):
@@ -386,6 +391,17 @@ class Market:
         high,low=optional_positive(row.get('high')),optional_positive(row.get('low'))
         if high is None or low is None or high<low: high=low=None
         return Quote(positive(row['price']),'Iran Market Data / '+str(row.get('source','TGJU'))+' (last market quote)',ts,finite_change(row.get('change_pct')),high,low,'market session')
+    async def local_fx(self,code):
+        row=(await self.market_rows())[code+'_IRR_FREE']
+        units=LOCAL_FX_UNITS.get(code,D(1))
+        if row.get('currency')!='IRT' or row.get('unit')!='unit' or D(str(row.get('unit_size')))!=units:
+            raise ValueError('unexpected currency unit')
+        ts=timestamp(row['timestamp'])
+        if row.get('stale') or not -300<=time.time()-ts<=3*86400 or 'spike' in (row.get('quality') or []):
+            raise ValueError('market data stale or flagged')
+        high,low=optional_positive(row.get('high')),optional_positive(row.get('low'))
+        if not valid_range(high,low):high=low=None
+        return Quote(positive(row['price'])/units,'Iran Market Data / '+str(row.get('source','TGJU'))+' (last market quote)',ts,finite_change(row.get('change_pct')),high/units if high else None,low/units if low else None,'market session')
     async def stars_reference(self):
         # A dated third-party observation is not a live universal retail price.
         data=await self.get('stars-fragment-reference','https://raw.githubusercontent.com/gift-club/telegram-gifts-dataset/main/data/stars-fragment.json',ttl=3600)
@@ -468,6 +484,14 @@ class Market:
                 return await self.rate(FREE_FX[a],b)
             except (httpx.HTTPError,KeyError,ValueError,TypeError,InvalidOperation):
                 pass
+        if a in LOCAL_FX and a not in FREE_FX and b in ('IRT','IRR'):
+            try:
+                q=await self.local_fx(a);factor=D(10 if b=='IRR' else 1)
+                return Quote(q.rate*factor,q.source,q.ts,q.change,q.high*factor if q.high else None,q.low*factor if q.low else None,q.period)
+            except (httpx.HTTPError,KeyError,ValueError,TypeError,InvalidOperation):pass
+        if b in LOCAL_FX and b not in FREE_FX and a in ('IRT','IRR'):
+            q=await self.rate(b,a)
+            return Quote(1/q.rate,q.source,q.ts)
         if b in FREE_FX and a in ('IRT','IRR'):
             try:
                 q=await self.rate(FREE_FX[b],a)
@@ -493,33 +517,55 @@ class Market:
             return Quote(1/q.rate,q.source,q.ts)
         x,y=await asyncio.gather(self.usd(a),self.usd(b))
         return Quote(x.rate/y.rate,x.source+' / '+y.source+(' (estimate)' if b!='USD' else ''),min(x.ts,y.ts),x.change if b=='USD' else None,x.high if b=='USD' else None,x.low if b=='USD' else None,x.period if b=='USD' else None)
-    async def chart(self,a,b,quote=None):
-        """Actual provider OHLC, in the same quote currency. No synthetic crosses."""
+    async def iran_daily(self,symbol,native,scale=D(1),quote=None):
+        data=await self.get(('daily',symbol),IRAN_FEED+'history/'+symbol+'.json',ttl=1800)
+        meta=data['meta']
+        if meta.get('currency')!=native or meta.get('interval')!='1d' or meta.get('symbol',symbol)!=symbol:return History()
+        now=time.time()
+        candles=candle_rows(((r['t'],r['open'],r['high'],r['low'],r['close']) for r in data['data'][-90:] if r.get('origin')=='source' and not r.get('quality')),scale)
+        candles=tuple(c for c in candles if c.ts<=now)
+        # Weekend/holiday gaps are legitimate. Label the series daily; never
+        # use its multi-day extrema as today's high/low.
+        if len(candles)<2 or now-candles[-1].ts>7*86400:return History()
+        if quote and not D('0.4')<=candles[-1].close/quote.rate<=D('2.5'):return History()
+        return History(candles[-45:],'1D','Iran Market Data / '+str(meta.get('source','TGJU')),'daily')
+    async def nob_history(self,a,b,quote,resolution='15'):
+        end=int(time.time())
+        step=900 if resolution=='15' else 86400
+        start=end-(86400 if resolution=='15' else 60*86400)
+        data=await self.get(('ohlc-nob',a,resolution),'https://apiv2.nobitex.ir/market/udf/history',{'symbol':a+'IRT','resolution':resolution,'from':start,'to':end},ttl=120 if resolution=='15' else 900)
+        if data.get('s')!='ok':return History()
+        candles=candle_rows(zip(data['t'],data['o'],data['h'],data['l'],data['c']),D(10 if b=='IRR' else 1))
+        candles=tuple(c for c in candles if start<=c.ts and c.ts+step<=end)
+        if len(candles)<2 or end-candles[-1].ts>(3600 if resolution=='15' else 5*86400):return History()
+        if quote and not D('0.4')<=candles[-1].close/quote.rate<=D('2.5'):return History()
+        return History(candles[-96:] if resolution=='15' else candles[-45:],'15m' if resolution=='15' else '1D','Nobitex','24h' if resolution=='15' and candles[-1].ts-candles[0].ts>=22*3600 else 'available' if resolution=='15' else 'daily')
+    async def chart(self,a,b,quote=None,interval=None):
+        """Actual provider OHLC in requested currency; no synthetic crosses."""
         try:
-            if a in FREE_FX and b in ('IRT','IRR'):
-                if quote and 'Iran Market Data' not in quote.source: return History()
-                a=FREE_FX[a]
+            if a in LOCAL_FX and b in ('IRT','IRR'):
+                scale=D(10 if b=='IRR' else 1)/LOCAL_FX_UNITS.get(a,D(1))
+                return await self.iran_daily(a+'_IRR_FREE','IRT',scale,quote)
             if a in ASSETS:
                 symbol,_,_,native,_=ASSETS[a]
-                if b!=native and not (native=='IRT' and b=='IRR'): return History()
-                data=await self.get(('daily',symbol),IRAN_FEED+'history/'+symbol+'.json',ttl=1800)
-                meta=data['meta']
-                if meta.get('currency')!=native or meta.get('interval')!='1d': return History()
-                candles=candle_rows(((r['t'],r['open'],r['high'],r['low'],r['close']) for r in data['data'][-60:] if r.get('origin')=='source' and not r.get('quality')),D(10 if b=='IRR' else 1))
-                if not candles or time.time()-candles[-1].ts>5*86400: return History()
-                return History(candles[-45:],'1D','Iran Market Data / '+str(meta.get('source','TGJU')),'daily')
-            if a not in COINS: return History()
+                if b!=native and not (native=='IRT' and b=='IRR'):return History()
+                return await self.iran_daily(symbol,native,D(10 if b=='IRR' else 1),quote)
+            if a not in COINS:return History()
             if b in ('IRT','IRR'):
-                if quote and not quote.source.startswith('Nobitex (last trade'): return History()
-                end=int(time.time())
-                data=await self.get(('ohlc-nob',a),'https://apiv2.nobitex.ir/market/udf/history',{'symbol':a+'IRT','resolution':'15','from':end-86400,'to':end},ttl=120)
-                if data.get('s')!='ok': return History()
-                candles=candle_rows(zip(data['t'],data['o'],data['h'],data['l'],data['c']),D(10 if b=='IRR' else 1))
-                candles=tuple(c for c in candles if end-86400<=c.ts<=end and c.ts+900<=end)
-                if not candles or end-candles[-1].ts>3600: return History()
-                # Refuse a unit mismatch rather than guessing a rial/toman conversion.
-                if quote and not D('0.4')<=candles[-1].close/quote.rate<=D('2.5'): return History()
-                return History(candles[-96:],'15m','Nobitex','24h' if candles[-1].ts-candles[0].ts>=22*3600 else 'available')
+                resolutions=('D',) if interval in ('1D','1W') else ('15','D')
+                for res in resolutions:
+                    try:
+                        h=await self.nob_history(a,b,quote,res)
+                        if h:
+                            # If price comes from an unrelated estimate, do not
+                            # treat the exchange's extrema as its live range.
+                            if quote and not quote.source.startswith('Nobitex') and h.period!='daily':
+                                h=History(h.candles,h.interval,h.source,'separate market')
+                            return h
+                    except Exception:pass
+                if a=='USDT':
+                    return await self.iran_daily('USDT_IRR','IRT',D(10 if b=='IRR' else 1),quote)
+                return History()
             if b!='USD': return History()
             cid=COINS[a][0]
             if not quote or 'CoinGecko' in quote.source:

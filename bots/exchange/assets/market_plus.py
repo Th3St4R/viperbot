@@ -16,7 +16,7 @@ from renderer import render, font, fit, blank_card, card_key
 D=Decimal
 BUNDLED_DASHBOARD=Path(__file__).with_name('dashboard-template.webp')
 DASH_PAIRS=(('BTC','USD'),('USDT','IRT'),('USD','IRT'),('GOLD18','IRT'),('EMAMI','IRT'),('BRENT','USD'))
-HOT=('BTC','USDT','USD','EUR','ETH','TON','SOL','DOGE','TRX','GOLD18','EMAMI','BRENT')
+HOT=('BTC','USDT','USD','EUR','ETH','TON','SOL','DOGE','TRX','TRY','AED','GOLD18','EMAMI','BRENT')
 def native(base): return 'USD' if base in ASSETS and ASSETS[base][3]=='USD' else 'IRT'
 def smart_parse(value):
     s=norm(value)
@@ -119,12 +119,23 @@ class FastMarket:
             self.hist.move_to_end(k); return old[1]
         if k not in self.hist_tasks and len(self.hist_tasks)<24:
             async def fetch():
-                try: h=await asyncio.wait_for(self.market.chart(a,b,q),5)
+                try: h=await asyncio.wait_for(self.market.chart(a,b,q),10)
                 except Exception: h=History()
                 self.hist[k]=(time.monotonic(),h)
+                if h:
+                    for key in list(self.ready):
+                        if key[0]==a and (key[1] or native(a))==b:self.ready.pop(key,None)
+                    if (a,b)==('BTC','USD'):self.dashboard=None
                 while len(self.hist)>128: self.hist.popitem(last=False)
             task=asyncio.create_task(fetch()); self.hist_tasks[k]=task
             task.add_done_callback(lambda _:self.hist_tasks.pop(k,None))
+        # Allow a small bounded wait on a cold important pair; warm hits stay immediate.
+        task=self.hist_tasks.get(k)
+        if a in ('USD','USDT','TRY','EUR','AED') and task:
+            try:
+                await asyncio.wait_for(asyncio.shield(task),.65)
+                return self.hist.get(k,(0,History()))[1]
+            except asyncio.TimeoutError:pass
         return History()
     def flight(self,k):
         if k not in self.pending:
@@ -166,7 +177,8 @@ class FastMarket:
         it,iq,ih=target,q,h
         if extra:
             c,x=extra[0]; hh=await self.history(a,c,x); x=with_chart_range(x,hh); extra=[(c,x)]
-            if hh and (a in COINS or not h): it,iq,ih=c,x,hh
+            # Use the requested/native currency whenever its history exists.
+            if hh and not h and a not in ('USDT','USD','TRY'): it,iq,ih=c,x,hh
         brand=self.brand()
         signature=(a,it,iq.rate,iq.change,int(iq.ts)//60,ih.interval,ih.source,ih.candles,brand)
         pic=self.rendered.get(signature)
