@@ -36,7 +36,7 @@ THEMES={
     'IRR':('#2C7B75','#B7E7DF','IRR'),
     'BRENT':('#383F52','#B1B8C6','OIL'),
 }
-GOLD={'GOLD18','GOLD24','GOLDUSED','MESGHAL','EMAMI','BAHAR','HALF','QUARTER','GERAMI','XAU'}
+GOLD={'GOLD18','GOLD24','GOLDUSED','MESGHAL','MELTED','EMAMI','BAHAR','HALF','QUARTER','GERAMI','XAU'}
 SILVER={'SILVER999','SILVER925','XAG','XPT','XPD'}
 def rgb(v): return tuple(int(v[i:i+2],16) for i in (1,3,5))
 def blend(a,b,t): return tuple(round(x+(y-x)*t) for x,y in zip(a,b))

@@ -841,3 +841,43 @@ class FixedSourcePriceTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(ValueError,'unexpected market source'):
                     await m.rate(code,'IRT')
         finally:await m.close()
+
+
+class GoldMarketExpansionTests(unittest.IsolatedAsyncioTestCase):
+    def test_gold_aliases(self):
+        from engine import parse
+        from assets.market_plus import smart_parse
+        for text,code,n in [
+            ('طلای ۲۴ عیار','GOLD24',1),('24 عیار','GOLD24',1),
+            ('۲ گرم طلای ۲۴ عیار','GOLD24',2),('آب شده','MELTED',1),
+            ('طلای آب‌شده','MELTED',1),('۳ مثقال آب شده','MELTED',3),
+            ('آبشده نقدی','MELTED',1),('مثقال طلا','MESGHAL',1)]:
+            req=parse(text)
+            self.assertIsNotNone(req,text)
+            self.assertEqual((req.base,req.amount),(code,Decimal(n)),text)
+        self.assertEqual(parse('2 طلا 24 تومان').target,'IRT')
+        terms,target=smart_parse('2 مثقال آب شده + 3 مثقال آبشده')
+        self.assertEqual(target,'MELTED')
+        self.assertEqual(sum(n for _,n,_ in terms),Decimal(5))
+    async def test_fixed_native_rates_and_history(self):
+        import time
+        from unittest.mock import AsyncMock
+        from engine import ASSETS
+        m=Market()
+        try:
+            now=time.time()
+            row=dict(currency='IRT',unit='gram',unit_size=1,price=113000000,high=114000000,low=112000000,timestamp=now,source='tgju')
+            m.market_rows=AsyncMock(return_value={'GOLD_FUTURES':row,'GOLD_24K_IRR':dict(row,price=34500000,high=35000000,low=34000000)})
+            self.assertEqual(ASSETS['MELTED'][4],'mesghal')
+            self.assertEqual((await m.rate('MELTED','IRT')).rate,Decimal(113000000))
+            self.assertEqual((await m.rate('MELTED','IRR')).rate,Decimal(1130000000))
+            self.assertEqual((await m.rate('GOLD24','IRT')).rate,Decimal(34500000))
+            data=[dict(t=now-i*86400,open=112000000,high=114000000,low=111000000,close=113000000,origin='source',quality=[]) for i in (3,2,1)]
+            m.get=AsyncMock(return_value=dict(meta=dict(symbol='GOLD_FUTURES',currency='IRT',interval='1d',source='TGJU'),data=data))
+            h=await m.chart('MELTED','IRT')
+            self.assertTrue(h)
+            self.assertEqual(h.candles[-1].close,Decimal(113000000))
+            self.assertIn('GOLD_FUTURES.json',m.get.call_args.args[1])
+            m.market_rows=AsyncMock(return_value={'GOLD_FUTURES':dict(row,source='other')})
+            with self.assertRaises(ValueError):await m.rate('MELTED','IRT')
+        finally:await m.close()

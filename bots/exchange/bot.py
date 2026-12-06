@@ -86,7 +86,7 @@ def welcome_text(premium=True):
         '⚡️ فقط اسم ارز یا مقدار دلخواهت رو تایپ کن.\n\n'
         '<blockquote>💎 <b>ارزهای دیجیتال</b> | بیت‌کوین، تتر، اتریوم\n'
         '💵 <b>ارزهای جهانی</b> | دلار، یورو، پوند و...\n'
-        '🪙 <b>طلا و سکه</b> | ۱۸ عیار، امامی، نیم‌سکه\n'
+        '🪙 <b>طلا و سکه</b> | ۱۸ و ۲۴ عیار، آب‌شده، امامی، نیم‌سکه\n'
         '🥈 <b>فلزات گران‌بها</b> | نقره، اونس طلا\n'
         '🛢️ <b>انرژی</b> | نفت برنت</blockquote>\n\n'
         '⌨️ <b>مثلاً بنویس:</b>\n'
@@ -124,12 +124,14 @@ FIELDS={
     'فقط نام ارز، فلز یا کالا را بنویس؛ مثلاً:\n'
     '• تتر، دوج، اتر، ترون، بیت‌کوین\n'
     '• دلار، یورو، درهم، لیر، ریال عربستان\n'
-    '• طلا، سکه، نقره، نفت\n\n'
+    '• طلای ۱۸ و ۲۴ عیار، آب‌شده نقدی، سکه، نقره، نفت\n\n'
     '🔄 <b>۲. تبدیل ارز و مقدار</b>\n'
     '• <code>۱ بیت‌کوین تومان</code>\n'
     '• <code>۱۰۰ دلار تتر</code>\n'
     '• <code>۱۰۰۰۰۰۰ تومان تتر</code>\n'
-    '• <code>۲ گرم طلا</code>\n\n'
+    '• <code>۲ گرم طلا</code>\n'
+    '• <code>۲ گرم طلای ۲۴ عیار</code>\n'
+    '• <code>۳ مثقال آب شده</code>\n\n'
     '🧮 <b>۳. ماشین‌حساب هوشمند</b>\n'
     'بدون ورود به منو، مستقیم تایپ کن:\n'
     '• <code>100 تتر + 200 تتر</code>\n'
@@ -284,7 +286,7 @@ async def show_current_button(m,spec):
 def asset_icon(code,premium=True,defaults=False):
     raw='' if defaults else setting('asset_emoji_'+code)
     if not raw and not defaults and code.endswith('_FREE'): raw=setting('asset_emoji_'+code.split('_')[0])
-    if not raw: return emoji('coin',{'BTC':'₿','ETH':'💠','USDT':'💵','USD':'💵','IRT':'💰','EUR':'💶','GBP':'💷','BRENT':'🛢️','GOLD18':'🟡','GOLD24':'🟡','XAU':'🟡','EMAMI':'🪙'}.get(code,'💎'),premium)
+    if not raw: return emoji('coin',{'BTC':'₿','ETH':'💠','USDT':'💵','USD':'💵','IRT':'💰','EUR':'💶','GBP':'💷','BRENT':'🛢️','GOLD18':'🟡','GOLD24':'🟡','MELTED':'🟡','MESGHAL':'🟡','XAU':'🟡','EMAMI':'🪙'}.get(code,'💎'),premium)
     d=json.loads(raw); fallback=esc(d['fallback'])
     return f'<tg-emoji emoji-id="{d["id"]}">{fallback}</tg-emoji>' if premium else fallback
 def known_code(code):
@@ -562,7 +564,7 @@ def caption(req,target,q,extra,premium=True,defaults=False):
     if req.base in ASSETS:
         unit={'gram':' g','coin':'','mesghal':' mesghal','troy_ounce':' oz','barrel':' bbl'}.get(ASSETS[req.base][4],'')
     def part(key,**values): return tmpl(key,values,premium,defaults=defaults)
-    asset=esc(req.base); amount=esc(fmt(req.amount)+unit)
+    asset=esc({'GOLD24':'طلای ۲۴ عیار','MELTED':'آب‌شده نقدی'}.get(req.base,req.base)); amount=esc(fmt(req.amount)+({'GOLD24':' گرم','MELTED':' مثقال'}.get(req.base,unit)))
     em=asset_icon(req.base,premium,defaults)
     if not setting('asset_emoji_'+req.base): em=compact_icon('header',em,premium)
     price=esc(shown_price(req.amount*q.rate,target)); currency=esc(unit_name(target))

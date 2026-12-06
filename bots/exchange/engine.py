@@ -155,9 +155,10 @@ FIAT.update(COUNTRY_ALIASES)
 IRAN_FEED = 'https://raw.githubusercontent.com/iran-market/iran-market.github.io/main/data/'
 ASSETS = {
  'GOLD18': ('GOLD_18K_IRR','Gold 18K / gram','طلا|طلای 18 عیار|طلا 18 عیار|گرم طلا|گرم طلای 18 عیار','IRT','gram'),
- 'GOLD24': ('GOLD_24K_IRR','Gold 24K / gram','طلای 24 عیار|طلا 24 عیار|گرم طلای 24 عیار','IRT','gram'),
+ 'GOLD24': ('GOLD_24K_IRR','Gold 24K / gram','طلای 24 عیار|طلا 24 عیار|گرم طلای 24 عیار|گرم طلا 24 عیار|طلای 24|طلا 24|24 عیار|طلای 24عیار|طلا 24عیار|24عیار','IRT','gram'),
  'GOLDUSED': ('GOLD_USED_IRR','Used gold / gram','طلای دست دوم|طلا دست دوم','IRT','gram'),
- 'MESGHAL': ('GOLD_MESGHAL_IRR','Gold / mesghal','مثقال طلا|طلای آبشده|آبشده|مثقال طلای آبشده','IRT','mesghal'),
+ 'MESGHAL': ('GOLD_MESGHAL_IRR','Gold / mesghal','مثقال طلا|مثقال|مظنه|مظنه طلا','IRT','mesghal'),
+ 'MELTED': ('GOLD_FUTURES','Melted gold cash / mesghal','آبشده نقدی|طلای آبشده|طلا آبشده|آبشده|آب شده|طلای آب شده|طلا آب شده|آب شده نقدی|طلای آبشده نقدی|طلای آب شده نقدی|مثقال آبشده|مثقال آب شده|مثقال طلای آبشده|مثقال طلای آب شده|melted gold','IRT','mesghal'),
  'EMAMI': ('COIN_EMAMI_IRR','Emami coin','سکه|سکه امامی|تمام سکه امامی','IRT','coin'),
  'BAHAR': ('COIN_BAHAR_IRR','Bahar Azadi coin','سکه بهار آزادی|بهار آزادی','IRT','coin'),
  'HALF': ('COIN_HALF_IRR','Half gold coin','نیم سکه|نیم سکه بهار آزادی','IRT','coin'),
@@ -222,6 +223,7 @@ def parse(text):
     s=re.sub(r'\s+(?:چنده|چقدر(?: است)?|چند است|چند میشه|؟|\?)$','',s).strip('؟? ')
     s=re.sub(r'\b(?:to|به|معادل)\b',' ',s).replace('/',' ')
     s=' '.join(s.split())
+    if s in ALIASES:return Request(D(1),ALIASES[s])
     amount=D(1)
     # Written numbers need a word boundary: "دوج" is DOGE, not "دو" + "ج".
     m=re.match(r'^(\d[\d,]*(?:\.\d+)?|\.\d+|(?:یک|دو|سه|چهار|پنج|ده|صد)(?=\s))(?:\s+|(?=[a-z\u0600-\u06ff]))',s)
@@ -425,7 +427,11 @@ class Market:
         symbol,_,_,currency,unit=ASSETS[code]
         row=(await self.market_rows())[symbol]
         if str(row.get('source','')).lower()!='tgju':raise ValueError('unexpected market source')
-        if row.get('currency')!=currency or row.get('unit')!=unit or D(str(row.get('unit_size')))!=1:
+        # TGJU's gold_futures (cash melted gold) is explicitly per mesghal.
+        # The aggregator currently mislabels its unit as gram; amounts are
+        # unchanged market mesghal quotes already normalized into toman.
+        valid_units=('gram','mesghal') if code=='MELTED' and symbol=='GOLD_FUTURES' else (unit,)
+        if row.get('currency')!=currency or row.get('unit') not in valid_units or D(str(row.get('unit_size')))!=1:
             raise ValueError('unexpected market unit')
         ts=timestamp(row['timestamp'])
         # Do not present an old session as a current quote, including on holidays.

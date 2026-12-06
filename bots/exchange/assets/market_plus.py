@@ -16,7 +16,7 @@ from renderer import render, font, fit, blank_card, card_key
 D=Decimal
 BUNDLED_DASHBOARD=Path(__file__).with_name('dashboard-template.webp')
 DASH_PAIRS=(('BTC','USD'),('USDT','IRT'),('USD','IRT'),('GOLD18','IRT'),('EMAMI','IRT'),('BRENT','USD'))
-HOT=('BTC','USDT','USD','EUR','ETH','TON','SOL','DOGE','TRX','TRY','AED','GOLD18','EMAMI','BRENT')
+HOT=('BTC','USDT','USD','EUR','ETH','TON','SOL','DOGE','TRX','TRY','AED','GOLD18','GOLD24','MELTED','EMAMI','BRENT')
 def native(base): return 'USD' if base in ASSETS and ASSETS[base][3]=='USD' else 'IRT'
 def smart_parse(value):
     s=norm(value)
