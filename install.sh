@@ -91,7 +91,7 @@ update_bot(){
   local stage="$TMP/repo/bots/$folder" save="$TMP/old-$svc" testenv="$TMP/test-$svc" active=0 f ok=1
   local -a items
   if [[ "$folder" == cloud-manager ]]; then items=(app requirements.txt README.md)
-  elif [[ "$folder" == mail ]]; then items=(bot.py store.py smtp_receiver.py webapp.py presentation.py billing.py run.py cloudflare_dns.py requirements.txt README.md tests web install.sh)
+  elif [[ "$folder" == mail ]]; then items=(bot.py store.py smtp_receiver.py webapp.py presentation.py billing.py run.py cloudflare_dns.py gateway.py backup.py postfix-preview.cf Caddyfile.example requirements.txt README.md tests web install.sh)
   else items=(bot.py engine.py renderer.py requirements.txt README.md tests manage.sh assets); fi
   rm -rf -- "$testenv" "$save"
   python3 -m venv "$testenv" || return 1

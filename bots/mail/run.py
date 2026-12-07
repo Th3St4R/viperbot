@@ -8,7 +8,7 @@ def main():
         stopping=True
     for sig in (signal.SIGTERM,signal.SIGINT): signal.signal(sig,stop)
     try:
-        for name in ("bot.py","smtp_receiver.py","webapp.py"):
+        for name in ("bot.py","smtp_receiver.py","webapp.py","gateway.py"):
             children.append(subprocess.Popen([sys.executable,name]))
         while not stopping:
             if any(p.poll() is not None for p in children): return 1
