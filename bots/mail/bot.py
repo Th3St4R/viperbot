@@ -10,6 +10,7 @@ from email import policy
 from email.parser import BytesParser
 from store import Store, MailError
 import presentation
+import billing
 
 LOG = logging.getLogger("viper-mail")
 MENU = {"keyboard":[["➕ ساخت ایمیل","📬 صندوق دریافت"],["📧 ایمیل‌های من","💎 خرید ظرفیت"]],"resize_keyboard":True}
@@ -53,6 +54,10 @@ def handle(tg, store, admin, msg):
         return
     owner=msg.get("from",{}).get("id")
     if not isinstance(owner,int) or owner<=0 or msg["chat"]["id"]!=owner:
+        return
+    if msg.get("successful_payment"):
+        if billing.fulfill(store,owner,msg["successful_payment"]):
+            tg.send(owner,"✅ پرداخت ثبت شد و ظرفیت حساب فعال شد.")
         return
     text=msg.get("text","").strip()
     if not text:
@@ -105,8 +110,10 @@ def handle(tg, store, admin, msg):
         elif cmd=="/delete" and len(args)==2 and args[1]=="confirm":
             store.delete(owner,int(args[0]))
             tg.send(owner,"✅ ایمیل و پیام‌ها حذف شدند. آدرس دوباره واگذار نمی‌شود.")
+        elif cmd=="/paysupport":
+            tg.send(owner,os.getenv("PAY_SUPPORT","برای پیگیری پرداخت به پشتیبانی اعلام کنید: @vipersupp"))
         elif cmd=="/buy":
-            tg.send(owner,"سه ایمیل رایگان است. پرداخت خودکار هنوز فعال نیست؛ برای خرید ظرفیت با ادمین تماس بگیرید.")
+            billing.invoice(tg,store,owner)
         elif cmd=="/grant" and owner==admin and len(args)==3:
             store.grant(*(int(x) for x in args))
             tg.send(owner,"✅ ظرفیت دستی ثبت شد.")
@@ -123,8 +130,12 @@ def main():
     offset=0
     while True:
         try:
-            for update in tg.api("getUpdates",offset=offset,timeout=5,allowed_updates=["message","callback_query"]):
+            for update in tg.api("getUpdates",offset=offset,timeout=5,allowed_updates=["message","callback_query","pre_checkout_query"]):
                 try:
+                    if update.get("pre_checkout_query"):
+                        billing.precheck(tg,store,update["pre_checkout_query"])
+                        offset=update["update_id"]+1
+                        continue
                     q=update.get("callback_query")
                     if q:
                         tg.api("answerCallbackQuery",callback_query_id=q["id"])
