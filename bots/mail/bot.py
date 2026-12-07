@@ -9,6 +9,7 @@ import urllib.error
 from email import policy
 from email.parser import BytesParser
 from store import Store, MailError
+import presentation
 
 LOG = logging.getLogger("viper-mail")
 MENU = {"keyboard":[["➕ ساخت ایمیل","📬 صندوق دریافت"],["📧 ایمیل‌های من","💎 خرید ظرفیت"]],"resize_keyboard":True}
@@ -61,7 +62,19 @@ def handle(tg, store, admin, msg):
     cmd=args.pop(0).split("@")[0]
     try:
         if cmd in ("/start","/help"):
-            tg.send(owner,HELP,True)
+            presentation.start(tg,store,owner)
+        elif cmd=="/admin" and owner==admin:
+            tg.send(owner,"/grant USER EXTRA DAYS\n/ui KEY VALUE\n/emoji KEY ID\n/emojiid (reply to a custom emoji message)\nKeys: welcome,new,inbox,boxes,buy,web")
+        elif cmd=="/ui" and owner==admin and len(args)>=2:
+            presentation.set_setting(store,args[0]," ".join(args[1:]))
+            tg.send(owner,"✅ متن ذخیره شد.")
+        elif cmd=="/emoji" and owner==admin and len(args)==2:
+            presentation.set_setting(store,"emoji."+args[0],args[1])
+            tg.send(owner,"✅ ایموجی ذخیره شد.")
+        elif cmd=="/emojiid" and owner==admin:
+            reply=msg.get("reply_to_message",{})
+            ids=[e["custom_emoji_id"] for e in reply.get("entities",[]) if e.get("type")=="custom_emoji"]
+            tg.send(owner,"\n".join(ids) or "به پیام دارای ایموجی پرمیوم ریپلای کنید.")
         elif cmd=="/domains":
             tg.send(owner,"\n".join(sorted(store.domains)))
         elif cmd=="/new":
@@ -110,9 +123,18 @@ def main():
     offset=0
     while True:
         try:
-            for update in tg.api("getUpdates",offset=offset,timeout=5,allowed_updates=["message"]):
+            for update in tg.api("getUpdates",offset=offset,timeout=5,allowed_updates=["message","callback_query"]):
                 try:
-                    handle(tg,store,admin,update.get("message",{}))
+                    q=update.get("callback_query")
+                    if q:
+                        tg.api("answerCallbackQuery",callback_query_id=q["id"])
+                        m=q.get("message",{})
+                        owner=q.get("from",{}).get("id")
+                        cmd=presentation.COMMANDS.get(q.get("data","")[3:]) if q.get("data","").startswith("ui:") else None
+                        if cmd and m.get("chat",{}).get("type")=="private" and m["chat"]["id"]==owner:
+                            handle(tg,store,admin,{"chat":m["chat"],"from":q["from"],"text":cmd})
+                    else:
+                        handle(tg,store,admin,update.get("message",{}))
                 except Exception:
                     LOG.warning("Message handling failed")
                 offset=update["update_id"]+1
