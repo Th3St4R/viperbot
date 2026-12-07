@@ -15,3 +15,6 @@ Hardened public SMTP gateway (TLS, queueing, recipient validation before accept,
 
 ## Gateway and backup preview
 The supervisor also runs the loopback Postfix socketmap on 8786. gateway.py validates actual recipients and configured domains; postfix-preview.cf is a configuration fragment for a dedicated receive-only Postfix host (not automatically applied). Caddyfile.example is a starting point for HTTPS. backup.py uses the SQLite backup API and checks the snapshot, but encryption, offsite scheduling, restore drills, and production Postfix/Caddy integration still require operator setup and validation. No outgoing relay is offered. Test against a real gateway and verify rejection of unknown recipients and external relay attempts before publishing MX.
+
+## UI standard
+Button-first user and admin navigation; no command typing after Telegram Start. Guided fields for custom names, admin values, and premium emoji. Existing commands retained for compatibility. All new button flows require staging tests.

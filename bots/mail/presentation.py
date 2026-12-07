@@ -24,7 +24,7 @@ def set_setting(store,key,value):
 def label(saved,key):
     return saved.get(key,DEFAULT[key])
 
-def start(tg,store,user):
+def start(tg,store,user,admin=False):
     s=settings(store)
     text=label(s,"welcome")
     rows=[]
@@ -42,6 +42,8 @@ def start(tg,store,user):
         if s.get("emoji.web"):
             item["icon_custom_emoji_id"]=s["emoji.web"]
         rows.append([item])
+    if admin: rows.append([{"text":"⚙️ پنل مدیریت","callback_data":"nav:admin"}])
+    rows.append([{"text":"🎧 پشتیبانی","callback_data":"nav:support"}])
     payload={"chat_id":user,"text":text,"reply_markup":{"inline_keyboard":rows}}
     if s.get("emoji.welcome"):
         payload["text"]="⭐ "+text

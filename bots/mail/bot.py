@@ -11,6 +11,7 @@ from email.parser import BytesParser
 from store import Store, MailError
 import presentation
 import billing
+import menus
 
 LOG = logging.getLogger("viper-mail")
 MENU = {"keyboard":[["➕ ساخت ایمیل","📬 صندوق دریافت"],["📧 ایمیل‌های من","💎 خرید ظرفیت"]],"resize_keyboard":True}
@@ -62,14 +63,22 @@ def handle(tg, store, admin, msg):
     text=msg.get("text","").strip()
     if not text:
         return
+    if not text.startswith("/"):
+        try:
+            if menus.input_value(tg,store,owner,admin,msg): return
+        except (MailError,ValueError):
+            menus.send(tg,owner,"⚠️ مقدار نامعتبر؛ دوباره وارد کنید.",[[menus.HOME]])
+            return
+        menus.home(tg,store,owner,admin)
+        return
     text={"➕ ساخت ایمیل":"/new","📬 صندوق دریافت":"/inbox","📧 ایمیل‌های من":"/boxes","💎 خرید ظرفیت":"/buy"}.get(text,text)
     args=text.split()
     cmd=args.pop(0).split("@")[0]
     try:
         if cmd in ("/start","/help"):
-            presentation.start(tg,store,owner)
+            menus.home(tg,store,owner,admin)
         elif cmd=="/admin" and owner==admin:
-            tg.send(owner,"/grant USER EXTRA DAYS\n/ui KEY VALUE\n/emoji KEY ID\n/emojiid (reply to a custom emoji message)\nKeys: welcome,new,inbox,boxes,buy,web")
+            menus.admin(tg,store,owner)
         elif cmd=="/ui" and owner==admin and len(args)>=2:
             presentation.set_setting(store,args[0]," ".join(args[1:]))
             tg.send(owner,"✅ متن ذخیره شد.")
@@ -118,7 +127,7 @@ def handle(tg, store, admin, msg):
             store.grant(*(int(x) for x in args))
             tg.send(owner,"✅ ظرفیت دستی ثبت شد.")
         else:
-            tg.send(owner,HELP)
+            menus.home(tg,store,owner,admin)
     except (MailError,ValueError) as err:
         tg.send(owner,"⚠️ "+str(err)[:300])
 
@@ -141,9 +150,8 @@ def main():
                         tg.api("answerCallbackQuery",callback_query_id=q["id"])
                         m=q.get("message",{})
                         owner=q.get("from",{}).get("id")
-                        cmd=presentation.COMMANDS.get(q.get("data","")[3:]) if q.get("data","").startswith("ui:") else None
-                        if cmd and m.get("chat",{}).get("type")=="private" and m["chat"]["id"]==owner:
-                            handle(tg,store,admin,{"chat":m["chat"],"from":q["from"],"text":cmd})
+                        if isinstance(owner,int) and owner>0 and m.get("chat",{}).get("type")=="private" and m["chat"]["id"]==owner:
+                            menus.callback(tg,store,owner,admin,q.get("data",""))
                     else:
                         handle(tg,store,admin,update.get("message",{}))
                 except Exception:
@@ -154,7 +162,7 @@ def main():
                 offset=update["update_id"]+1
             for n in store.notifications():
                 try:
-                    tg.send(n["owner"],"📬 پیام جدید برای "+n["address"]+"\n/read "+str(n["id"]))
+                    menus.send(tg,n["owner"],"📬 پیام جدید برای "+n["address"],[[menus.b("مشاهده پیام","msg:"+str(n["id"])),menus.HOME]])
                     store.mark_notified(n["id"])
                 except urllib.error.HTTPError as err:
                     if err.code in (400,403):
