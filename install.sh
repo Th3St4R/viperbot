@@ -25,6 +25,7 @@ choose(){
   case "$1" in
     1) svc=viper-cloud-manager; folder=cloud-manager; admin=ADMIN_IDS; token=TELEGRAM_BOT_TOKEN;;
     2) svc=viper-exchange; folder=exchange; admin=ADMIN_ID; token=BOT_TOKEN;;
+    5) svc=viper-mail; folder=mail; admin=ADMIN_ID; token=BOT_TOKEN;;
     *) return 1;;
   esac
   root=/opt/$svc; conf=/etc/$svc/bot.env; state=/var/lib/$svc
@@ -90,6 +91,7 @@ update_bot(){
   local stage="$TMP/repo/bots/$folder" save="$TMP/old-$svc" testenv="$TMP/test-$svc" active=0 f ok=1
   local -a items
   if [[ "$folder" == cloud-manager ]]; then items=(app requirements.txt README.md)
+  elif [[ "$folder" == mail ]]; then items=(bot.py store.py smtp_receiver.py webapp.py presentation.py billing.py run.py cloudflare_dns.py requirements.txt README.md tests web install.sh)
   else items=(bot.py engine.py renderer.py requirements.txt README.md tests manage.sh assets); fi
   rm -rf -- "$testenv" "$save"
   python3 -m venv "$testenv" || return 1
@@ -167,6 +169,8 @@ if folder == 'cloud-manager':
               ('READ_ONLY_IDS','Read-only IDs (subset of admins; blank clears)',False),
               ('MONITOR_SECONDS','DNS monitoring interval (0 or >=300 seconds)',False),
               ('BACKUP_SECONDS','Backup interval (0 or >=3600 seconds)',False)]
+elif folder == 'mail':
+    fields = [('BOT_TOKEN','Telegram bot token',True), ('ADMIN_ID','Admin numeric ID',False)]
 else:
     fields = [('BOT_TOKEN','Telegram bot token',True),
               ('ADMIN_ID','Admin numeric ID',False),
@@ -297,6 +301,9 @@ repair_bot(){
   chmod -R a+rX "$root/.venv" || return 1
   if [[ "$folder" == cloud-manager ]]; then
     chmod -R a+rX "$root/app" || return 1
+  elif [[ "$folder" == mail ]]; then
+    chmod a+r "$root/"*.py || return 1
+    chmod -R a+rX "$root/web" || return 1
   else
     chmod a+r "$root/bot.py" "$root/engine.py" "$root/renderer.py" || return 1
   fi
@@ -339,10 +346,11 @@ while true; do
   printf '\n========================================\n          VIPERBOT | BOT MANAGER\n========================================\n'
   choose 1; printf '1) Cloud Manager  [%s]\n' "$(status_line)"
   choose 2; printf '2) Viper Exchange [%s]\n' "$(status_line)"
-  printf '3) Install both (separate bot tokens)\n4) Update manager menu\n0) Exit\n'
+  choose 5; printf '5) Viper Mail (staging) [%s]\n' "$(status_line)"
+  printf '3) Install both original bots (separate tokens)\n4) Update manager menu\n0) Exit\n'
   read -r -p 'Choose: ' n <&3 || break
   case "$n" in
-    1|2) choose "$n"; bot_menu;;
+    1|2|5) choose "$n"; bot_menu;;
     3) for b in 1 2; do choose "$b"; install_bot || echo "Installation failed: $svc"; done;;
     4) if source_tree && bash -n "$TMP/repo/install.sh"; then install -m 0755 "$TMP/repo/install.sh" "$SELF"; echo 'Manager updated. Run viperbot again.'; break; fi;;
     0) break;;

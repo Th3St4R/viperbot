@@ -148,6 +148,9 @@ def main():
                         handle(tg,store,admin,update.get("message",{}))
                 except Exception:
                     LOG.warning("Message handling failed")
+                    # Do not acknowledge payment updates that have not been durably recorded.
+                    if update.get("message",{}).get("successful_payment") or update.get("pre_checkout_query"):
+                        raise
                 offset=update["update_id"]+1
             for n in store.notifications():
                 try:
