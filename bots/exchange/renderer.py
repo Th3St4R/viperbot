@@ -169,7 +169,8 @@ def render(base,target,quote,points,brand='Viper Exchange',extra=()):
         d.text((109,430),'PRICE HISTORY',font=font(24,True),fill=ink)
         d.text((650,635),'HISTORY UNAVAILABLE',font=font(29,True),fill=muted,anchor='mm')
     stamp=datetime.fromtimestamp(quote.ts,timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
-    d.text((105,868),stamp,font=font(19),fill=muted)
+    if 'last recorded; not live' in quote.source:stamp='LAST RECORDED (NOT LIVE)  ·  '+stamp
+    d.text((105,868),stamp,font=fit(d,stamp,620,19,False),fill=muted)
     d.text((1190,868),brand.upper(),font=fit(d,brand.upper(),600,23),fill=ink,anchor='ra')
     # Prominent channel watermark in the left footer, away from the asset art.
     d.rounded_rectangle((105,910,610,986),radius=18,fill='#111827')

@@ -881,3 +881,30 @@ class GoldMarketExpansionTests(unittest.IsolatedAsyncioTestCase):
             m.market_rows=AsyncMock(return_value={'GOLD_FUTURES':dict(row,source='other')})
             with self.assertRaises(ValueError):await m.rate('MELTED','IRT')
         finally:await m.close()
+
+
+class LastRecordedMarketTests(unittest.IsolatedAsyncioTestCase):
+    async def test_recently_checked_last_dollar_preserves_original_time(self):
+        import time
+        from unittest.mock import AsyncMock
+        m=Market()
+        try:
+            now=time.time()
+            row=dict(currency='IRT',unit='unit',unit_size=1,price=289500,source='tgju',
+                     timestamp=now-12*3600,checked_at=now-1800,stale=False,quality=[])
+            m.market_rows=AsyncMock(return_value={'USD_IRR_FREE':row})
+            q=await m.cached_rate('USD','IRT')
+            self.assertEqual(q.rate,Decimal(289500))
+            self.assertEqual(q.ts,row['timestamp'])
+            self.assertIn('last recorded; not live',q.source)
+            self.assertEqual((await m.cached_rate('USD','IRR')).rate,Decimal(2895000))
+            self.assertIn('last recorded; not live',(await m.cached_rate('IRT','USD')).source)
+            from assets.market_plus import calculate
+            result=await calculate(m,'2 دلار تومان')
+            self.assertEqual(result['total'],'579,000')
+            self.assertEqual(result['last_recorded_ts'],q.ts)
+            for updates in (dict(stale=True),dict(checked_at=now-7200),dict(timestamp=now-73*3600),dict(quality=['spike']),dict(source='other')):
+                m.market_rows.return_value={'USD_IRR_FREE':dict(row,**updates)}
+                m.quotes.clear()
+                with self.assertRaises(ValueError):await m.cached_rate('USD','IRT')
+        finally:await m.close()

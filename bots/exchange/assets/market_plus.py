@@ -72,6 +72,7 @@ async def calculate(market,expression,include_local=True):
         return val.rstrip('0').rstrip('.') if '.' in val else val
     output=precise if same else fmt
     approximate=any(any(x in q.source.lower() for x in ('estimate','reference','dated purchase')) for q in quotes)
+    recorded=[q.ts for q in quotes if 'last recorded; not live' in q.source]
     local=None
     if include_local and target!='IRT':
         if target=='IRR':
@@ -82,11 +83,12 @@ async def calculate(market,expression,include_local=True):
             try:
                 local_quote=await asyncio.wait_for(market.cached_rate(target,'IRT'),1.8)
                 if local_quote.rate>0 and local_quote.rate.is_finite():
+                    if 'last recorded; not live' in local_quote.source:recorded.append(local_quote.ts)
                     local=dict(total=fmt(total*local_quote.rate),target='IRT',approx=approximate or any(x in local_quote.source.lower() for x in ('estimate','reference','dated purchase')),ts=local_quote.ts)
             except Exception:
                 pass
     return {'total':output(total),'target':target,'terms':[{'sign':sign,'amount':precise(n),'asset':a,'value':output(v),'source':rates[a].source if a in rates else 'identity','ts':rates[a].ts if a in rates else None} for sign,n,a,v in values],
-            'approx':approximate,'local':local,'local_requested':include_local and target!='IRT'}
+            'approx':approximate,'local':local,'local_requested':include_local and target!='IRT','last_recorded_ts':min(recorded) if recorded else None}
 
 class FastMarket:
     def __init__(self,market,brand,art):
@@ -346,6 +348,9 @@ def dashboard_image(rows,history,art):
         if q and q.change is not None:change+='  '+reference
         d.rounded_rectangle((x-105,y+33,x+105,y+69),radius=12,outline=color,width=2)
         d.text((x,y+51),change,font=fit(d,change,196,22),fill=color,anchor='mm')
+        if q and 'last recorded; not live' in q.source:
+            label=datetime.fromtimestamp(q.ts,timezone.utc).strftime('LAST: %d %b %H:%M UTC')
+            d.text((x,y+85),label,font=fit(d,label,240,15),fill=gold,anchor='mm')
     if history:
         bars=history.candles[-48:]; lo=min(c.low for c in bars);hi=max(c.high for c in bars);span=hi-lo or max(hi*D('.001'),D('.00001'))
         def yy(v):return 545-float((v-lo)/span)*195
@@ -464,7 +469,7 @@ async def start_web(fast,db,token,setting,admin,join_check=None):
             try:
                 q=await asyncio.wait_for(fast.market.cached_rate(a,'IRT'),4)
                 value=D(n)*q.rate
-                return dict(asset=a,amount=n,cost=c,value=fmt(value),profit=fmt(value-D(c)),ts=q.ts)
+                return dict(asset=a,amount=n,cost=c,value=fmt(value),profit=fmt(value-D(c)),ts=q.ts,last_recorded='last recorded; not live' in q.source)
             except Exception:return dict(asset=a,amount=n,cost=c,value=None,profit=None,ts=None)
         return response({'favorites':favorites,'alerts':alerts,'holdings':await asyncio.gather(*(val(r) for r in holdings))})
     async def personal_write(request):

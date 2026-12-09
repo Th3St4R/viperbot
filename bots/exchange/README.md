@@ -104,3 +104,6 @@ TGJU-backed symbols also reject unexpected upstream source labels. A dashboard c
 
 ## 24K and cash melted gold
 GOLD24 uses TGJU GOLD_24K_IRR (toman per gram). MELTED uses TGJU GOLD_FUTURES (cash melted gold, toman per mesghal), separate from MESGHAL (GOLD_MESGHAL_IRR). The aggregator currently labels GOLD_FUTURES as gram, but the original provider https://www.tgju.org/profile/gold_futures explicitly quotes per mesghal; the verified symbol-specific override keeps the reported toman number unchanged and accepts only unit size 1. No generic unit overrides or alternate pricing sources. Both have daily OHLC, search aliases, calculator, gold-themed cards, and warm cache. Existing saved MESGHAL holdings/favorites remain unchanged. The fixed six-tile dashboard layout is unchanged.
+
+## Last recorded TGJU rate
+If the original quote is older than 90 minutes, the same fixed TGJU symbol is usable for up to 72 hours only when the upstream row explicitly reports non-stale, no quality flags, and a valid check within 90 minutes. Original timestamp and price are preserved; cards, captions, dashboard, calculator and Mini App label it last recorded / not live. Old or flagged checks still fail. No substitution with USDT, no artificial timestamp refresh. Existing alert freshness guard remains in effect.

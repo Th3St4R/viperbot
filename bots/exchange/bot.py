@@ -586,6 +586,10 @@ def caption(req,target,q,extra,premium=True,defaults=False):
                 clock=part('clock',emoji=compact_icon('clock',emoji('time','⚡',premium),premium),time=stamp),notice='\n'.join(notice),sponsor=part('sponsor'),
                 emoji=em,amount=amount,asset=asset,price=price,unit=currency,time=stamp)
     text=part('quote',**values) if not defaults and setting('text_quote') else '\n\n'.join(v for v in [header,'\n'.join(prices+([change] if change else [])),values['ranges'],values['clock']] if v)
+    recorded=[(code,x) for code,x in [(target,q),*extra] if 'last recorded; not live' in x.source]
+    if recorded:
+        stamps=['آخرین نرخ ثبت‌شده '+esc(unit_name(code))+': '+jdatetime.datetime.fromgregorian(datetime=datetime.fromtimestamp(x.ts,ZoneInfo('Asia/Tehran'))).strftime('%Y/%m/%d | %H:%M') for code,x in recorded]
+        text+='\n\n🕒 '+'\n'.join(stamps)+' (لحظه‌ای نیست)'
     if not defaults and len(html.unescape(re.sub(r'<[^>]*>','',text)).encode('utf-16-le'))//2>1024:
         return caption(req,target,q,extra,premium,True)
     return text
@@ -948,7 +952,7 @@ async def rate_or_none(a,b):
 async def show_favorites(m,uid):
     pairs=db.execute('SELECT base,target FROM favorites WHERE uid=? ORDER BY base,target',(uid,)).fetchall()
     quotes=await asyncio.gather(*(rate_or_none(a,b) for a,b in pairs))
-    lines=[f'{esc(a)}/{esc(b)}: <b>{fmt(q.rate)}</b> · {market_stamp(q)}' if q else f'{esc(a)}/{esc(b)}: —' for (a,b),q in zip(pairs,quotes)]
+    lines=[f'{esc(a)}/{esc(b)}: <b>{fmt(q.rate)}</b> · {market_stamp(q)}'+(' · آخرین نرخ ثبت‌شده' if 'last recorded; not live' in q.source else '') if q else f'{esc(a)}/{esc(b)}: —' for (a,b),q in zip(pairs,quotes)]
     await public_send(m,'favorites','\n'.join(lines) or '📭 هنوز ارزی اضافه نکردی.\n➕ اولین ارزت رو ثبت کن!',controls=market_controls('fav',pairs))
 async def show_alerts(m,uid):
     rows=db.execute('SELECT id,base,target,direction,threshold FROM alerts WHERE uid=? AND active=1 ORDER BY id',(uid,)).fetchall()
@@ -961,7 +965,7 @@ async def show_portfolio(m,uid):
         n=Decimal(n); cost=Decimal(cost)
         if not q: missing+=1; lines.append(f'{a}: {fmt(n)} · نرخ ناموجود'); continue
         value=n*q.rate; total+=value; cost_total+=cost
-        lines.append(f'{a}: {fmt(n)} · {fmt(value)} تومان\nسود/زیان: {fmt(value-cost)}')
+        lines.append(f'{a}: {fmt(n)} · {fmt(value)} تومان\nسود/زیان: {fmt(value-cost)}'+(' · آخرین نرخ ثبت‌شده '+market_stamp(q) if 'last recorded; not live' in q.source else ''))
     if rows: lines.append(f'\nارزش اقلام دارای نرخ: {fmt(total)} تومان\nسود/زیان همان اقلام: {fmt(total-cost_total)}'+(f'\n{missing} دارایی بدون نرخ' if missing else ''))
     await public_send(m,'portfolio','\n'.join(lines) or '💼 هنوز دارایی ثبت نکردی.\n➕ اولین دارایی‌ات رو اضافه کن!',controls=market_controls('holding',rows))
 @dp.message(Command('favorites','favadd','favdel','alerts','alert','alertdel','portfolio','holding','holdingdel','chart'))
@@ -1533,6 +1537,9 @@ async def send_calculation(m,expression):
             lines.append(f'💵 <b>{"≈ " if local["approx"] else ""}{esc(local["total"])} toman</b>')
         elif result.get('local_requested'):
             lines.append('💵 نرخ تومان فعلاً در دسترس نیست.')
+        if result.get('last_recorded_ts'):
+            stamp=jdatetime.datetime.fromgregorian(datetime=datetime.fromtimestamp(result['last_recorded_ts'],ZoneInfo('Asia/Tehran'))).strftime('%Y/%m/%d | %H:%M')
+            lines.append('🕒 بر اساس آخرین نرخ ثبت‌شده '+stamp+' (لحظه‌ای نیست)')
         await m.reply('\n'.join(lines),parse_mode='HTML')
     except Exception: await m.answer('⚠️ عبارت نامعتبر است یا نرخ معتبر موجود نیست. دوباره عبارت را بنویسید.')
 

@@ -423,6 +423,21 @@ class Market:
         data=await self.get('iran-market-snapshot',IRAN_FEED+'latest-toman.json',ttl=300)
         categories=data['data']['categories']
         return {r['symbol']:r for items in categories.values() for r in items}
+    @staticmethod
+    def tgju_stamp(row):
+        now=time.time();ts=timestamp(row['timestamp']);age=now-ts
+        if row.get('stale') or not math.isfinite(age) or age<-300 or age>72*3600 or 'spike' in (row.get('quality') or []):
+            raise ValueError('market data stale or flagged')
+        source='Iran Market Data / TGJU (last market quote)'
+        if age>90*60:
+            # The upstream market may not have published a new trade yet.
+            # Only accept a recent, explicitly non-stale recheck of the same
+            # fixed symbol. Never pretend that checking equals a new trade.
+            checked=timestamp(row['checked_at']) if row.get('checked_at') else 0
+            if row.get('stale') is not False or row.get('quality') or not -300<=now-checked<=90*60 or checked<ts:
+                raise ValueError('last recorded quote not recently verified')
+            source+=' (last recorded; not live)'
+        return ts,source
     async def asset(self,code):
         symbol,_,_,currency,unit=ASSETS[code]
         row=(await self.market_rows())[symbol]
@@ -433,25 +448,20 @@ class Market:
         valid_units=('gram','mesghal') if code=='MELTED' and symbol=='GOLD_FUTURES' else (unit,)
         if row.get('currency')!=currency or row.get('unit') not in valid_units or D(str(row.get('unit_size')))!=1:
             raise ValueError('unexpected market unit')
-        ts=timestamp(row['timestamp'])
-        # Do not present an old session as a current quote, including on holidays.
-        if row.get('stale') or time.time()-ts>90*60 or ts>time.time()+300 or 'spike' in (row.get('quality') or []):
-            raise ValueError('market data stale or flagged')
+        ts,source=self.tgju_stamp(row)
         high,low=optional_positive(row.get('high')),optional_positive(row.get('low'))
         if high is None or low is None or high<low: high=low=None
-        return Quote(positive(row['price']),'Iran Market Data / '+str(row.get('source','TGJU'))+' (last market quote)',ts,finite_change(row.get('change_pct')),high,low,'market session')
+        return Quote(positive(row['price']),source,ts,finite_change(row.get('change_pct')),high,low,'market session')
     async def local_fx(self,code):
         row=(await self.market_rows())[code+'_IRR_FREE']
         if str(row.get('source','')).lower()!='tgju':raise ValueError('unexpected market source')
         units=LOCAL_FX_UNITS.get(code,D(1))
         if row.get('currency')!='IRT' or row.get('unit')!='unit' or D(str(row.get('unit_size')))!=units:
             raise ValueError('unexpected currency unit')
-        ts=timestamp(row['timestamp'])
-        if row.get('stale') or not -300<=time.time()-ts<=90*60 or 'spike' in (row.get('quality') or []):
-            raise ValueError('market data stale or flagged')
+        ts,source=self.tgju_stamp(row)
         high,low=optional_positive(row.get('high')),optional_positive(row.get('low'))
         if not valid_range(high,low):high=low=None
-        return Quote(positive(row['price'])/units,'Iran Market Data / '+str(row.get('source','TGJU'))+' (last market quote)',ts,finite_change(row.get('change_pct')),high/units if high else None,low/units if low else None,'market session')
+        return Quote(positive(row['price'])/units,source,ts,finite_change(row.get('change_pct')),high/units if high else None,low/units if low else None,'market session')
     async def stars_reference(self):
         # A dated third-party observation is not a live universal retail price.
         data=await self.get('stars-fragment-reference','https://raw.githubusercontent.com/gift-club/telegram-gifts-dataset/main/data/stars-fragment.json',ttl=3600)
