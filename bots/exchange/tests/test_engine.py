@@ -130,6 +130,8 @@ class DirectMarketTests(unittest.IsolatedAsyncioTestCase):
                 'USD_IRR_FREE':{'currency':'IRT','unit':'unit','unit_size':1,'price':100000,'high':105000,'low':99000,'timestamp':now,'source':'TGJU'},
                 'BRENT_USD':{'currency':'USD','unit':'barrel','unit_size':1,'price':80,'high':82,'low':78,'timestamp':now,'source':'TGJU'},
             })
+            from engine import Quote
+            m.dollar=AsyncMock(return_value=Quote(Decimal(100000),'Alanchand',now,None,Decimal(105000),Decimal(99000)))
             q=await m.rate('USD','IRT')
             self.assertEqual((q.rate,q.high,q.low),(Decimal(100000),Decimal(105000),Decimal(99000)))
             self.assertEqual((await m.rate('USD','IRR')).rate,Decimal(1000000))
@@ -804,12 +806,16 @@ class FixedSourcePriceTests(unittest.IsolatedAsyncioTestCase):
         try:
             row=dict(currency='IRT',unit='unit',unit_size=1,price=290000,timestamp=time.time(),source='tgju')
             m.market_rows=AsyncMock(return_value={'USD_IRR_FREE':row,'TRY_IRR_FREE':dict(row,price=5800)})
+            from engine import Quote
+            m.dollar=AsyncMock(return_value=Quote(Decimal(290000),'Alanchand',time.time()))
             q=await m.cached_rate('USD','IRT')
             alias=await m.cached_rate('USD_FREE','IRT')
             self.assertEqual(alias,q)
-            self.assertEqual(m.market_rows.await_count,1)
+            self.assertEqual(m.dollar.await_count,1)
+            self.assertEqual(m.market_rows.await_count,0)
             self.assertEqual((await m.cached_rate('TRY','IRT')).rate,Decimal(5800))
             m.market_rows=AsyncMock(side_effect=RuntimeError('offline'))
+            m.dollar=AsyncMock(side_effect=RuntimeError('offline'))
             m.usd=AsyncMock(side_effect=AssertionError('no fallback'))
             m.nob=AsyncMock(side_effect=AssertionError('no USDT fallback'))
             m.quotes.clear()
@@ -823,7 +829,7 @@ class FixedSourcePriceTests(unittest.IsolatedAsyncioTestCase):
         m=Market()
         try:
             m.market_rows=AsyncMock(return_value={'USD_IRR_FREE':dict(currency='IRT',unit='unit',unit_size=1,price=100000,timestamp=time.time()-91*60,source='tgju')})
-            with self.assertRaises(ValueError):await m.rate('USD','IRT')
+            with self.assertRaises(ValueError):await m.local_fx('USD')
             m.get=AsyncMock(side_effect=RuntimeError('CoinGecko offline'))
             with self.assertRaises(RuntimeError):await m.rate('BTC','USD')
             self.assertEqual(m.get.await_count,1)
@@ -837,7 +843,7 @@ class FixedSourcePriceTests(unittest.IsolatedAsyncioTestCase):
         try:
             row=dict(currency='IRT',unit='unit',unit_size=1,price=300000,timestamp=time.time(),source='other')
             m.market_rows=AsyncMock(return_value={'USD_IRR_FREE':row,'TRY_IRR_FREE':row,'COIN_EMAMI_IRR':dict(row,unit='coin')})
-            for code in ('USD','TRY','EMAMI'):
+            for code in ('TRY','EMAMI'):
                 with self.assertRaisesRegex(ValueError,'unexpected market source'):
                     await m.rate(code,'IRT')
         finally:await m.close()
@@ -892,19 +898,70 @@ class LastRecordedMarketTests(unittest.IsolatedAsyncioTestCase):
             now=time.time()
             row=dict(currency='IRT',unit='unit',unit_size=1,price=289500,source='tgju',
                      timestamp=now-12*3600,checked_at=now-1800,stale=False,quality=[])
-            m.market_rows=AsyncMock(return_value={'USD_IRR_FREE':row})
-            q=await m.cached_rate('USD','IRT')
+            m.market_rows=AsyncMock(return_value={'EUR_IRR_FREE':row})
+            q=await m.cached_rate('EUR','IRT')
             self.assertEqual(q.rate,Decimal(289500))
             self.assertEqual(q.ts,row['timestamp'])
             self.assertIn('last recorded; not live',q.source)
-            self.assertEqual((await m.cached_rate('USD','IRR')).rate,Decimal(2895000))
-            self.assertIn('last recorded; not live',(await m.cached_rate('IRT','USD')).source)
+            self.assertEqual((await m.cached_rate('EUR','IRR')).rate,Decimal(2895000))
+            self.assertIn('last recorded; not live',(await m.cached_rate('IRT','EUR')).source)
             from assets.market_plus import calculate
-            result=await calculate(m,'2 دلار تومان')
+            result=await calculate(m,'2 یورو تومان')
             self.assertEqual(result['total'],'579,000')
             self.assertEqual(result['last_recorded_ts'],q.ts)
             for updates in (dict(stale=True),dict(checked_at=now-7200),dict(timestamp=now-73*3600),dict(quality=['spike']),dict(source='other')):
-                m.market_rows.return_value={'USD_IRR_FREE':dict(row,**updates)}
+                m.market_rows.return_value={'EUR_IRR_FREE':dict(row,**updates)}
                 m.quotes.clear()
-                with self.assertRaises(ValueError):await m.cached_rate('USD','IRT')
+                with self.assertRaises(ValueError):await m.cached_rate('EUR','IRT')
+        finally:await m.close()
+
+
+class AlanchandDollarAndConversionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_source_and_reciprocal(self):
+        from engine import parse_alanchand_usd,Quote
+        from unittest.mock import AsyncMock
+        from zoneinfo import ZoneInfo
+        import jdatetime,time
+        now=time.time()
+        dt=jdatetime.datetime.fromtimestamp(now,ZoneInfo('Asia/Tehran'))
+        months='فروردین اردیبهشت خرداد تیر مرداد شهریور مهر آبان آذر دی بهمن اسفند'.split()
+        page=f'<h1>قیمت دلار آمریکا</h1><p>به‌روزرسانی قیمت‌ها: {dt.hour:02}:{dt.minute:02} {dt.day} {months[dt.month-1]} {dt.year}</p><h2>قیمت فروش دلار آمریکا</h2><b>۲۹۵٬۶۵۰</b><p>۱ دلار آمریکا برابر است با ۲۹۵٬۶۵۰ تومان</p>'
+        q=parse_alanchand_usd(page,now)
+        self.assertEqual(q.rate,Decimal(295650))
+        with self.assertRaises(ValueError):parse_alanchand_usd(page.replace('۲۹۵٬۶۵۰','۲۹۰٬۰۰۰',1),now)
+        with self.assertRaises(ValueError):parse_alanchand_usd(page,now+73*3600)
+        m=Market()
+        try:
+            m.get=AsyncMock(return_value=page)
+            q=await m.cached_rate('USD','IRT')
+            self.assertIn('Alanchand',q.source)
+            self.assertEqual((await m.cached_rate('IRT','USD')).rate,1/q.rate)
+            self.assertEqual((await m.cached_rate('USD','IRR')).rate,2956500)
+            self.assertFalse(await m.chart('USD','IRT',q))
+            self.assertEqual(m.get.await_count,1)
+        finally:await m.close()
+    async def test_amount_render_cache(self):
+        from engine import fmt_rate,readable_unit_rate,Quote,Request,History
+        from renderer import render_conversion
+        from assets.market_plus import FastMarket
+        from unittest.mock import AsyncMock,patch
+        from io import BytesIO
+        from PIL import Image
+        import time
+        q=Quote(Decimal(1)/Decimal(290000),'Alanchand',time.time())
+        self.assertEqual(fmt_rate(readable_unit_rate('IRT','USD',q)[2]),'290,000')
+        self.assertEqual(fmt_rate(Decimal('1.00025306')),'1.0002531')
+        self.assertEqual(Image.open(BytesIO(render_conversion('IRT','USD',q,Decimal(1000000)))).size,(1800,1012))
+        m=Market()
+        try:
+            m.cached_rate=AsyncMock(return_value=q);m.chart=AsyncMock(return_value=History())
+            f=FastMarket(m,lambda:'Viper','/tmp/no-art.jpg')
+            with patch('assets.market_plus.render',return_value=b'one'),patch('assets.market_plus.render_conversion',side_effect=lambda a,b,q,n,*args:str(n).encode()) as card:
+                a=await f.get(Request(Decimal(1),'IRT','USD'))
+                b=await f.get(Request(Decimal(1000000),'IRT','USD'))
+                c=await f.get(Request(Decimal(2000000),'IRT','USD'))
+                self.assertEqual((a[3],b[3],c[3]),(b'one',b'1000000',b'2000000'))
+                self.assertEqual(await f.get(Request(Decimal(1000000),'IRT','USD')),b)
+                self.assertEqual(card.call_count,2)
+            await f.close()
         finally:await m.close()

@@ -1,5 +1,8 @@
 import asyncio, os, re, time, unicodedata, math
 from datetime import datetime, timezone
+from html.parser import HTMLParser
+from zoneinfo import ZoneInfo
+import jdatetime
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 import httpx
@@ -376,7 +379,7 @@ class Market:
         self.quotes={}; self.quote_locks={}; self.provider_stats={}; self.disabled=set(); self.quote_ttl=12
         self.nob_lock=asyncio.Lock();self.nob_retry_after=0
     async def close(self): await self.http.aclose()
-    async def get(self,key,url,params=None,ttl=30,headers=None):
+    async def get(self,key,url,params=None,ttl=30,headers=None,as_text=False):
         now=time.monotonic()
         if key in self.cache and now-self.cache[key][0]<ttl: return self.cache[key][1]
         lock=self.locks.setdefault(key,asyncio.Lock())
@@ -390,7 +393,7 @@ class Market:
                 started=time.monotonic()
                 try:
                     res=await self.http.get(url,params=params,headers=headers)
-                    res.raise_for_status(); data=res.json()
+                    res.raise_for_status(); data=res.text if as_text else res.json()
                 except Exception:
                     stats['errors']+=1
                     raise
@@ -438,7 +441,13 @@ class Market:
                 raise ValueError('last recorded quote not recently verified')
             source+=' (last recorded; not live)'
         return ts,source
+    async def dollar(self):
+        # Fixed source: Tehran cash USD SELL quote, not midpoint, official
+        # government rate or USDT. Public price page; no undocumented API key.
+        html=await self.get('alanchand-usd-sell','https://alanchand.com/currencies-price/usd',ttl=60,headers={'Accept':'text/html','Accept-Language':'fa-IR,fa;q=0.9'},as_text=True)
+        return parse_alanchand_usd(html)
     async def asset(self,code):
+        if code=='USD_FREE':return await self.dollar()
         symbol,_,_,currency,unit=ASSETS[code]
         row=(await self.market_rows())[symbol]
         if str(row.get('source','')).lower()!='tgju':raise ValueError('unexpected market source')
@@ -615,6 +624,10 @@ class Market:
     async def chart(self,a,b,quote=None,interval=None):
         """Actual provider OHLC in requested currency; no synthetic crosses."""
         try:
+            if a in ('USD','USD_FREE') and b in ('IRT','IRR'):
+                # Historical TGJU candles are a different market reference;
+                # never present them as the new Alanchand sell series.
+                return History()
             if a in LOCAL_FX and b in ('IRT','IRR'):
                 scale=D(10 if b=='IRR' else 1)/LOCAL_FX_UNITS.get(a,D(1))
                 return await self.iran_daily(a+'_IRR_FREE','IRT',scale,quote)
@@ -679,3 +692,64 @@ def fmt(x):
     if x==0: return '0'
     digits=2 if abs(x)>=1 else min(30,max(4,-x.adjusted()+3))
     return f'{x:,.{digits}f}'.rstrip('0').rstrip('.') if digits else f'{x:,}'
+
+
+class PublicPriceText(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts=[];self.skip=0
+    def handle_starttag(self,tag,attrs):
+        if tag in ('script','style','noscript'):self.skip+=1
+    def handle_endtag(self,tag):
+        if tag in ('script','style','noscript') and self.skip:self.skip-=1
+    def handle_data(self,data):
+        if not self.skip:self.parts.append(data)
+
+def parse_alanchand_usd(html,now=None):
+    """Parse only the labelled cash sell quote with its published Tehran date.
+    Fail closed on a layout change, ambiguous rate, or stale response."""
+    parser=PublicPriceText();parser.feed(html)
+    s=norm(' '.join(parser.parts))
+    s=s.replace('٬',',').replace('،',',')
+    # No guessing from an unrelated price elsewhere on a long market page.
+    heading=re.search(r'قیمت فروش دلار آمریکا\s*(?:\(\s*تومان\s*\))?\s*[:：]?\s*([0-9][0-9,]*)',s)
+    # The converter text is a second exact, labelled statement on this page.
+    eq=re.search(r'\b1\s+دلار آمریکا\s+برابر\s+است\s+با\s+([0-9][0-9,]*)\s+تومان',s)
+    if not heading and not eq:raise ValueError('Alanchand USD sell quote missing')
+    def number(m):return positive(m.group(1).replace(',',''))
+    rate=number(heading or eq)
+    if eq and number(eq)!=rate:raise ValueError('Alanchand inconsistent sell quote')
+    if not D(10000)<=rate<=D(10000000):raise ValueError('Alanchand unexpected toman price')
+    month='فروردین اردیبهشت خرداد تیر مرداد شهریور مهر آبان آذر دی بهمن اسفند'.split()
+    stamp=re.search(r'(?:آخرین\s+)?(?:به\s*روز\s*رسانی|بروز\s*رسانی)(?:\s+قیمت\s*ها)?\s*[:：]?\s*(?:ساعت\s+)?(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(?:به\s+وقت\s+تهران\s*)?\(?\s*(?:شنبه|یکشنبه|دو\s*شنبه|سه\s*شنبه|چهار\s*شنبه|پنج\s*شنبه|جمعه)?\s*(\d{1,2})\s+('+'|'.join(month)+r')\s+(\d{4})',s)
+    if not stamp:raise ValueError('Alanchand published timestamp missing')
+    h,m,sec,day,mon,year=stamp.groups()
+    dt=jdatetime.datetime(int(year),month.index(mon)+1,int(day),int(h),int(m),int(sec or 0)).togregorian().replace(tzinfo=ZoneInfo('Asia/Tehran'))
+    ts=dt.timestamp();age=(time.time() if now is None else now)-ts
+    if not -300<=age<=72*3600:raise ValueError('Alanchand quote outside valid time window')
+    source='Alanchand / Tehran cash sell'
+    if age>15*60 or 'بیش از 15 دقیقه' in s:source+=' (last recorded; not live)'
+    return Quote(rate,source,ts,period='market session')
+
+def fmt_amount(x):
+    text=format(D(x),',f')
+    return text.rstrip('0').rstrip('.') if '.' in text else text
+
+def fmt_rate(x):
+    x=D(x)
+    if x==0:return '0'
+    digits=min(30,max(2,8-1-abs(x).adjusted()))
+    return f'{x:,.{digits}f}'.rstrip('0').rstrip('.')
+
+def readable_unit_rate(a,b,q):
+    if 0<q.rate<D('0.001') and a!=b:return b,a,D(1)/q.rate
+    return a,b,q.rate
+
+def conversion_basis(a,b,q):
+    if {a,b}=={'USD','USDT'} and 'CoinGecko' in q.source:return 'GLOBAL USD / USDT'
+    if 'estimate' in q.source.lower():return 'CROSS RATE (ESTIMATE)'
+    if 'Alanchand' in q.source:return 'ALANCHAND / TEHRAN SELL'
+    if 'Nobitex' in q.source:return 'NOBITEX / LOCAL MARKET'
+    if 'TGJU' in q.source:return 'TGJU / FREE MARKET'
+    if 'CoinGecko' in q.source:return 'COINGECKO / GLOBAL MARKET'
+    return 'CONVERSION RATE'

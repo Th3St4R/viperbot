@@ -11,7 +11,7 @@ from PIL import Image, ImageDraw, ImageFilter, features
 from aiohttp import web
 from engine import parse, norm, fmt, ASSETS, COINS, FIAT, STARS_CODE, History, Request, with_chart_range, with_verified_change, COUNTRY_ALIASES
 from babel.numbers import get_currency_name
-from renderer import render, font, fit, blank_card, card_key
+from renderer import render, render_conversion, font, fit, blank_card, card_key
 
 D=Decimal
 BUNDLED_DASHBOARD=Path(__file__).with_name('dashboard-template.webp')
@@ -153,10 +153,24 @@ class FastMarket:
     async def get(self,req):
         k=(req.base,req.target)
         hit=self.fresh(k)
-        if hit:
-            self.metrics['hit']+=1; return hit
-        self.metrics['miss']+=1
-        return await asyncio.shield(self.flight(k))
+        if hit:self.metrics['hit']+=1
+        else:
+            self.metrics['miss']+=1;hit=await asyncio.shield(self.flight(k))
+        if req.amount==1:return hit
+        target,q,extra,_=hit
+        brand=self.brand();generation=self.generation
+        key=('conversion',req.base,target,req.amount,q.rate,q.source,q.ts,tuple((c,x.rate,x.source,x.ts) for c,x in extra),brand)
+        pic=self.rendered.get(key)
+        if pic is None:
+            async with self.render_sem:
+                pic=self.rendered.get(key)
+                if pic is None:
+                    pic=await asyncio.to_thread(render_conversion,req.base,target,q,req.amount,brand,extra)
+                    if generation==self.generation:
+                        self.rendered[key]=pic
+                        while len(self.rendered)>64:self.rendered.popitem(last=False)
+        else:self.rendered.move_to_end(key)
+        return target,q,extra,pic
     async def prime(self,k):
         old=self.ready.get(k)
         if old and time.monotonic()-old[0]<self.ttl()*.65 and self.fresh(k):return

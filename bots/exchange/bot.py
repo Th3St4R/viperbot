@@ -17,7 +17,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.utils.text_decorations import html_decoration
 from urllib.parse import urlsplit
 import jdatetime
-from engine import Market, parse, norm, fmt, Request, ASSETS, COINS, FIAT, STARS_CODE, History, with_chart_range
+from engine import Market, parse, norm, fmt, fmt_amount, fmt_rate, readable_unit_rate, Request, ASSETS, COINS, FIAT, STARS_CODE, History, with_chart_range
 from renderer import render
 from assets.market_plus import FastMarket, calculate, smart_parse, start_web
 from assets.sponsor_gate import SponsorGate, channel_info, MAX_CHANNELS, private_event
@@ -564,10 +564,10 @@ def caption(req,target,q,extra,premium=True,defaults=False):
     if req.base in ASSETS:
         unit={'gram':' g','coin':'','mesghal':' mesghal','troy_ounce':' oz','barrel':' bbl'}.get(ASSETS[req.base][4],'')
     def part(key,**values): return tmpl(key,values,premium,defaults=defaults)
-    asset=esc({'GOLD24':'طلای ۲۴ عیار','MELTED':'آب‌شده نقدی'}.get(req.base,req.base)); amount=esc(fmt(req.amount)+({'GOLD24':' گرم','MELTED':' مثقال'}.get(req.base,unit)))
+    asset=esc({'GOLD24':'طلای ۲۴ عیار','MELTED':'آب‌شده نقدی'}.get(req.base,req.base)); amount=esc(fmt_amount(req.amount)+({'GOLD24':' گرم','MELTED':' مثقال'}.get(req.base,unit)))
     em=asset_icon(req.base,premium,defaults)
     if not setting('asset_emoji_'+req.base): em=compact_icon('header',em,premium)
-    price=esc(shown_price(req.amount*q.rate,target)); currency=esc(unit_name(target))
+    price=esc(('$' if target=='USD' else '')+(fmt_rate(req.amount*q.rate) if req.amount==1 else fmt(req.amount*q.rate))); currency=esc(unit_name(target))
     header=part('header',emoji=em,amount=amount,asset=asset)
     prices=[part('price',emoji=currency_icon(target,'price',premium,defaults),approx=approx_mark(q),price=price,unit=currency)]
     prices.extend(part('extra',emoji=currency_icon(code,'extra',premium,defaults),approx=approx_mark(x),price=esc(shown_price(req.amount*x.rate,code)),unit=esc(unit_name(code))) for code,x in extra)
@@ -586,6 +586,11 @@ def caption(req,target,q,extra,premium=True,defaults=False):
                 clock=part('clock',emoji=compact_icon('clock',emoji('time','⚡',premium),premium),time=stamp),notice='\n'.join(notice),sponsor=part('sponsor'),
                 emoji=em,amount=amount,asset=asset,price=price,unit=currency,time=stamp)
     text=part('quote',**values) if not defaults and setting('text_quote') else '\n\n'.join(v for v in [header,'\n'.join(prices+([change] if change else [])),values['ranges'],values['clock']] if v)
+    if req.amount!=1:
+        a,c,v=readable_unit_rate(req.base,target,q)
+        text+='\n\n↔️ 1 '+esc(unit_name(a))+' = <b>'+esc(('$' if c=='USD' else '')+fmt_rate(v))+'</b> '+esc(unit_name(c))
+    if {req.base,target}=={'USD','USDT'} and 'CoinGecko' in q.source:text+='\n🌐 نرخ جهانی دلار / تتر'
+    if 'Alanchand' in q.source:text+='\n💵 نرخ فروش دلار نقدی تهران'
     recorded=[(code,x) for code,x in [(target,q),*extra] if 'last recorded; not live' in x.source]
     if recorded:
         stamps=['آخرین نرخ ثبت‌شده '+esc(unit_name(code))+': '+jdatetime.datetime.fromgregorian(datetime=datetime.fromtimestamp(x.ts,ZoneInfo('Asia/Tehran'))).strftime('%Y/%m/%d | %H:%M') for code,x in recorded]
@@ -1728,7 +1733,7 @@ async def inline(i:InlineQuery):
     try:
         cached=fast_market.fresh((req.base,req.target))
         if cached:
-            target,q,extra,pic=cached;file_id=fast_market.photo(pic)
+            target,q,extra,pic=cached;file_id=fast_market.photo(pic) if req.amount==1 else None
             if file_id:
                 result=InlineQueryResultCachedPhoto(id=hashlib.sha256((i.query+'photo').encode()).hexdigest()[:32],photo_file_id=file_id,caption=caption(req,target,q,extra,False),parse_mode='HTML')
                 await i.answer([result],cache_time=1,is_personal=True);return

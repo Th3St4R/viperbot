@@ -5,7 +5,7 @@ from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
-from engine import fmt, COINS, ASSETS, History
+from engine import fmt, fmt_amount, fmt_rate, readable_unit_rate, conversion_basis, COINS, ASSETS, History
 from decimal import Decimal as D
 
 THEMES={
@@ -83,7 +83,40 @@ def blank_card(key):
                 if im.size!=(1800,1012): raise ValueError('invalid card dimensions')
                 return im.convert('RGB')
 
+def render_conversion(base,target,quote,amount=D(1),brand='Viper Exchange',extra=()):
+    im=blank_card(card_key(base)).copy();d=ImageDraw.Draw(im)
+    ink='#151B25';muted='#68717D'
+    d.rounded_rectangle((94,96,1200,900),radius=26,fill='#F8FAF9')
+    def put(x,y,text,width,size,bold=True,fill=ink,anchor=None):
+        d.text((x,y),text,font=fit(d,text,width,size,bold),fill=fill,anchor=anchor)
+    def code(c):return 'TOMAN' if c=='IRT' else c
+    def money(v,c,unit=False):return ('$' if c=='USD' else '')+(fmt_rate(v) if unit else fmt(v))
+    approx='≈ ' if any(s in quote.source.lower() for s in ('estimate','reference')) else ''
+    d.rounded_rectangle((120,118,1170,182),radius=18,fill='#E8EDEC')
+    put(145,151,'VIPER EXCHANGE  /  '+base+' → '+target,995,27,True,ink,'lm')
+    put(132,219,'YOU CONVERT',1020,23,True,muted)
+    put(132,260,fmt_amount(amount)+' '+code(base),1020,65)
+    d.line((132,352,1155,352),fill='#DDE4E1',width=2)
+    put(132,377,'CONVERSION RESULT',1020,24,True,muted)
+    put(132,422,approx+money(amount*quote.rate,target,amount==1),1020,100)
+    put(138,548,code(target),1020,29,True,muted)
+    d.rounded_rectangle((130,606,1162,727),radius=20,fill='#E9EFED')
+    put(156,631,'RATE PER UNIT',970,21,True,muted)
+    a,c,v=readable_unit_rate(base,target,quote)
+    put(156,671,'1 '+code(a)+' = '+money(v,c,True)+' '+code(c),970,35)
+    if extra:put(132,751,'  •  '.join(money(amount*q.rate,c,amount==1)+' '+code(c) for c,q in extra),1025,27,True)
+    put(132,806,conversion_basis(base,target,quote),1025,22,True,muted)
+    stamp=datetime.fromtimestamp(quote.ts,timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+    if 'last recorded; not live' in quote.source:stamp='LAST RECORDED · '+stamp
+    put(132,854,stamp,720,19,False,muted)
+    put(1170,854,brand.upper(),350,20,True,ink,'ra')
+    d.rounded_rectangle((105,910,610,986),radius=18,fill='#111827')
+    d.text((357,948),'@viperping',font=font(43,True),fill='#FFFFFF',anchor='mm')
+    out=BytesIO();im.save(out,format='JPEG',quality=96,subsampling=0);return out.getvalue()
+
 def render(base,target,quote,points,brand='Viper Exchange',extra=()):
+    if not isinstance(points,History) or not points:
+        return render_conversion(base,target,quote,D(1),brand,extra)
     # Clone the cached, fixed artwork before adding changing text and OHLC.
     w,h=1800,1012
     accent,pale,symbol=theme(base); dark,light=rgb(accent),rgb(pale)
@@ -93,7 +126,7 @@ def render(base,target,quote,points,brand='Viper Exchange',extra=()):
     d.text((105,108),name.upper(),font=fit(d,name.upper(),1090,36),fill=ink)
     pair=f'{base} / {target}'
     d.text((105,166),pair,font=fit(d,pair,1050,27,False),fill=muted)
-    price=('$' if target=='USD' else '')+fmt(quote.rate)
+    price=('$' if target=='USD' else '')+fmt_rate(quote.rate)
     d.text((102,220),price,font=fit(d,price,1080,100),fill=ink)
     unit='UNIT PRICE  ·  '+target
     if extra:
