@@ -1,0 +1,8 @@
+# Replace placeholder with the dedicated Mini App hostname. HTTPS via Caddy.
+# Do not route SMTP through this HTTP proxy.
+app.example.com {
+    request_body {
+        max_size 16KB
+    }
+    reverse_proxy 127.0.0.1:8785
+}
