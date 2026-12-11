@@ -9,13 +9,30 @@ from io import BytesIO
 from datetime import datetime, timezone
 from PIL import Image, ImageDraw, ImageFilter, features
 from aiohttp import web
-from engine import parse, norm, fmt, ASSETS, COINS, FIAT, STARS_CODE, History, Request, with_chart_range, with_verified_change, COUNTRY_ALIASES
+from engine import parse, norm, fmt, fmt_rate, ASSETS, COINS, FIAT, STARS_CODE, History, Request, with_chart_range, with_verified_change, COUNTRY_ALIASES
 from babel.numbers import get_currency_name
 from renderer import render, render_conversion, font, fit, blank_card, card_key
 
 D=Decimal
 BUNDLED_DASHBOARD=Path(__file__).with_name('dashboard-template.webp')
 DASH_PAIRS=(('BTC','USD'),('USDT','IRT'),('USD','IRT'),('GOLD18','IRT'),('EMAMI','IRT'),('BRENT','USD'))
+CRYPTO_GRID=tuple((a,'USD') for a in ('BTC','ETH','SOL','TON','LTC','XMR','XRP','BNB','TRX'))
+IRAN_GRID=tuple((a,'USD' if a=='BRENT' else 'IRT') for a in ('USD','EUR','TRY','GOLD18','GOLD24','MELTED','EMAMI','HALF','QUARTER','SILVER999','AED','BRENT'))
+GRID_PAIRS={'crypto':CRYPTO_GRID,'iran':IRAN_GRID}
+GRID_LABELS={
+    'BTC':('Bitcoin','بیت‌کوین','₿'),'ETH':('Ethereum','اتریوم','Ξ'),
+    'SOL':('Solana','سولانا','SOL'),'TON':('Toncoin','تون‌کوین','TON'),
+    'LTC':('Litecoin','لایت‌کوین','Ł'),'XMR':('Monero','مونرو','XMR'),
+    'XRP':('XRP','ریپل','XRP'),'BNB':('BNB','بایننس‌کوین','BNB'),
+    'TRX':('Tron','ترون','TRX'),'USD':('US Dollar','دلار آمریکا','$'),
+    'EUR':('Euro','یورو','€'),'TRY':('Turkish Lira','لیر ترکیه','₺'),
+    'GOLD18':('18K Gold / g','طلای ۱۸ عیار / گرم','18K'),
+    'GOLD24':('24K Gold / g','طلای ۲۴ عیار / گرم','24K'),
+    'MELTED':('Melted Gold / mesghal','آب‌شده نقدی / مثقال','Au'),
+    'EMAMI':('Emami Coin','سکه امامی','Au'),'HALF':('Half Coin','نیم سکه','½'),
+    'QUARTER':('Quarter Coin','ربع سکه','¼'),'SILVER999':('Silver 999 / g','نقره ۹۹۹ / گرم','Ag'),
+    'AED':('UAE Dirham','درهم امارات','AED'),'BRENT':('Brent / barrel','نفت برنت / بشکه','OIL')
+}
 HOT=('BTC','USDT','USD','EUR','ETH','TON','SOL','DOGE','TRX','TRY','AED','GOLD18','GOLD24','MELTED','EMAMI','BRENT')
 def native(base): return 'USD' if base in ASSETS and ASSETS[base][3]=='USD' else 'IRT'
 def smart_parse(value):
@@ -95,6 +112,7 @@ class FastMarket:
         self.market=market; self.brand=brand; self.art=Path(art)
         self.ready=OrderedDict(); self.pending={}; self.hist=OrderedDict(); self.hist_tasks={}; self.files=OrderedDict()
         self.render_sem=asyncio.Semaphore(2); self.dashboard=None; self.dash_lock=asyncio.Lock()
+        self.grids={};self.grid_locks={k:asyncio.Lock() for k in GRID_PAIRS}
         self.metrics={'hit':0,'miss':0,'file_hit':0}; self.secondary=set(); self.generation=0; self.rendered=OrderedDict()
     def ttl(self): return max(5,min(60,self.market.quote_ttl))
     def fresh(self,k):
@@ -105,7 +123,7 @@ class FastMarket:
                 self.ready.move_to_end(k);return hit[1]
     def clear(self):
         self.generation+=1
-        self.ready.clear(); self.hist.clear(); self.files.clear(); self.rendered.clear(); self.dashboard=None
+        self.ready.clear(); self.hist.clear(); self.files.clear(); self.rendered.clear(); self.dashboard=None;self.grids.clear()
         for task in list(self.pending.values())+list(self.hist_tasks.values())+list(self.secondary): task.cancel()
         self.pending.clear(); self.hist_tasks.clear(); self.secondary.clear()
     def photo(self,pic):
@@ -130,6 +148,8 @@ class FastMarket:
                     for key in list(self.ready):
                         if key[0]==a and (key[1] or native(a))==b:self.ready.pop(key,None)
                     if (a,b) in DASH_PAIRS:self.dashboard=None
+                    for mode,pairs in GRID_PAIRS.items():
+                        if (a,b) in pairs:self.grids.pop(mode,None)
                 while len(self.hist)>128: self.hist.popitem(last=False)
             task=asyncio.create_task(fetch()); self.hist_tasks[k]=task
             task.add_done_callback(lambda _:self.hist_tasks.pop(k,None))
@@ -224,11 +244,12 @@ class FastMarket:
                 if enabled():
                     try:
                         if key is None:await self.dashboard_data()
+                        elif isinstance(key,str):await self.grid_data(key)
                         else:await self.prime(key)
                     except Exception:pass
                 await asyncio.sleep(2)
         keys=list(dict.fromkeys([(a,None) for a in HOT]+list(DASH_PAIRS)))
-        tasks=[asyncio.create_task(loop(k)) for k in keys]+[asyncio.create_task(loop())]
+        tasks=[asyncio.create_task(loop(k)) for k in keys]+[asyncio.create_task(loop())]+[asyncio.create_task(loop(mode)) for mode in GRID_PAIRS]
         try:await asyncio.gather(*tasks)
         finally:
             for task in tasks:task.cancel()
@@ -252,10 +273,106 @@ class FastMarket:
             pic=await asyncio.to_thread(dashboard_image,rows,history,self.art)
             self.dashboard=(time.monotonic(),rows,history,pic)
             return rows,history,pic
+    async def grid_data(self,mode):
+        pairs=GRID_PAIRS[mode]
+        def current(old):
+            return old and time.monotonic()-old[0]<(self.ttl() if all(q is not None for _,q in old[1]) else 5) and all(q is None or self.market.quote_is_current(a,b,q) for (a,b),q in old[1])
+        old=self.grids.get(mode)
+        if current(old):return old[1:]
+        async with self.grid_locks[mode]:
+            old=self.grids.get(mode)
+            if current(old):return old[1:]
+            generation=self.generation
+            async def one(a,b):
+                try:
+                    q=await asyncio.wait_for(self.market.cached_rate(a,b),5)
+                    # Use genuine daily history only to clarify missing/zero
+                    # changes from TGJU. No mixed-provider USD percentage.
+                    if mode=='iran' and 'Iran Market Data' in q.source and q.change in (None,0):
+                        h=await self.history(a,b,q)
+                        q=with_verified_change(q,h)
+                    return q
+                except Exception:return None
+            qs=await asyncio.gather(*(one(a,b) for a,b in pairs))
+            rows=list(zip(pairs,qs))
+            async with self.render_sem:
+                pic=await asyncio.to_thread(grid_image,mode,rows)
+            if generation!=self.generation:raise ValueError('settings changed')
+            self.grids[mode]=(time.monotonic(),rows,pic)
+            return rows,pic
     async def close(self):
         tasks=list(self.pending.values())+list(self.hist_tasks.values())+list(self.secondary)
         for t in tasks:t.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
+
+
+@lru_cache(maxsize=32)
+def gold_tile(w,h):
+    """Native-resolution metallic gold border and subtle black gradient."""
+    im=Image.new('RGB',(w,h),'#100e0b');d=ImageDraw.Draw(im)
+    d.rounded_rectangle((1,1,w-2,h-2),radius=30,fill='#b38a42')
+    d.rounded_rectangle((3,3,w-4,h-4),radius=28,fill='#171513')
+    layer=Image.new('RGB',(w-8,h-8));ld=ImageDraw.Draw(layer)
+    for y in range(h-8):
+        f=y/max(1,h-9)
+        ld.line((0,y,w-8,y),fill=(int(39-25*f),int(35-23*f),int(28-17*f)))
+    mask=Image.new('L',layer.size);ImageDraw.Draw(mask).rounded_rectangle((0,0,layer.width-1,layer.height-1),radius=26,fill=255)
+    im.paste(layer,(4,4),mask)
+    d=ImageDraw.Draw(im)
+    d.line((32,3,w-32,3),fill='#e8cc8d',width=2)
+    return im
+
+def grid_image(mode,rows):
+    """The supplied reference's compact three-column card layout, drawn at
+    native 1800px resolution. Prices, dates and percentages are never baked in."""
+    if mode not in GRID_PAIRS or tuple(pair for pair,_ in rows)!=GRID_PAIRS[mode]:raise ValueError('invalid dashboard pairs')
+    w=1800; margin=64; gap=26; tile_w=(w-2*margin-2*gap)//3; tile_h=282
+    n=(len(rows)+2)//3; top=158;h=top+n*tile_h+(n-1)*gap+112
+    im=Image.new('RGB',(w,h));d=ImageDraw.Draw(im)
+    for y in range(h):
+        f=y/max(1,h-1);d.line((0,y,w,y),fill=(int(25-13*f),int(21-11*f),int(16-8*f)))
+    gold='#ecc981';white='#fff7e7';muted='#a9a092'
+    d.rounded_rectangle((18,18,w-19,h-19),radius=40,outline='#73572d',width=2)
+    d.text((margin,45),'V',font=font(70,True),fill=gold)
+    d.text((margin+74,53),'VIPER EXCHANGE',font=font(37,True),fill=white)
+    d.text((margin+77,102),'MARKET SNAPSHOT',font=font(20,True),fill=muted)
+    rtl=features.check('raqm')
+    title=('بازار رمزارزها' if mode=='crypto' else 'بازار ایران و کالاها') if rtl else ('CRYPTO MARKET' if mode=='crypto' else 'IRAN & COMMODITIES')
+    kw={'direction':'rtl','language':'fa'} if rtl else {}
+    d.text((w-margin,74),title,font=fit(d,title,800,48),fill=gold,anchor='rm',**kw)
+    d.line((margin,137,w-margin,137),fill='#8b6a36',width=2)
+    tile=gold_tile(tile_w,tile_h)
+    for i,((a,b),q) in enumerate(rows):
+        x=margin+(i%3)*(tile_w+gap);y=top+(i//3)*(tile_h+gap)
+        im.paste(tile,(x,y));d=ImageDraw.Draw(im)
+        cx=x+tile_w/2
+        en,fa,symbol=GRID_LABELS[a]
+        # Gold medallion instead of a low-resolution embedded screenshot.
+        icx=x+78;icy=y+60;rad=36
+        d.ellipse((icx-rad,icy-rad,icx+rad,icy+rad),fill='#6b451e',outline='#e8c67d',width=3)
+        d.ellipse((icx-rad+5,icy-rad+5,icx+rad-5,icy+rad-5),fill='#bd8d3d',outline='#f4d99b',width=2)
+        d.text((icx,icy),symbol,font=fit(d,symbol,57,38),fill='#21160a',anchor='mm')
+        label=fa if rtl and mode=='iran' else en
+        d.text((x+128,y+60),label,font=fit(d,label,tile_w-155,31),fill=white,anchor='lm',**(kw if rtl and mode=='iran' else {}))
+        d.line((x+26,y+108,x+tile_w-26,y+108),fill='#52432c',width=1)
+        if q:
+            price=('$' if b=='USD' else '')+(fmt_rate(q.rate) if q.rate<10 else fmt(q.rate))
+            if any(s in q.source.lower() for s in ('estimate','reference')):price='≈ '+price
+        else:price='—'
+        d.text((cx,y+151),price,font=fit(d,price,tile_w-44,58),fill=white,anchor='mm')
+        if b=='IRT':d.text((cx,y+189),'تومان' if rtl else 'TOMAN',font=font(21),fill=muted,anchor='mm',**kw)
+        change=f'{q.change:+.2f}%' if q and q.change is not None else '—'
+        color='#68e1aa' if q and q.change is not None and q.change>0 else '#ff797e' if q and q.change is not None and q.change<0 else muted
+        period='D CLOSE' if q and q.change_period=='prior daily close' else 'SESSION' if q and q.period=='market session' else '24H'
+        if q and q.change is not None:change+='  '+period
+        d.text((cx,y+222),change,font=fit(d,change,tile_w-48,28),fill=color,anchor='mm')
+        if q:
+            stamp=datetime.fromtimestamp(q.ts,timezone.utc).strftime('%d %b %H:%M UTC')
+            if 'last recorded; not live' in q.source:stamp='LAST: '+stamp
+        else:stamp='NO VERIFIED QUOTE'
+        d.text((cx,y+259),stamp,font=fit(d,stamp,tile_w-48,17,False),fill=muted,anchor='mm')
+    d.text((w/2,h-57),'@viperping',font=font(37,True),fill=gold,anchor='mm')
+    out=BytesIO();im.save(out,format='JPEG',quality=97,subsampling=0);return out.getvalue()
 
 
 def native_dashboard_details(im):

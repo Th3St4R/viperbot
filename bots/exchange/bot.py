@@ -140,7 +140,7 @@ FIELDS={
     '• <code>2 BTC - 500 USD به تومان</code>\n'
     'جمع ارزی و معادل تومان در صورت وجود نرخ نمایش داده می‌شوند.\n\n'
     '📊 <b>۴. داشبورد بازار</b>\n'
-    'فقط <code>بازار</code>، <code>وضعیت بازار</code> یا <code>market</code> را بنویس تا بنر بازار را دریافت کنی.\n\n'
+    '<code>بازار</code> برای ارزهای بازار ایران، طلا، سکه، نقره و نفت؛ <code>کریپتو</code> برای قیمت دلاری ۹ رمزارز.\n\n'
     '⭐ <b>۵. امکانات بازار</b>\n'
     'از منوی اصلی وارد امکانات بازار شو:\n'
     '• ⭐ ارزهای منتخب: فهرست شخصی قیمت‌ها\n'
@@ -154,6 +154,7 @@ FIELDS={
     '🕒 نرخ‌ها و نمودارها به داده معتبر منابع وابسته‌اند؛ علامت ≈ یعنی نرخ برآوردی.\n'
     '🐍 <b>@viperping</b>'),
  'dashboard_caption':('کپشن داشبورد','📊 <b>Viper Exchange | وضعیت بازار</b>\n🕒 زمان و تغییرات بر اساس داده موجود هر منبع.\n🐍 @viperping'),
+ 'crypto_caption':('کپشن داشبورد کریپتو','💎 <b>Viper Exchange | بازار رمزارزها</b>'),
  'dashboard_error':('خطای داشبورد','⚠️ داشبورد فعلاً در دسترس نیست.'),
 
  'favorites':('ارزهای منتخب','⭐ <b>ارزهای منتخب</b>\n{content}'),
@@ -361,8 +362,8 @@ def migrate_minimal_quote():
             except (ValueError,TypeError,KeyError):pass
         db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('quote_buttons_v3','1'))
 
-def dashboard_controls():
-    return menu([[('🔄 تازه‌سازی','plus:dash'),('بازگشت','w:market')]])
+def dashboard_controls(mode='iran'):
+    return menu([[('🔄 تازه‌سازی','plus:crypto' if mode=='crypto' else 'plus:dash'),('بازگشت','w:market')]])
 
 def add_help_button(specs):
     if any(b['action']=='help' for b in specs):return specs
@@ -1029,7 +1030,7 @@ async def run_market(m,uid,cmd,tail,throttle=True):
         await m.answer('ورودی نامعتبر است یا به سقف تعداد ثبت‌ها رسیده‌اید.',reply_markup=market_menu())
 
 def market_menu():
-    return menu([[('⭐ ارزهای منتخب','w:favorites'),('🔔 هشدار قیمت','w:alerts')],[('💼 سبد دارایی','w:portfolio'),('📈 نمودار','w:charts')],[('📊 داشبورد بازار','plus:dash'),('🧮 ماشین حساب','plus:calc')],[('🏠 خانه','u:home')]])
+    return menu([[('⭐ ارزهای منتخب','w:favorites'),('🔔 هشدار قیمت','w:alerts')],[('💼 سبد دارایی','w:portfolio'),('📈 نمودار','w:charts')],[('📊 بازار ایران','plus:dash'),('💎 کریپتو','plus:crypto')],[('🧮 ماشین حساب','plus:calc')],[('🏠 خانه','u:home')]])
 def chart_controls():
     return menu([[('۱۵ دقیقه','u:chart:15M'),('۳۰ دقیقه','u:chart:30M'),('۱ ساعت','u:chart:1H')],
                  [('۴ ساعت','u:chart:4H'),('روزانه','u:chart:1D'),('هفتگی','u:chart:1W')],[('بازگشت','w:market')]])
@@ -1550,22 +1551,25 @@ async def send_calculation(m,expression):
 
 
 MARKET_TRIGGERS=frozenset(('بازار','وضعیت بازار','داشبورد','داشبورد بازار','مارکت','بازار امروز','market','market status','dashboard','market dashboard'))
+CRYPTO_TRIGGERS=frozenset(('کریپتو','کریپتوکارنسی','بازار کریپتو','رمزارزها','ارزهای دیجیتال','crypto','crypto market'))
 HELP_TRIGGERS=frozenset(('راهنما','راهنمای ربات','راهنما ربات','help'))
 def shortcut_kind(text):
     value=norm(text)
     if value in MARKET_TRIGGERS:return 'dashboard'
+    if value in CRYPTO_TRIGGERS:return 'crypto'
     if value in HELP_TRIGGERS:return 'help'
     return None
 
-async def send_market_dashboard(m):
+async def send_market_dashboard(m,mode='iran'):
     try:
-        _,_,pic=await fast_market.dashboard_data()
+        _,pic=await fast_market.grid_data(mode)
         photo=fast_market.photo(pic)
-        controls=dashboard_controls() if m.chat.type=='private' else None
+        key='crypto_caption' if mode=='crypto' else 'dashboard_caption'
+        controls=dashboard_controls(mode) if m.chat.type=='private' else None
         try:
-            sent=await m.answer_photo(photo or BufferedInputFile(pic,'viper-dashboard.jpg'),caption=tmpl('dashboard_caption'),parse_mode='HTML',reply_markup=controls)
+            sent=await m.answer_photo(photo or BufferedInputFile(pic,'viper-dashboard.jpg'),caption=tmpl(key),parse_mode='HTML',reply_markup=controls)
         except TelegramBadRequest:
-            sent=await m.answer_photo(BufferedInputFile(pic,'viper-dashboard.jpg'),caption=tmpl('dashboard_caption',premium=False),parse_mode='HTML',reply_markup=controls)
+            sent=await m.answer_photo(BufferedInputFile(pic,'viper-dashboard.jpg'),caption=tmpl(key,premium=False),parse_mode='HTML',reply_markup=controls)
         if sent.photo:fast_market.remember_photo(pic,sent.photo[-1].file_id)
     except Exception:
         await public_send(m,'dashboard_error')
@@ -1579,7 +1583,9 @@ async def run_shortcut(m,uid,kind):
         await public_send(m,'maintenance');return
     if not allowed(uid):return
     track(uid)
-    await (send_market_dashboard(m) if kind=='dashboard' else send_help(m))
+    if kind=='dashboard':await send_market_dashboard(m)
+    elif kind=='crypto':await send_market_dashboard(m,'crypto')
+    else:await send_help(m)
 
 @dp.callback_query(F.data=='w:help')
 async def help_button(c:CallbackQuery):
@@ -1601,11 +1607,11 @@ async def plus_action(c:CallbackQuery,bot:Bot):
     if action=='plus:calc':
         await c.answer();set_flow(uid,'smart_calc')
         await m.answer('🧮 ماشین حساب هوشمند\n\n⌨️ عبارت دلخواهت رو بنویس:\n100 تتر + 200 تتر\n100 دلار + 20 تتر به تومان\n5 میلیون تومان چند گرم طلا میشه؟\n2 BTC - 500 USD به تومان',reply_markup=cancel_controls());return
-    if action in ('plus:dash','plus:dashhd'):
+    if action in ('plus:dash','plus:dashhd','plus:crypto'):
         await c.answer('📊 دریافت داشبورد')
         if not allowed(uid):return
         track(uid)
-        await send_market_dashboard(m)
+        await send_market_dashboard(m,'crypto' if action=='plus:crypto' else 'iran')
         return
     if uid!=ADMIN or not is_admin_private(m): await c.answer('دسترسی غیرمجاز',show_alert=True);return
     await c.answer()

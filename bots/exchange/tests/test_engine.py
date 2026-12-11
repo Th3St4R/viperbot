@@ -965,3 +965,47 @@ class AlanchandDollarAndConversionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(card.call_count,2)
             await f.close()
         finally:await m.close()
+
+
+class SplitMarketGridTests(unittest.IsolatedAsyncioTestCase):
+    def test_reference_layout_and_pairs(self):
+        from assets.market_plus import GRID_PAIRS,grid_image
+        from engine import Quote,COINS
+        from PIL import Image
+        from io import BytesIO
+        import time
+        crypto=GRID_PAIRS['crypto'];iran=GRID_PAIRS['iran']
+        self.assertEqual(tuple(a for a,b in crypto),('BTC','ETH','SOL','TON','LTC','XMR','XRP','BNB','TRX'))
+        self.assertTrue(all(b=='USD' and a in COINS for a,b in crypto))
+        self.assertFalse(any(a in COINS for a,b in iran))
+        self.assertEqual(len(iran),12)
+        for mode,pairs in GRID_PAIRS.items():
+            q=Quote(Decimal('123456789.123'),'fixture',time.time(),-1.23)
+            im=Image.open(BytesIO(grid_image(mode,[(pair,q if i%2 else None) for i,pair in enumerate(pairs)])))
+            self.assertEqual(im.width,1800)
+            self.assertGreater(im.height,1000)
+    async def test_shortcuts_separate_and_cached(self):
+        from assets.market_plus import FastMarket,GRID_PAIRS
+        from engine import Quote
+        from unittest.mock import AsyncMock,patch
+        import importlib,time
+        b=importlib.import_module('bot')
+        self.assertEqual(b.shortcut_kind(' کریپتو '),'crypto')
+        self.assertEqual(b.shortcut_kind('بازار'),'dashboard')
+        self.assertIsNone(b.shortcut_kind('100 تتر'))
+        self.assertEqual(b.dashboard_controls('crypto').inline_keyboard[0][0].callback_data,'plus:crypto')
+        m=Market()
+        try:
+            m.cached_rate=AsyncMock(return_value=Quote(Decimal(5),'fixture',time.time(),1))
+            f=FastMarket(m,lambda:'Viper','/tmp/no-art')
+            with patch('assets.market_plus.grid_image',side_effect=lambda mode,rows:mode.encode()) as draw:
+                a=await f.grid_data('crypto')
+                c=await f.grid_data('iran')
+                self.assertEqual(a[1],b'crypto')
+                self.assertEqual(c[1],b'iran')
+                self.assertEqual(await f.grid_data('crypto'),a)
+                self.assertEqual(draw.call_count,2)
+                self.assertEqual(m.cached_rate.await_count,sum(map(len,GRID_PAIRS.values())))
+            f.clear();self.assertEqual(f.grids,{})
+            await f.close()
+        finally:await m.close()
