@@ -1048,3 +1048,45 @@ class LuxuryCryptoTemplateTests(unittest.IsolatedAsyncioTestCase):
                     draw.assert_called_once()
                 await f.close()
         finally:await m.close()
+
+
+class PortableBackupTests(unittest.TestCase):
+    def test_backup_live_wal_and_templates(self):
+        import sqlite3,zipfile,json,os
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from assets.backup import create_backup,prepare_assets,backup_files
+        with TemporaryDirectory() as work:
+            root=Path(work);db=sqlite3.connect(root/'bot.sqlite3')
+            try:
+                db.execute('PRAGMA journal_mode=WAL')
+                db.execute('CREATE TABLE settings(key TEXT,value TEXT)')
+                db.execute("INSERT INTO settings VALUES ('brand','Viper')")
+                db.commit()
+                (root/'crypto-luxury-template.jpg').write_bytes(b'old-art')
+                (root/'.env').write_text('BOT_TOKEN=secret')
+                assets=prepare_assets(root)
+                self.assertEqual((assets/'crypto-luxury-template.jpg').read_bytes(),b'old-art')
+                self.assertFalse((root/'crypto-luxury-template.jpg').exists())
+                (assets/'dashboard-template.jpg').write_bytes(b'old-market')
+                path=create_backup(root)
+                self.assertEqual(path.stat().st_mode & 0o777,0o600)
+                self.assertEqual(backup_files(root),[path])
+                with zipfile.ZipFile(path) as z:
+                    self.assertEqual(set(z.namelist()),{'bot.sqlite3','assets/crypto-luxury-template.jpg','assets/dashboard-template.jpg','manifest.json'})
+                    self.assertFalse(json.loads(z.read('manifest.json'))['credentials_included'])
+                    copy=root/'restored.sqlite3';copy.write_bytes(z.read('bot.sqlite3'))
+                restored=sqlite3.connect(copy)
+                try:self.assertEqual(restored.execute('SELECT value FROM settings').fetchone()[0],'Viper')
+                finally:restored.close()
+            finally:db.close()
+    def test_media_menu_buttons(self):
+        import importlib
+        b=importlib.import_module('bot')
+        buttons=[x.callback_data for row in b.admin_home_controls().inline_keyboard for x in row]
+        self.assertIn('plus:media',buttons)
+        self.assertNotIn('plus:cryptoart',buttons)
+        self.assertNotIn('plus:art',buttons)
+        sub=[x.callback_data for row in b.media_controls().inline_keyboard for x in row]
+        self.assertIn('plus:backupnew',sub)
+        self.assertIn('plus:backuplatest',sub)

@@ -12,7 +12,7 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
 from aiogram.types import (Message, CallbackQuery, InlineQuery, InlineQueryResultArticle, InlineQueryResultCachedPhoto,
     InputTextMessageContent, InlineKeyboardMarkup, InlineKeyboardButton, BufferedInputFile,
-    InputMediaPhoto, MessageEntity, WebAppInfo, ChatMemberUpdated)
+    InputMediaPhoto, MessageEntity, WebAppInfo, ChatMemberUpdated, FSInputFile)
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.utils.text_decorations import html_decoration
 from urllib.parse import urlsplit
@@ -21,6 +21,7 @@ from engine import Market, parse, norm, fmt, fmt_amount, fmt_rate, readable_unit
 from renderer import render
 from assets.market_plus import FastMarket, calculate, smart_parse, start_web
 from assets.sponsor_gate import SponsorGate, channel_info, MAX_CHANNELS, private_event
+from assets.backup import prepare_assets, create_backup, backup_files, SEND_LIMIT
 
 TOKEN=os.environ['BOT_TOKEN']; ADMIN=int(os.environ['ADMIN_ID'])
 BRAND=os.getenv('BRAND','Viper Exchange')
@@ -52,7 +53,8 @@ def setting(k,default=''):
 def save(k,v):
     db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',(k,v)); db.commit()
 def esc(v): return html.escape(str(v))
-fast_market=FastMarket(market,lambda:setting('brand',BRAND),Path(DATA)/'dashboard-template.jpg')
+fast_market=FastMarket(market,lambda:setting('brand',BRAND),prepare_assets(DATA)/'dashboard-template.jpg')
+backup_lock=asyncio.Lock()
 def emoji(key, fallback, premium=True):
     eid=setting('emoji_'+key)
     return f'<tg-emoji emoji-id="{eid}">{fallback}</tg-emoji>' if premium and eid.isdigit() else fallback
@@ -1341,9 +1343,47 @@ def admin_home_controls():
                  [('👥 کاربران','a:users'),('🛠 تعمیرات','a:maintenance')],
                  [('🏷 برند و اسپانسر','a:brand'),('🔒 جوین اجباری','a:join')],
                  [('🩺 سلامت API','a:health')],
-                 [('✨ تنظیم Mini App','plus:miniadmin'),('🖼 طرح قدیمی بازار','plus:art')],
-                 [('🎨 طرح کریپتو','plus:cryptoart')],
+                 [('✨ تنظیم Mini App','plus:miniadmin'),('🗂 فایل‌ها و طرح‌ها','plus:media')],
                  [('🏠 خانه','u:home')]])
+def media_controls():
+    return menu([[('🎨 طرح کریپتو','plus:cryptoart'),('🖼 طرح قدیمی بازار','plus:art')],
+                 [('📦 ساخت بکاپ','plus:backupnew'),('📥 آخرین بکاپ','plus:backuplatest')],
+                 [('بازگشت','a:home')]])
+
+async def show_media(m):
+    if not is_admin_private(m):return
+    files=[('کریپتو',fast_market.crypto_art),('طرح قدیمی بازار',fast_market.art)]
+    lines=['🗂 فایل‌ها و طرح‌ها','']
+    for label,path in files:
+        lines.append(label+' | '+(f'ذخیره شده ({path.stat().st_size/1024:.0f} KB)' if path.is_file() else 'پیش‌فرض'))
+    archives=backup_files(DATA)
+    lines.extend(['',f'📦 تعداد بکاپ‌های سرور: {len(archives)}','بکاپ شامل دیتابیس و تصاویر اختصاصی است. توکن و فایل محیطی ارسال نمی‌شود.'])
+    await m.answer('\n'.join(lines),reply_markup=media_controls())
+
+async def send_data_backup(m,create=True):
+    if not is_admin_private(m):return
+    if backup_lock.locked():
+        await m.answer('⏳ بکاپ دیگری در حال انجام است.');return
+    async with backup_lock:
+        try:
+            if create:
+                path=await asyncio.to_thread(create_backup,DATA)
+            else:
+                files=await asyncio.to_thread(backup_files,DATA)
+                if not files:
+                    await m.answer('هنوز بکاپی وجود ندارد.',reply_markup=media_controls());return
+                path=files[0]
+            if path.stat().st_size>SEND_LIMIT:
+                await m.answer('✅ بکاپ روی سرور ذخیره شده ولی از حد ارسال تلگرام بزرگ‌تر است.\n'+str(path),reply_markup=media_controls());return
+            try:
+                await m.answer_document(FSInputFile(path),caption='📦 بکاپ Viper Exchange\nشامل اطلاعات خصوصی کاربران و تنظیمات ربات است. فایل را امن نگه دارید.\nتوکن و کلیدهای محیطی در این بکاپ نیست.',reply_markup=media_controls())
+            except Exception:
+                logging.exception('Backup delivery failed')
+                await m.answer('✅ بکاپ روی سرور ذخیره شد؛ ارسال فایل ناموفق بود. از دکمه آخرین بکاپ دوباره تلاش کنید.',reply_markup=media_controls())
+        except Exception:
+            logging.exception('Backup creation failed')
+            await m.answer('⚠️ ساخت یا خواندن بکاپ ناموفق بود.',reply_markup=media_controls())
+
 async def show_admin_home(m):
     if not is_admin_private(m): return
     await m.answer('⚙️ پنل مدیریت Viper Exchange',reply_markup=admin_home_controls())
@@ -1491,11 +1531,11 @@ async def capture_admin_ui(m,bot,d):
         if stage=='admin_crypto_art':
             if value!='0':await m.answer('قالب کریپتو را به‌صورت فایل JPG بفرستید.');return True
             fast_market.crypto_art.unlink(missing_ok=True);fast_market.clear();ui_state.pop(ADMIN,None)
-            await m.answer('✅ طرح پیش‌فرض کریپتو فعال شد.',reply_markup=admin_home_controls());return True
+            await m.answer('✅ طرح پیش‌فرض کریپتو فعال شد.',reply_markup=media_controls());return True
         if stage=='admin_dashboard_art':
             if value!='0':await m.answer('قالب را به‌صورت فایل JPG بفرستید.');return True
             fast_market.art.unlink(missing_ok=True);fast_market.dashboard=None;ui_state.pop(ADMIN,None)
-            await m.answer('✅ طرح پیش‌فرض مشکی‌طلایی وایپر فعال شد.',reply_markup=admin_home_controls());return True
+            await m.answer('✅ طرح پیش‌فرض مشکی‌طلایی وایپر فعال شد.',reply_markup=media_controls());return True
         if stage=='admin_broadcast':
             if broadcast_task and not broadcast_task.done(): await m.answer('ارسال دیگری در جریان است.',reply_markup=admin_back()); return True
             nonce=secrets.token_urlsafe(10); save('broadcast_draft',json.dumps(dict(nonce=nonce,mid=m.message_id,expires=time.time()+300)))
@@ -1620,6 +1660,10 @@ async def plus_action(c:CallbackQuery,bot:Bot):
         return
     if uid!=ADMIN or not is_admin_private(m): await c.answer('دسترسی غیرمجاز',show_alert=True);return
     await c.answer()
+    if action=='plus:media':
+        ui_state.pop(ADMIN,None);text_edit.clear();await show_media(m);return
+    if action in ('plus:backupnew','plus:backuplatest'):
+        ui_state.pop(ADMIN,None);text_edit.clear();await send_data_backup(m,action=='plus:backupnew');return
     if action=='plus:miniadmin':
         set_flow(ADMIN,'admin_miniapp');text_edit.clear()
         import httpx
@@ -1656,7 +1700,7 @@ async def save_crypto_art(m,bot):
             im.convert('RGB').save(tmp,format='JPEG',quality=97,subsampling=0)
         os.replace(tmp,fast_market.crypto_art)
         fast_market.clear();ui_state.pop(ADMIN,None)
-        await m.answer('✅ طرح کریپتو فعال شد. برای مشاهده بنویسید «کریپتو».',reply_markup=admin_home_controls())
+        await m.answer('✅ طرح کریپتو فعال شد. برای مشاهده بنویسید «کریپتو».',reply_markup=media_controls())
     except Exception:await m.answer('⚠️ فایل JPG معتبر با ابعاد 1579×996 بفرستید.')
 
 
@@ -1674,7 +1718,7 @@ async def save_dashboard_art(m,bot):
             im.convert('RGB').save(tmp,format='JPEG',quality=95)
         os.replace(tmp,fast_market.art)
         fast_market.dashboard=None;ui_state.pop(ADMIN,None)
-        await m.answer('✅ طرح اختصاصی داشبورد فعال شد.',reply_markup=admin_home_controls())
+        await m.answer('✅ طرح اختصاصی داشبورد فعال شد.',reply_markup=media_controls())
     except Exception:await m.answer('⚠️ تصویر معتبر نیست. فایل JPG با ابعاد 1648×928 بفرستید.')
 
 
