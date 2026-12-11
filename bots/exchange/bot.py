@@ -1341,7 +1341,8 @@ def admin_home_controls():
                  [('👥 کاربران','a:users'),('🛠 تعمیرات','a:maintenance')],
                  [('🏷 برند و اسپانسر','a:brand'),('🔒 جوین اجباری','a:join')],
                  [('🩺 سلامت API','a:health')],
-                 [('✨ تنظیم Mini App','plus:miniadmin'),('🖼 طرح داشبورد','plus:art')],
+                 [('✨ تنظیم Mini App','plus:miniadmin'),('🖼 طرح قدیمی بازار','plus:art')],
+                 [('🎨 طرح کریپتو','plus:cryptoart')],
                  [('🏠 خانه','u:home')]])
 async def show_admin_home(m):
     if not is_admin_private(m): return
@@ -1487,6 +1488,10 @@ async def capture_admin_ui(m,bot,d):
                 url=value.rstrip('/')+'/'
             save('miniapp_url',url);ui_state.pop(ADMIN,None)
             await m.answer('✅ تنظیم مینی‌اپ ذخیره شد. از منوی شروع بازش کنید.',reply_markup=admin_home_controls());return True
+        if stage=='admin_crypto_art':
+            if value!='0':await m.answer('قالب کریپتو را به‌صورت فایل JPG بفرستید.');return True
+            fast_market.crypto_art.unlink(missing_ok=True);fast_market.clear();ui_state.pop(ADMIN,None)
+            await m.answer('✅ طرح پیش‌فرض کریپتو فعال شد.',reply_markup=admin_home_controls());return True
         if stage=='admin_dashboard_art':
             if value!='0':await m.answer('قالب را به‌صورت فایل JPG بفرستید.');return True
             fast_market.art.unlink(missing_ok=True);fast_market.dashboard=None;ui_state.pop(ADMIN,None)
@@ -1629,9 +1634,31 @@ async def plus_action(c:CallbackQuery,bot:Bot):
     elif action=='plus:storage':
         set_flow(ADMIN,'admin_fast_storage');text_edit.clear()
         await m.answer('⚡ برای ارسال سریع‌تر حتی به کاربر اول، یک کانال خصوصی مخصوص کش تصاویر بسازید و ربات را با اجازه ارسال و حذف پیام ادمین کنید. شناسه عددی -100... را بفرستید. ربات بنرها را در آن آماده می‌کند و نسخه قدیمی را حذف می‌کند. برای خاموش کردن 0 بفرستید.',reply_markup=cancel_controls(True))
+    elif action=='plus:cryptoart':
+        set_flow(ADMIN,'admin_crypto_art');text_edit.clear()
+        await m.answer('🎨 قالب جدید کریپتو را به صورت فایل JPG با ابعاد 1579×996 و حداکثر ۵ مگابایت بفرستید. فقط قالب مخصوص وایپر با چیدمان ۹ کارت. برای بازگرداندن طرح پیش‌فرض عدد 0 را بفرستید.',reply_markup=cancel_controls(True))
     elif action=='plus:art':
         set_flow(ADMIN,'admin_dashboard_art');text_edit.clear()
         await m.answer('🖼 قالب آماده داشبورد را به‌صورت فایل JPG با ابعاد 1648×928 بفرستید؛ فقط قالب بدون اعداد نمونه. برای بازگرداندن طرح پیش‌فرض مشکی‌طلایی وایپر عدد 0 را بفرستید.',reply_markup=cancel_controls(True))
+
+async def save_crypto_art(m,bot):
+    doc=m.document
+    if not doc or doc.file_size is None or not 0<doc.file_size<=5_000_000:
+        await m.answer('⚠️ فایل JPG حداکثر ۵ مگابایت بفرستید؛ عکس معمولی نه.');return
+    try:
+        from PIL import Image
+        from assets.market_plus import CRYPTO_ART_SIZE
+        f=await bot.download(doc,destination=BytesIO());f.seek(0)
+        with Image.open(f) as im:
+            if im.format!='JPEG' or im.size!=CRYPTO_ART_SIZE:raise ValueError('size or format')
+            im.load()
+            tmp=fast_market.crypto_art.with_suffix('.tmp')
+            im.convert('RGB').save(tmp,format='JPEG',quality=97,subsampling=0)
+        os.replace(tmp,fast_market.crypto_art)
+        fast_market.clear();ui_state.pop(ADMIN,None)
+        await m.answer('✅ طرح کریپتو فعال شد. برای مشاهده بنویسید «کریپتو».',reply_markup=admin_home_controls())
+    except Exception:await m.answer('⚠️ فایل JPG معتبر با ابعاد 1579×996 بفرستید.')
+
 
 async def save_dashboard_art(m,bot):
     doc=m.document
@@ -1655,7 +1682,8 @@ async def save_dashboard_art(m,bot):
 async def broadcast_media_input(m:Message,bot:Bot):
     if is_admin_private(m) and m.from_user and m.from_user.id==ADMIN:
         d=flow(ADMIN)
-        if d and d['stage']=='admin_dashboard_art': await save_dashboard_art(m,bot)
+        if d and d['stage']=='admin_crypto_art': await save_crypto_art(m,bot)
+        elif d and d['stage']=='admin_dashboard_art': await save_dashboard_art(m,bot)
         elif d and d['stage']=='admin_broadcast': await capture_admin_ui(m,bot,d)
 
 

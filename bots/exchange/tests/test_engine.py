@@ -1009,3 +1009,42 @@ class SplitMarketGridTests(unittest.IsolatedAsyncioTestCase):
             f.clear();self.assertEqual(f.grids,{})
             await f.close()
         finally:await m.close()
+
+
+class LuxuryCryptoTemplateTests(unittest.IsolatedAsyncioTestCase):
+    def test_native_size_and_data_surface_clearing(self):
+        from assets.market_plus import CRYPTO_ART_SIZE,CRYPTO_GRID,crypto_luxury_image
+        from PIL import Image
+        from pathlib import Path
+        from io import BytesIO
+        from tempfile import TemporaryDirectory
+        from engine import Quote
+        import time
+        with TemporaryDirectory() as root:
+            art=Path(root)/'crypto-luxury-template.jpg'
+            Image.new('RGB',CRYPTO_ART_SIZE,'#aa0000').save(art,'JPEG')
+            q=Quote(Decimal('46739.12'),'fixture',time.time(),-1.33)
+            rows=[(pair,q if i%2 else None) for i,pair in enumerate(CRYPTO_GRID)]
+            with Image.open(BytesIO(crypto_luxury_image(rows,art))) as im:
+                self.assertEqual(im.size,CRYPTO_ART_SIZE)
+                self.assertLess(im.getpixel((300,370))[0],80)
+                self.assertGreater(im.getpixel((100,250))[0],100)
+    async def test_uploaded_art_only_for_crypto(self):
+        from assets.market_plus import FastMarket
+        from engine import Quote
+        from unittest.mock import AsyncMock,patch
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        import time
+        m=Market()
+        try:
+            m.cached_rate=AsyncMock(return_value=Quote(Decimal(5),'fixture',time.time(),1))
+            with TemporaryDirectory() as root:
+                f=FastMarket(m,lambda:'Viper',Path(root)/'dashboard-template.jpg')
+                f.crypto_art.touch()
+                with patch('assets.market_plus.crypto_luxury_image',return_value=b'luxury') as draw,patch('assets.market_plus.grid_image',return_value=b'iran'):
+                    self.assertEqual((await f.grid_data('crypto'))[1],b'luxury')
+                    self.assertEqual((await f.grid_data('iran'))[1],b'iran')
+                    draw.assert_called_once()
+                await f.close()
+        finally:await m.close()

@@ -110,6 +110,7 @@ async def calculate(market,expression,include_local=True):
 class FastMarket:
     def __init__(self,market,brand,art):
         self.market=market; self.brand=brand; self.art=Path(art)
+        self.crypto_art=self.art.with_name('crypto-luxury-template.jpg')
         self.ready=OrderedDict(); self.pending={}; self.hist=OrderedDict(); self.hist_tasks={}; self.files=OrderedDict()
         self.render_sem=asyncio.Semaphore(2); self.dashboard=None; self.dash_lock=asyncio.Lock()
         self.grids={};self.grid_locks={k:asyncio.Lock() for k in GRID_PAIRS}
@@ -296,7 +297,9 @@ class FastMarket:
             qs=await asyncio.gather(*(one(a,b) for a,b in pairs))
             rows=list(zip(pairs,qs))
             async with self.render_sem:
-                pic=await asyncio.to_thread(grid_image,mode,rows)
+                if mode=='crypto' and self.crypto_art.is_file():
+                    pic=await asyncio.to_thread(crypto_luxury_image,rows,self.crypto_art)
+                else:pic=await asyncio.to_thread(grid_image,mode,rows)
             if generation!=self.generation:raise ValueError('settings changed')
             self.grids[mode]=(time.monotonic(),rows,pic)
             return rows,pic
@@ -372,6 +375,68 @@ def grid_image(mode,rows):
         else:stamp='NO VERIFIED QUOTE'
         d.text((cx,y+259),stamp,font=fit(d,stamp,tile_w-48,17,False),fill=muted,anchor='mm')
     d.text((w/2,h-57),'@viperping',font=font(37,True),fill=gold,anchor='mm')
+    out=BytesIO();im.save(out,format='JPEG',quality=97,subsampling=0);return out.getvalue()
+
+
+CRYPTO_ART_SIZE=(1579,996)
+
+def crypto_luxury_image(rows,art):
+    """Render the uploaded three-column Viper artwork; mask all dynamic areas
+    before drawing, so neither the original sample prices nor charts survive."""
+    if tuple(pair for pair,_ in rows)!=CRYPTO_GRID:raise ValueError('invalid crypto template pairs')
+    with Image.open(art) as source:
+        if source.size!=CRYPTO_ART_SIZE or source.format!='JPEG':raise ValueError('invalid crypto artwork')
+        im=source.convert('RGB')
+    w,h=im.size;sx=w/1568;sy=h/989
+    def pos(x,y):return round(x*sx),round(y*sy)
+    def rect(x,y,X,Y):return (*pos(x,y),*pos(X,Y))
+    white='#fff7e7';gold='#ecd198';muted='#c3b9a5'
+    for i,((a,b),q) in enumerate(rows):
+        x=(194,698,1205)[i%3];X=(511,1013,1520)[i%3]
+        y=(202,426,651)[i//3];Y=(375,599,824)[i//3]
+        # Replace the entire variable surface, even if an administrator uploads
+        # the original sample image instead of the cleared template.
+        xx,yy,XX,YY=rect(x,y,X,Y)
+        W,H=XX-xx,YY-yy
+        layer=Image.new('RGB',(W,H));ld=ImageDraw.Draw(layer)
+        for j in range(H):
+            f=j/max(1,H-1);ld.line((0,j,W,j),fill=(int(30-15*f),int(28-15*f),int(25-15*f)))
+        mask=Image.new('L',(W,H));ImageDraw.Draw(mask).rounded_rectangle((0,0,W-1,H-1),radius=10,fill=255)
+        im.paste(layer,(xx,yy),mask)
+        d=ImageDraw.Draw(im)
+        en,_,_=GRID_LABELS[a];left=x+13;right=X-13
+        def put(v,px,py,width,size,col=white,bold=True,anchor='lm'):
+            d.text(pos(px,py),v,font=fit(d,v,round(width*sx),size,bold),fill=col,anchor=anchor)
+        put(en,left,y+19,right-left-65,25)
+        # Gold outlined ticker chip, aligned at the right of each title.
+        d.rounded_rectangle(rect(right-61,y+5,right,y+33),radius=7,outline='#b98e4c',fill='#221c12')
+        put(a,right-30,y+19,50,17,gold,True,'mm')
+        d.line((*pos(left,y+42),*pos(right,y+42)),fill='#59442a',width=1)
+        if q:
+            price='$'+(fmt_rate(q.rate) if q.rate<10 else fmt(q.rate))
+            if any(s in q.source.lower() for s in ('estimate','reference')):price='≈ '+price
+        else:price='—'
+        put(price,left,y+78,right-left,45)
+        if q and q.change is not None:
+            v=q.change
+            change=('▲ ' if v>0 else '▼ ' if v<0 else '')+f'{v:+.2f}%'
+            color='#63e4a5' if v>0 else '#ff8386' if v<0 else muted
+            bg='#102d20' if v>0 else '#3a151a' if v<0 else '#26241e'
+        else:change='—';color=muted;bg='#26241e'
+        d.rounded_rectangle(rect(left,y+112,left+178,y+148),radius=9,fill=bg,outline=color,width=1)
+        put(change,left+89,y+130,160,24,color,True,'mm')
+        period='24H' if q and q.change is not None else 'NO CHANGE'
+        put(period,right,y+130,right-left-190,16,muted,False,'rm')
+        if q:
+            stamp=datetime.fromtimestamp(q.ts,timezone.utc).strftime('%d %b %H:%M UTC')
+            if 'last recorded; not live' in q.source:stamp='LAST: '+stamp
+        else:stamp='NO VERIFIED QUOTE'
+        put(stamp,left,y+159,right-left,13,muted,False)
+    d=ImageDraw.Draw(im)
+    d.rounded_rectangle(rect(253,886,480,928),radius=4,fill='#100e0b')
+    stamps=[q.ts for _,q in rows if q]
+    stamp=datetime.fromtimestamp(min(stamps),timezone.utc).strftime('%d %b %H:%M UTC') if stamps else 'NO DATA'
+    d.text(pos(367,907),stamp,font=fit(d,stamp,215,19,False),fill=white,anchor='mm')
     out=BytesIO();im.save(out,format='JPEG',quality=97,subsampling=0);return out.getvalue()
 
 
