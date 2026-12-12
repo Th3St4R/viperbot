@@ -413,7 +413,7 @@ def clean_dashboard_caption(data):
 def migrate_dashboard_caption():
     # Keep custom text and formatting; only remove the obsolete sentence.
     # Rendering also cleans restored backups, irrespective of migration flags.
-    if setting('caption_cleanup_v4')=='1':return
+    if setting('caption_cleanup_v5')=='1':return
     with db:
         for key in CAPTION_KEYS:
             raw=setting('text_'+key)
@@ -425,7 +425,7 @@ def migrate_dashboard_caption():
                     value=json.dumps(clean,ensure_ascii=False) if clean['text'].strip() else ''
                     db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('text_'+key,value))
             except (ValueError,TypeError,KeyError,UnicodeError):pass
-        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('caption_cleanup_v4','1'))
+        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('caption_cleanup_v5','1'))
 
 def migrate_help_button():
     if setting('welcome_help_v1')=='1':return
@@ -573,11 +573,11 @@ async def snapshot(req):
     return target,await asyncio.wait_for(market.cached_rate(req.base,target),10),[]
 
 # Upgrade the existing quote templates once; retain old values for recovery.
-CAPTION_KEYS=('quote','header','price','extra','change','range','ranges','clock','estimate','dated','sponsor')
+QUOTE_CAPTION_KEYS=('quote','header','price','extra','change','range','ranges','clock','estimate','dated','sponsor')
 def migrate_compact_caption():
     if setting('caption_layout_v2')=='1': return
     with db:
-        old={k:setting('text_'+k) for k in CAPTION_KEYS if setting('text_'+k)}
+        old={k:setting('text_'+k) for k in QUOTE_CAPTION_KEYS if setting('text_'+k)}
         if old:
             db.execute('INSERT OR IGNORE INTO settings VALUES (?,?)',('caption_layout_v1_backup',json.dumps(old,ensure_ascii=False)))
         # Retain premium icons embedded in the old individual templates.
@@ -591,7 +591,7 @@ def migrate_compact_caption():
                     db.execute('INSERT OR IGNORE INTO settings VALUES (?,?)',('compact_icon_'+key,json.dumps({'id':e['custom_emoji_id'],'fallback':fallback},ensure_ascii=False)))
                     break
             except (ValueError,TypeError,KeyError,UnicodeError): pass
-        db.executemany('DELETE FROM settings WHERE key=?',[('text_'+k,) for k in CAPTION_KEYS])
+        db.executemany('DELETE FROM settings WHERE key=?',[('text_'+k,) for k in QUOTE_CAPTION_KEYS])
         db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('caption_layout_v2','1'))
 
 def compact_icon(slot,fallback,premium=True):
