@@ -1217,3 +1217,24 @@ class SilverAndCaptionRegressionTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(b,'setting',side_effect=lambda k,d='':json.dumps(data,ensure_ascii=False) if k=='text_dashboard_caption' else d):
             self.assertEqual(b.tmpl('dashboard_caption'),'بازار\nمتن دلخواه')
             self.assertEqual(b.tmpl('dashboard_caption',premium=False),'بازار\nمتن دلخواه')
+
+
+class ObsoleteCaptionDeliveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_old_captions_removed_from_both_photo_modes_and_channel(self):
+        import importlib,json
+        from types import SimpleNamespace
+        from unittest.mock import patch,AsyncMock
+        b=importlib.import_module('bot')
+        old='عنوان دلخواه\n🕒 زمان و \u2067تغییرات\u2069 بر اساس داده موجود هر منبع.\nمتن دیگر'
+        raw=json.dumps({'text':old,'entities':[]},ensure_ascii=False)
+        settings={'text_'+k:raw for k in b.CAPTION_KEYS}
+        m=SimpleNamespace(chat=SimpleNamespace(type='group'),answer_photo=AsyncMock(return_value=SimpleNamespace(photo=[])))
+        with patch.object(b,'setting',side_effect=lambda k,d='':settings.get(k,d)), \
+             patch.object(b.fast_market,'grid_data',AsyncMock(return_value=([],b'fixture'))), \
+             patch.object(b.fast_market,'photo',return_value=None):
+            for mode in ('iran','crypto'):
+                await b.send_market_dashboard(m,mode)
+                self.assertEqual(m.answer_photo.call_args.kwargs['caption'],'عنوان دلخواه\nمتن دیگر')
+            for key in b.CAPTION_KEYS:
+                for premium in (True,False):
+                    self.assertEqual(b.tmpl(key,premium=premium),'عنوان دلخواه\nمتن دیگر')

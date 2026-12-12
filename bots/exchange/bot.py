@@ -218,10 +218,12 @@ FIELDS={
  'collections_error':('خطای مجموعه‌ها','فهرست مجموعه‌ها فعلاً در دسترس نیست.'),
 }
 TOKENS=re.compile(r'\{([a-z_]+)\}')
+CAPTION_KEYS=('dashboard_caption','crypto_caption','quote','channel_post')
+
 def tmpl(key,values=None,premium=True,draft=None,defaults=False):
     raw=setting('text_'+key) if not defaults else ''
     data=draft if draft is not None else json.loads(raw) if raw else None
-    if key=='dashboard_caption' and data is not None:
+    if key in CAPTION_KEYS and data is not None:
         data=clean_dashboard_caption(data)
         if not data['text'].strip():data=None
     if data is not None:
@@ -386,7 +388,10 @@ def clean_dashboard_caption(data):
     obsolete='زمان و تغییرات بر اساس داده موجود هر منبع'
     for line in old.splitlines(keepends=True):
         size=len(line.encode('utf-16-le'))//2
-        if obsolete not in norm(line):
+        # Old Telegram captions may carry invisible bidi controls and
+        # zero-width characters around the sentence or its premium emoji.
+        normalized=norm(re.sub(r'[\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufe0e\ufe0f]','',line))
+        if obsolete not in normalized:
             offset=len(new.encode('utf-16-le'))//2
             segments.append((start,start+size,offset))
             new+=line
@@ -406,19 +411,21 @@ def clean_dashboard_caption(data):
     return dict(text=new,entities=entities)
 
 def migrate_dashboard_caption():
-    # Also clean old restored backups at rendering time in tmpl().
-    if setting('dashboard_caption_v3')=='1':return
+    # Keep custom text and formatting; only remove the obsolete sentence.
+    # Rendering also cleans restored backups, irrespective of migration flags.
+    if setting('caption_cleanup_v4')=='1':return
     with db:
-        raw=setting('text_dashboard_caption')
-        if raw:
+        for key in CAPTION_KEYS:
+            raw=setting('text_'+key)
+            if not raw:continue
             try:
                 data=json.loads(raw);clean=clean_dashboard_caption(data)
                 if clean!=data:
-                    db.execute('INSERT OR IGNORE INTO settings VALUES (?,?)',('dashboard_caption_v1_backup',raw))
+                    db.execute('INSERT OR IGNORE INTO settings VALUES (?,?)',(key+'_v1_backup',raw))
                     value=json.dumps(clean,ensure_ascii=False) if clean['text'].strip() else ''
-                    db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('text_dashboard_caption',value))
+                    db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('text_'+key,value))
             except (ValueError,TypeError,KeyError,UnicodeError):pass
-        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('dashboard_caption_v3','1'))
+        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('caption_cleanup_v4','1'))
 
 def migrate_help_button():
     if setting('welcome_help_v1')=='1':return
