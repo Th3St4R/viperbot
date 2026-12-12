@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
 [[ $EUID -eq 0 ]] || exit 1
-echo 'Use ViperTool option 9 to install an updated version.'
+echo 'Use ViperTool option 4 to install an updated version.'
 exec /usr/local/bin/vipertool

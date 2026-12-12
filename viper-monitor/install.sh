@@ -19,7 +19,7 @@ if [[ -n "$SCRIPT_SOURCE" && -f "$SCRIPT_SOURCE" ]]; then
 elif [[ -f "$PWD/app/main.py" && -f "$PWD/install.sh" ]]; then
   SCRIPT_DIR="$PWD"
 fi
-[[ -f "$SCRIPT_DIR/app/main.py" ]] || { echo "Install from vipertool > 9"; exit 1; }
+[[ -f "$SCRIPT_DIR/app/main.py" ]] || { echo "Install from vipertool > 4"; exit 1; }
 EXISTING_INSTALL=0
 if [[ -e "$INSTALL_DIR/current" || -L "$INSTALL_DIR/current" ]]; then
   EXISTING_INSTALL=1

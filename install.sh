@@ -413,11 +413,11 @@ render_main_menu(){
   ui_bot_row 1 'Cloud Manager' "$cloud"
   ui_bot_row 2 'Viper Exchange' "$exchange"
   ui_bot_row 3 'Viper AI' "$ai"
-  ui_item 4 'Update manager'
+  ui_bot_row 4 'Viper Monitor' "$(monitor_status)"
   ui_item 5 'Manage bot instances'
   ui_item 6 'Service overview'
   ui_item 7 'Update all bots'
-  ui_bot_row 8 'Viper Monitor' "$(monitor_status)"
+  ui_item 8 'Update manager'
   ui_item 0 'Exit'
   printf '\n'; ui_rule
 }
@@ -631,9 +631,9 @@ while true; do
   case "$n" in
     1|2) choose "$n"; bot_menu;;
     3) choose 5; bot_menu;;
-    4) if source_tree && bash -n "$TMP/repo/install.sh"; then install -m 0755 "$TMP/repo/install.sh" "$SELF" && echo 'Manager updated. Run viperbot again.' && break; fi; echo 'Manager update failed.'; pause_menu;;
+    8) if source_tree && bash -n "$TMP/repo/install.sh"; then install -m 0755 "$TMP/repo/install.sh" "$SELF" && echo 'Manager updated. Run viperbot again.' && break; fi; echo 'Manager update failed.'; pause_menu;;
     5) instances_menu;;
-    8|9) monitor_menu;;
+    4|9) monitor_menu;;
     6) show_overview;;
     7) update_all;;
     0) break;;
