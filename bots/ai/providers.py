@@ -43,6 +43,13 @@ def request(url, data=None, headers=None, timeout=100):
     raise Error("قالب پاسخ پشتیبانی نمی‌شود.")
 
 
+def contains_credential(profiles, token, *parts):
+    """Catch paste mistakes in chat without logging or echoing matched credentials."""
+    secrets = [token] + [profile.get("key") for profile in profiles.values()]
+    return any(secret and len(secret) >= 8 and secret in part
+               for part in parts if isinstance(part, str) for secret in secrets)
+
+
 def base_url(kind, value):
     url = (value or DEFAULTS[kind]).rstrip("/")
     parts = urlsplit(url)

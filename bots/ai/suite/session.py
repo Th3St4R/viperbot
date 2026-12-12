@@ -2,7 +2,7 @@ import os
 import re
 import time
 from providers import Error,request
-from suite.usage import call,now
+from suite.usage import call
 from suite.panel import STOP
 from suite.files import fetch,jpeg
 from suite.media import convert
@@ -59,13 +59,11 @@ class Session:
                 pass
             self.ticket=None
 
-    def media_budget(self):
-        key="media:"+now().date().isoformat()
-        count=self.meter.get(key,0)
-        if count>=self.meter.get("media_max",8):
-            raise Error("سقف روزانه رسانه پر شده.")
-        self.meter.set(key,count+1)
+    def media_call(self, convert, profile, operation, *args, **kwargs):
+        self.check()
         self.preview("در حال پردازش رسانه…")
+        self.meter.media(profile["uid"], operation)
+        return convert(profile, operation, *args, **kwargs)
 
     def inference(self,generate,p,profiles,question,images,test=False):
         s=self.state

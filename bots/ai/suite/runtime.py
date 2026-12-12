@@ -5,11 +5,11 @@ import threading
 import time
 from collections import deque
 
-from providers import Error, request
+from providers import Error, request, contains_credential
 from suite.usage import now
 from suite.panel import STOP
 from suite.inbox import Inbox
-from suite import guest
+from suite import guest, brief
 
 class Runtime:
     def __init__(self, bot):
@@ -22,15 +22,36 @@ class Runtime:
         self.guard=threading.Lock()
         self.username=""
         self.inbox=Inbox(bot.meter)
-        self.active_guests=set()
+        self.guest_queues={}
+        self.guest_pool=concurrent.futures.ThreadPoolExecutor(max_workers=2)
+        self.next_digest=0
         self.next_notice=0
 
-    def guest_job(self,cid,text,grant):
-        try:
-            guest.reply(self.bot,cid,text,grant)
-        finally:
+    def guest_job(self,cid):
+        while True:
             with self.guard:
-                self.active_guests.discard(cid)
+                if not self.guest_queues[cid]:
+                    del self.guest_queues[cid]
+                    return
+                text,grant=self.guest_queues[cid].popleft()
+            try:
+                guest.reply(self.bot,cid,text,grant)
+            except Exception as exc:
+                print("Guest request failed",type(exc).__name__)
+
+    def daily(self):
+        if time.monotonic()<self.next_digest:
+            return
+        self.next_digest=time.monotonic()+60
+        clock=self.bot.meter.get("brief_clock")
+        current=now()
+        day=current.date().isoformat()
+        if not clock or current.strftime("%H:%M")<clock or self.bot.meter.get("brief_sent")==day:
+            return
+        text=brief.summary(self.bot,self.inbox,current)
+        request(self.bot.api+"sendMessage",{"chat_id":self.owner,"text":text,"protect_content":True,
+                                           "link_preview_options":{"is_disabled":True}},timeout=10)
+        self.bot.meter.set("brief_sent",day)
 
     def notices(self):
         if time.monotonic()<self.next_notice:
@@ -102,15 +123,24 @@ class Runtime:
                 if not guest.active(grant) or not msg.get("text") or text.startswith("/") or msg.get("_desk"):
                     return
                 with self.guard:
-                    if cid in self.active_guests or len(self.active_guests)>=2:
-                        return
-                    self.active_guests.add(cid)
-                self.pool.submit(self.guest_job,cid,text,grant)
+                    new=cid not in self.guest_queues
+                    queue=self.guest_queues.setdefault(cid,deque())
+                    busy=len(queue)>=12
+                    if not busy:
+                        queue.append((text,grant))
+                if new:
+                    self.guest_pool.submit(self.guest_job,cid)
+                elif busy:
+                    request(self.bot.api+"sendMessage",{"chat_id":cid,"text":"صف پردازش پره. کمی بعد دوباره بفرست."},timeout=4)
                 return
             session=self.bot
         elif chat.get("type") in ("group","supergroup"):
             if not sender or not cid or cid>=0:
                 return
+            if text:
+                from bot import CONFIG
+                if contains_credential(json.loads(CONFIG.read_text()),self.bot.token,text,msg.get("reply_to_message",{}).get("text")):
+                    return
             if msg.get("message_id") and self.inbox.capture(msg):
                 # Watched receipts must never also become public chat or summary input.
                 return
@@ -148,6 +178,8 @@ class Runtime:
         with self.guard:
             queue=self.pending.setdefault(key,deque())
             if len(queue)>=12:
+                if private:
+                    self.pool.submit(request,self.bot.api+"sendMessage",{"chat_id":cid,"text":"صف پردازش پره. کمی بعد دوباره بفرست."})
                 return
             queue.append((session,msg))
             if key in self.jobs:
@@ -217,6 +249,10 @@ class Runtime:
                     self.notices()
                 except Exception as e:
                     print("Notice error",type(e).__name__)
+                try:
+                    self.daily()
+                except Exception as e:
+                    print("Daily brief error",type(e).__name__)
                 updates=request(self.bot.api+"getUpdates",{"offset":offset,"timeout":12,
                                "allowed_updates":["message","callback_query"]},timeout=30)["result"]
                 for update in updates:

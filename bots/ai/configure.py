@@ -43,20 +43,40 @@ def telegram():
     return f"BOT_TOKEN={token}\nADMIN_ID={admin}\n"
 
 
+def read_key(kind):
+    key = getpass.getpass("AI API key (hidden): ").strip()
+    if not re.fullmatch(r"[!-~]{1,2048}", key) and not (not key and kind in ("chat", "responses")):
+        raise ValueError
+    return key
+
+
 def configure(initial=False):
     env = telegram() if initial else None
     profiles = {} if initial else json.loads(CONFIG.read_text())
     for name, p in profiles.items():
-        print(name, p["kind"], p["base"], p["model"])
+        print(name, p["kind"], p["base"], p["model"], p.get("source","unspecified"))
     name = input("Provider nickname to add/replace (e.g. Work): ").strip()
     if not re.fullmatch(r"[\w.-]{1,32}", name):
         sys.exit("Enter a short nickname without spaces.")
     if name in profiles:
-        action = input("1 Replace / 2 Remove / Enter Cancel: ")
+        action = input("1 Replace account / 2 Remove / 3 Rotate key for same account / Enter Cancel: ")
         if action == "2":
             if len(profiles) == 1:
                 sys.exit("Add another provider before removing the last one.")
             del profiles[name]
+            write(CONFIG, json.dumps(profiles))
+            return
+        if action == "3":
+            profile = profiles[name]
+            print("Keep this customer's workspace, guest permissions and scheduled jobs.")
+            print("New requests will still go to", profile["base"])
+            if input("Same customer and API account? Type YES to continue: ") != "YES":
+                return
+            key = read_key(profile["kind"])
+            if not key:
+                sys.exit("Empty replacement key. Current key unchanged.")
+            profile["key"] = key
+            profile["revision"] = secrets.token_hex(8)
             write(CONFIG, json.dumps(profiles))
             return
         if action != "1":
@@ -70,10 +90,12 @@ def configure(initial=False):
     base = base_url(kind, input(f"API base URL [{DEFAULTS[kind]}]: ").strip())
     model = model_id(kind, input("Default model ID: ").strip())
     print("Requests will go to", base)
-    key = getpass.getpass("AI API key (hidden): ").strip()
-    if not re.fullmatch(r"[!-~]{1,2048}", key) and not (not key and kind in ("chat", "responses")):
+    source = input("Account source: 1 Customer API / 2 Purchased from Viper [1]: ").strip() or "1"
+    if source not in ("1","2"):
         raise ValueError
-    profiles[name] = dict(kind=kind, base=base, model=model, key=key, uid=secrets.token_hex(8))
+    key = read_key(kind)
+    profiles[name] = dict(kind=kind, base=base, model=model, key=key, uid=secrets.token_hex(8),
+                          source="customer" if source=="1" else "viper")
     write(CONFIG, json.dumps(profiles))
     if initial:
         write(CONFIG.with_name("bot.env"), env)

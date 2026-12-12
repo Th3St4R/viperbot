@@ -24,6 +24,7 @@ class DeskTests(unittest.TestCase):
         self.b=bot.Bot("100:test",42,self.root/"42.json")
         self.r=Runtime(self.b)
         self.addCleanup(self.r.pool.shutdown)
+        self.addCleanup(self.r.guest_pool.shutdown)
         self.box=self.r.inbox
         self.msg("/start")
 
@@ -89,13 +90,14 @@ class DeskTests(unittest.TestCase):
         self.click("access")
         self.click("addguest")
         self.msg("76")
-        self.click(("grant",76,"service1","small",30))
+        self.click(("grant",76,"service1","small"))
         grant=self.b.meter.get("guests")["76"]
         self.assertTrue(guest.active(grant))
+        self.assertEqual(grant[2],0)
         self.assertFalse(guest.active(["x","y",time.time()-1]))
         with patch("suite.guest.generate",return_value="ok") as model,patch("suite.guest.request") as send:
             self.r.dispatch({"chat":{"id":76,"type":"private"},"from":{"id":76},"text":"hi"})
-            self.r.pool.shutdown()
+            self.r.guest_pool.shutdown()
             self.assertEqual(send.call_args.args[1]["chat_id"],76)
             self.assertNotIn("private-phrase",str(model.call_args))
             self.click(("revoke","76"))
@@ -105,6 +107,108 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(self.b.meter.guest_usage()[0][:2],(76,1))
         self.click("spend")
         self.ai.assert_not_called()
+
+    def test_guest_back_to_back(self):
+        import threading
+        self.b.meter.set("guests",{"76":["service1","small",0]})
+        start=threading.Event()
+        release=threading.Event()
+        def answer(*args):
+            start.set()
+            release.wait(2)
+            return "OK"
+        msg={"chat":{"type":"private","id":76},"from":{"id":76},"text":"first"}
+        with patch("suite.guest.generate",side_effect=answer) as ai,patch("suite.guest.request"):
+            self.r.dispatch(msg)
+            self.assertTrue(start.wait(2))
+            self.r.dispatch(dict(msg,text="second"))
+            release.set()
+            self.r.guest_pool.shutdown()
+        self.assertEqual([x.args[2][0]["content"] for x in ai.call_args_list],["first","second"])
+
+    def test_daily_report_private_once_across_restart(self):
+        from datetime import datetime
+        from suite.usage import TZ
+        self.b.state["tasks"]={"1":"سفارش"}
+        self.b.state["notes"]=["private-note"]
+        self.b.save()
+        self.click("auto")
+        self.click("brief")
+        self.click("customclock")
+        self.msg("۰۸:۳۰")
+        self.assertEqual(self.b.meter.get("brief_clock"),"08:30")
+        self.click("previewbrief")
+        self.assertIn("سفارش",self.tg.call_args.args[1]["text"])
+        with patch("suite.runtime.now") as clock, patch("suite.runtime.request") as send:
+            clock.return_value=datetime(2026,12,12,8,29,tzinfo=TZ)
+            self.r.daily()
+            send.assert_not_called()
+            self.r.next_digest=0
+            clock.return_value=datetime(2026,12,12,8,30,tzinfo=TZ)
+            self.r.daily()
+            second=Runtime(self.b)
+            self.addCleanup(second.pool.shutdown)
+            self.addCleanup(second.guest_pool.shutdown)
+            second.daily()
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[1]["chat_id"],42)
+            self.assertNotIn("private-note",str(send.call_args))
+            self.click("brief")
+            self.click(("clock",None))
+            clock.return_value=datetime(2026,12,13,9,0,tzinfo=TZ)
+            second.next_digest=0
+            second.daily()
+            send.assert_called_once()
+        self.ai.assert_not_called()
+
+    def test_media_has_no_daily_ceiling(self):
+        from suite import panel
+        self.b.meter.set("media_max",0)
+        with patch("suite.panel.convert",return_value=b"png") as convert,patch("suite.panel.upload",return_value="id"):
+            for _ in range(10):
+                self.msg(panel.DRAW)
+                self.msg("یک درخت")
+        self.assertEqual(convert.call_count,10)
+        self.msg(panel.USE)
+        self.assertIn("تصویر 10",self.tg.call_args.args[1]["text"])
+        self.assertNotIn("سقف رسانه",str(self.tg.call_args))
+        self.ai.assert_not_called()
+
+    def test_pasted_credentials_bypass_chat_and_receipt_storage(self):
+        cfg=json.loads(bot.CONFIG.read_text())
+        secret="test-key-never-echo-this"
+        cfg["demo"]["key"]=secret
+        bot.CONFIG.write_text(json.dumps(cfg))
+        self.msg("مدل "+secret)
+        self.msg("",photo=[{"file_id":"x"}],caption=secret)
+        self.msg("check",reply_to_message={"text":secret})
+        self.box.watch(-123,-1,True)
+        msg=self.group()
+        msg["caption"]="واریز "+secret
+        self.r.dispatch(msg)
+        self.assertEqual(self.box.summary(),(0,0,0))
+        self.assertNotIn(secret,str(self.tg.call_args_list))
+        self.assertNotIn(secret,self.b.path.read_text())
+        self.ai.assert_not_called()
+
+    def test_api_card_and_probe(self):
+        cfg=json.loads(bot.CONFIG.read_text())
+        cfg["demo"]["source"]="viper"
+        bot.CONFIG.write_text(json.dumps(cfg))
+        self.click("models")
+        self.assertIn("وایپر",self.tg.call_args.args[1]["text"])
+        self.ai.assert_not_called()
+        self.click(("open",bot.TEST))
+        self.ai.assert_called_once()
+        self.msg(DESK)
+        self.click("models")
+        self.assertIn("موفق",self.tg.call_args.args[1]["text"])
+        cfg["demo"]["revision"]="new"
+        bot.CONFIG.write_text(json.dumps(cfg))
+        self.msg(DESK)
+        self.click("models")
+        self.assertIn("هنوز تست نشده",self.tg.call_args.args[1]["text"])
+        self.assertNotIn("SECRET",str(self.tg.call_args_list))
 
     def test_watch_topic_and_dedup(self):
         self.r.dispatch(self.group())

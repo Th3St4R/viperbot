@@ -5,7 +5,7 @@ import shutil
 import time
 from datetime import datetime
 from providers import Error
-from suite import panel
+from suite import panel, brief
 from suite.files import upload
 from suite.inbox import Inbox
 from suite.usage import now, TZ
@@ -83,6 +83,13 @@ class Desk:
         if not text:
             raise Error("فقط متن بفرست. پنل رو دوباره باز کن.")
         s=self.bot.state
+        if field=="clock":
+            try:
+                clock=datetime.strptime("".join(str(int(c)) if c.isdecimal() else c for c in text),"%H:%M").strftime("%H:%M")
+            except ValueError:
+                raise Error("ساعت رو مثل 09:30 وارد کن.") from None
+            self.bot.meter.set("brief_clock",clock)
+            return self.page("brief",p)
         if field=="task":
             if len(text)>240 or len(s.get("tasks",{}))>=30:
                 raise Error("حداکثر ۳۰ کار باز و ۲۴۰ نویسه برای هر عنوان.")
@@ -108,8 +115,7 @@ class Desk:
             if not text.isdecimal() or not 0<int(text)<2**52 or int(text)==self.bot.admin:
                 raise Error("شناسه عددی یک کاربر دیگر لازم است.")
             return self.show(f"کاربر {int(text)} می‌تونه در خصوصی با مدل {s['model']} از اعتبار سرویس {s['name']} استفاده کنه. تاریخچه، ابزارها، فایل‌ها و پنل در اختیارش نیست.",
-                [[(label,("grant",int(text),s["uid"],s["model"],days))] for label,days in
-                 (("آزمایشی ۱ روزه",1),("۳۰ روزه",30),("۹۰ روزه",90),("بدون انقضا",0))],"access")
+                [[("تأیید دسترسی تا زمان لغو",("grant",int(text),s["uid"],s["model"]))]],"access")
         if isinstance(field,tuple) and field[0]=="amount":
             digits=text.replace(",","").replace("٬","")
             if not digits.isdecimal() or len(digits)>15:
@@ -128,7 +134,7 @@ class Desk:
             self.mid=None
             return b.handle({"chat":{"type":"private","id":b.admin},"from":{"id":b.admin},"text":args[0],"_local":True})
         if op=="home":
-            count=self.box.summary()[0]
+            count=self.box.query("SELECT count(*) FROM receipts WHERE status='pending'")[0][0]
             text=(f"💠  Viper AI    •    دستیار شخصی\n\n{s.get('project','اصلی')}   /   {s['model']}\n"
                   f"{len(s.get('tasks',{}))} کار باز    ·    {count} مورد در انتظار بررسی\n\nدرخواستت رو بنویس یا یکی از گزینه‌ها رو انتخاب کن.")
             return show(text,[
@@ -140,15 +146,48 @@ class Desk:
                 [("📊 مصرف و هزینه",("open",panel.USE)),("📈 وضعیت و عملکرد","health")],
                 [("💾 نسخه پشتیبان","backup"),("⚙️ تنظیمات","settings")],
                 [("🔐 مالک و دسترسی‌ها","access")]],None)
+        if op=="models":
+            source={"customer":"API شخصی مشتری","viper":"حساب تهیه‌شده از وایپر"}.get(p.get("source"),"سرویس از قبل تنظیم‌شده")
+            probe=meter.get("probe:"+p.get("revision",p["uid"])+":"+s["model"])
+            status="هنوز تست نشده"
+            if probe:
+                ok,stamp,secs=probe
+                status=("موفق" if ok else "ناموفق")+f" • {stamp} • {secs} ثانیه"
+            info=(f"🤖 مدل و اتصالات\n\n{source}\n{s['name']}  /  {s['model']}\n"
+                  f"آخرین تست اتصال  •  {status}\n\n"
+                  "اعتبار از حساب متصل مصرف می‌شه. تست اتصال یک درخواست واقعی می‌فرسته.")
+            return show(info,[[(api.MODEL,("open",api.MODEL)),(api.SERVICE,("open",api.SERVICE))],
+                              [(panel.MODE,("open",panel.MODE)),(api.TEST,("open",api.TEST))],
+                              [("راهنمای اتصال API","connect")]])
+        if op=="connect":
+            return show("🔑 اتصال حساب\n\nمی‌تونی API شخصی یا حساب تهیه‌شده از وایپر رو وصل کنی. "
+                        "مدیر سرور برای همین نمونه از گزینه ۱۲ تنظیمات ربات، سرویس و کلید رو ثبت می‌کنه. "
+                        "برای تمدید کلید همون حساب، گزینه ۳ رو بعد از انتخاب نام سرویس بزنه.\n\n"
+                        "کلید یا رمز رو داخل تلگرام نفرست. بعد از ثبت، سرویس رو انتخاب و تست کن.",
+                        [[(api.SERVICE,("open",api.SERVICE))]],"models")
+        if op in ("brief","clock","previewbrief"):
+            if op=="clock":
+                meter.set("brief_clock",args[0])
+            if op=="previewbrief":
+                return show(brief.summary(b,self.box,now()),[],"brief")
+            clock=meter.get("brief_clock") or "خاموش"
+            return show(f"☀️ گزارش روزانه  •  {clock}\n\nخلاصه کارهای پروژه فعال، یادآوری بعدی، تعداد رسیدهای باز و مصرف امروز. فقط در خصوصی و بدون مصرف API. ساعت تهران است. اگر زمان گذشته باشه، اولین گزارش امروز به‌زودی می‌رسه.",
+                        [[("صبح ۹",("clock","09:00")),("شب ۲۱",("clock","21:00"))],
+                         [("ساعت دلخواه","customclock"),("خاموش",("clock",None))],
+                         [("مشاهده گزارش فعلی","previewbrief")]],"auto")
+        if op=="customclock":
+            return self.ask("clock","ساعت تهران رو مثل 08:30 بنویس.","brief")
         menus={
-          "models":[api.MODEL,api.SERVICE,panel.MODE,api.TEST],
           "settings":[api.PROMPT,panel.STYLE,panel.HISTORY,panel.APP,api.HELP],
           "files":[panel.ARCHIVE,panel.MEDIA,api.DROP],
           "auto":[panel.ALARM,panel.NEW_SKILL,panel.SKILL]}
         if op in menus:
-            titles={"models":"مدل و اتصالات • تست اتصال مصرف دارد","files":"فایل یا عکس رو در چت بفرست.",
+            titles={"files":"فایل یا عکس رو در چت بفرست.",
                     "settings":"تنظیمات دستیار","auto":"اجرای زمان‌بندی‌شده از یادآوری‌ها و قواعد «وقتی …» از مهارت‌ها قابل تنظیم‌اند."}
-            return show(titles[op],[[(item,("open",item))] for item in menus[op]])
+            rows=[[(item,("open",item))] for item in menus[op]]
+            if op=="auto":
+                rows.insert(0,[("☀️ گزارش روزانه","brief")])
+            return show(titles[op],rows)
         if op=="tasks":
             rows=[[(f"○  {v[:45]}",("task",k,v))] for k,v in s.get("tasks",{}).items()]
             return show("📋 کارهای باز  •  "+s.get("project","اصلی")+"\nبرای تکمیل، یک کار رو انتخاب کن.",[[("＋ کار جدید","addtask")]]+rows)
@@ -222,8 +261,7 @@ class Desk:
         if op in ("access","grant","revoke","members"):
             guests=meter.get("guests",{})
             if op=="grant":
-                days=args[3]
-                guests[str(args[0])]=[args[1],args[2],int(time.time())+days*86400 if days else 0]
+                guests[str(args[0])]=[args[1],args[2],0]
             if op=="revoke":
                 guests.pop(str(args[0]),None)
             if op in ("grant","revoke"):

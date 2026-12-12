@@ -24,6 +24,10 @@ class Meter:
             db.execute("CREATE TABLE IF NOT EXISTS calls(day TEXT, model TEXT, i INT, o INT, cost REAL, secs REAL, estimated INT)")
             if "guest" not in {r[1] for r in db.execute("PRAGMA table_info(calls)")}:
                 db.execute("ALTER TABLE calls ADD COLUMN guest INTEGER")
+            db.execute("""CREATE TABLE IF NOT EXISTS media_calls(
+                day TEXT, uid TEXT, operation TEXT, requests INTEGER,
+                PRIMARY KEY(day,uid,operation))""")
+            db.execute("CREATE INDEX IF NOT EXISTS calls_day ON calls(day)")
             db.execute("CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT)")
 
     @contextmanager
@@ -51,6 +55,20 @@ class Meter:
             db.execute("INSERT INTO calls(day,model,i,o,cost,secs,estimated,guest) VALUES (?,?,?,?,?,?,?,?)",
                        (day,name,i,o,cost,elapsed,int(estimated),guest))
 
+    def media(self, uid, operation):
+        with self.db() as db:
+            db.execute("""INSERT INTO media_calls VALUES(?,?,?,1)
+                ON CONFLICT(day,uid,operation) DO UPDATE SET requests=requests+1""",
+                (now().date().isoformat(),uid,operation))
+
+    def media_report(self):
+        names={"transcribe":"تبدیل صدا به متن","speak":"خواندن متن","image":"تصویر"}
+        with self.db() as db:
+            rows=db.execute("""SELECT operation,sum(requests) FROM media_calls
+                WHERE day LIKE ? GROUP BY operation ORDER BY operation""",
+                (now().date().isoformat()[:7]+"%",)).fetchall()
+        return "  •  ".join(f"{names[op]} {n:,}" for op,n in rows) or "بدون درخواست"
+
     def guest_usage(self):
         month=now().date().isoformat()[:7]
         with self.db() as db:
@@ -67,6 +85,7 @@ class Meter:
         for model,i,o,secs,cost,est,missing in rows:
             price = "تعرفه ثبت نشده" if missing else f"${cost:.5f}"
             lines.append(f"{model} • {i:,} ورودی / {o:,} خروجی • {secs or 0:.1f}s • {price}" + (" • تخمینی" if est else ""))
+        lines.extend(["","درخواست‌های رسانه در ماه جاری",self.media_report(),"هزینه رسانه جداست."])
         return "\n".join(lines)
 
 

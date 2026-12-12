@@ -1,7 +1,7 @@
 """Stateless, text-only private access. No bot session or owner tools."""
 import json
 import time
-from providers import request, generate, Error
+from providers import request, generate, Error, contains_credential
 from suite.usage import call
 
 
@@ -16,6 +16,8 @@ def reply(bot, uid, text, grant):
     if not allowed():
         return
     profiles=json.loads(CONFIG.read_text())
+    if contains_credential(profiles,bot.token,text):
+        return
     profile=next((v for v in profiles.values() if v["uid"]==grant[0]),None)
     if not profile:
         return

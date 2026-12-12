@@ -15,7 +15,7 @@ from pathlib import Path
 from agent import Work
 from documents import deliver, receive
 from configure import CONFIG
-from providers import Error, generate, model_id, models, request
+from providers import Error, generate, model_id, models, request, contains_credential
 
 HOME = [["✨ گفتگوی جدید", "🧠 انتخاب مدل"], ["🔌 سرویس‌ها", "🎯 دستور ثابت"],
         ["🧪 تست اتصال", "📖 راهنما"]]
@@ -152,6 +152,14 @@ class Bot(Session,panel.Panel):
             if text in [v for row in HOME+panel.OPTIONS for v in row]+[MODEL,SERVICE,PROMPT,MEMORY,TEST,HELP] or text.startswith("/"):
                 return
         profiles = json.loads(CONFIG.read_text())
+        if contains_credential(profiles,self.token,text,msg.get("caption"),msg.get("reply_to_message",{}).get("text")):
+            if not self.group:
+                self.mode=""
+                if self.desk:
+                    self.desk.waiting=None
+                    self.desk.actions={}
+                return self.send("این پیام شامل کلید فعاله و پردازش نشد. پیام رو از تلگرام حذف کن و کلید رو تغییر بده.")
+            return
         s = self.state
         if not s:
             name = next(iter(profiles))
@@ -214,8 +222,7 @@ class Bot(Session,panel.Panel):
         if msg.get("voice"):
             if p["kind"] not in ("chat","responses"):
                 raise Error("برای ویس سرویس سازگار با OpenAI انتخاب کن.")
-            self.media_budget()
-            transcript=convert(p,"transcribe",s,data=fetch(self.api,msg["voice"]))
+            transcript=self.media_call(convert,p,"transcribe",s,data=fetch(self.api,msg["voice"]))
             self.check()
             self.send("🎙 "+transcript)
             return self.respond(transcript,p,profiles,msg)
@@ -303,7 +310,15 @@ class Bot(Session,panel.Panel):
                              "\n\nدستور جدید رو بفرست.", [[CLEAR], [BACK]])
         if text == TEST:
             self.mode = ""
-            self.inference(generate,p,profiles,"",[],test=True)(p,s["model"],[{"role":"user","content":"Reply OK"}])
+            from suite.usage import now
+            started=time.monotonic()
+            ok=False
+            try:
+                self.inference(generate,p,profiles,"",[],test=True)(p,s["model"],[{"role":"user","content":"Reply OK"}])
+                ok=True
+            finally:
+                self.meter.set("probe:"+p.get("revision",p["uid"])+":"+s["model"],
+                               [ok,now().strftime("%Y-%m-%d %H:%M"),round(time.monotonic()-started,2)])
             return self.send("✅ پاسخ دریافت شد\n" + s["name"] + " • " + s["model"])
         if not text:
             return self.send("متن یا فایل متنی بفرست.", [[BACK]] if self.mode else HOME)

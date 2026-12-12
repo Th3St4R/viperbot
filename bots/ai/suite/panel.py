@@ -149,15 +149,9 @@ class Panel:
             name,fid,field=s["archive"][int(text.split()[0][1:])-1]
             request(self.api+"send"+field.capitalize(),{"chat_id":self.admin,field:fid})
             self.finish(name)
-        elif text==USE:
-            self.send(self.meter.report()+"\nهزینه تصویر و صوت جداست.",[[PRICE],["سقف رسانه"],[BACK]])
-        elif text=="سقف رسانه":
-            self.prompt_input("medialimit","حد فعلی "+str(self.meter.get("media_max",8))+" درخواست صوت و تولید یا ویرایش عکس در روز. عدد جدید را بفرست.")
-        elif mode=="medialimit":
-            if not 0<=int(text)<=500:
-                raise Error("عددی بین ۰ و ۵۰۰ بفرست.")
-            self.meter.set("media_max",int(text))
-            self.finish()
+        elif text in (USE,"سقف رسانه","سقف توکن"):
+            self.mode=""
+            self.send(self.meter.report(),[[PRICE],[BACK]])
         elif text==PRICE:
             self.prompt_input("price","قیمت ورودی و خروجی دلار در یک میلیون توکن برای مدل فعلی مثل 1 4")
         elif mode=="price":
@@ -246,13 +240,12 @@ class Panel:
                 raise Error("عکس باید توضیح ویرایش داشته باشه.")
             if p["kind"] not in ("chat","responses"):
                 raise Error("برای این کار سرویس سازگار با OpenAI انتخاب کن.")
-            self.media_budget()
             if text==VOICE:
-                result=convert(p,"speak",s,s["history"][-1]["content"])
+                result=self.media_call(convert,p,"speak",s,s["history"][-1]["content"])
                 name,field="voice.mp3","audio"
             else:
                 data=fetch(self.api,msg["photo"][-1]) if mode=="edit" else None
-                result=convert(p,"image",s,msg.get("caption") or text,data)
+                result=self.media_call(convert,p,"image",s,msg.get("caption") or text,data)
                 name,field="image.png","photo"
             self.check()
             fid=upload(self.api,self.admin,name,result,field)
