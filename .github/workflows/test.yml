@@ -32,3 +32,22 @@ jobs:
           pathlib.Path('/tmp/viper-miniapp.js').write_text(scripts[1])
           PY
           node --check /tmp/viper-miniapp.js
+
+  monitor:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: viper-monitor
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: bash -n install.sh && bash -n scripts/viper-monitor-ops
+      - run: python -m compileall -q app scripts
+      - run: for f in static/*.js; do node --check "$f"; done
+      - run: python -m pip install -r requirements.txt pytest
+      - run: python -m pytest -q tests/test_ctunnel_compat.py tests/test_owner_control.py tests/test_telegram_bot.py

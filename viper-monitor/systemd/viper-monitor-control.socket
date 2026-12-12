@@ -1,0 +1,11 @@
+[Unit]
+Description=Viper Monitor local control
+[Socket]
+ListenStream=/run/viper-monitor-control.sock
+SocketUser=root
+SocketGroup=viper-control
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+[Install]
+WantedBy=sockets.target

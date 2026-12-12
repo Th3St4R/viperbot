@@ -17,7 +17,7 @@ status_line(){
 }
 NO_COLOR=1 ui_init
 output=$(render_main_menu)
-for expected in 'CONTROL CENTER' '1 / 2 installed' 'Cloud Manager' '[RUNNING]' 'Viper Exchange' '[FAILED]' 'Viper AI' '[NOT INSTALLED]' 'Update all bots' ' 3  Viper AI' ' 4  Update manager' ' 5  Manage bot instances' ' 6  Service overview' ' 7  Update all bots'; do
+for expected in 'CONTROL CENTER' '1 / 2 installed' 'Cloud Manager' '[RUNNING]' 'Viper Exchange' '[FAILED]' 'Viper AI' '[NOT INSTALLED]' 'Update all bots' ' 3  Viper AI' ' 4  Update manager' ' 5  Manage bot instances' ' 6  Service overview' ' 7  Update all bots' ' 8  Viper Monitor'; do
   [[ "$output" == *"$expected"* ]] || { printf 'Missing %s\n' "$expected"; exit 1; }
 done
 [[ "$output" != *$'\033'* ]]
@@ -26,7 +26,9 @@ for removed in 'YOUR BOTS' 'QUICK ACTIONS' '03 / MANAGER' 'Install Cloud Manager
 done
 # Ensure the visible menu maps to the real dispatcher, without running systemd.
 grep -Fq '3) choose 5; bot_menu;;' install.sh
-grep -Fq '5|8) instances_menu;;' install.sh
+grep -Fq '5) instances_menu;;' install.sh
+grep -Fq '8|9) monitor_menu;;' install.sh
+grep -Fq 'bash "$TMP/repo/viper-monitor/install.sh"' install.sh
 choose 5
 output=$(render_bot_menu)
 [[ "$output" == *'12  AI providers / API keys'* ]]

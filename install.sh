@@ -359,7 +359,7 @@ ui_init(){
 ui_rule(){ printf '%s%s%s\n' "$UI_GOLD" '  ==========================================================' "$UI_RESET"; }
 ui_header(){
   printf '\n'; ui_rule
-  printf '  %sVIPERBOT%s  /  %s%s%s\n' "$UI_GOLD$UI_BOLD" "$UI_RESET" "$UI_BOLD" "$1" "$UI_RESET"
+  printf '  %sVIPERTOOL%s  /  %s%s%s\n' "$UI_GOLD$UI_BOLD" "$UI_RESET" "$UI_BOLD" "$1" "$UI_RESET"
   printf '  %s%s%s\n' "$UI_DIM" "$2" "$UI_RESET"
   ui_rule
 }
@@ -382,6 +382,13 @@ ui_state(){
 ui_bot_row(){
   local id="$1" name="$2" raw="$3"
   printf '   %s%2s%s  %-24s %s\n' "$UI_GOLD" "$id" "$UI_RESET" "$name" "$(ui_state "$raw")"
+}
+monitor_status(){
+  if [[ -f /etc/systemd/system/viper-monitor.service ]]; then
+    systemctl is-active viper-monitor.service 2>/dev/null || true
+  elif [[ -e /opt/viper-monitor || -e /etc/viper-monitor || -e /var/lib/viper-monitor ]]; then
+    echo 'partial / existing files'
+  else echo 'not installed'; fi
 }
 render_main_menu(){
   local cloud exchange ai running=0 total=0 raw
@@ -410,6 +417,7 @@ render_main_menu(){
   ui_item 5 'Manage bot instances'
   ui_item 6 'Service overview'
   ui_item 7 'Update all bots'
+  ui_bot_row 8 'Viper Monitor' "$(monitor_status)"
   ui_item 0 'Exit'
   printf '\n'; ui_rule
 }
@@ -584,6 +592,38 @@ bot_menu(){
 if [[ "$(readlink -f "$0")" != "$SELF" ]]; then
   install -m 0755 "$0" "$SELF"
 fi
+# Keep the existing manager path stable; expose the new brand as an alias.
+if [[ ! -e /usr/local/bin/vipertool && ! -L /usr/local/bin/vipertool ]]; then
+  ln -s "$SELF" /usr/local/bin/vipertool
+fi
+monitor_menu(){
+  local action
+  while true; do
+    ui_header 'VIPER MONITOR' 'Viper Ping  /  @viperping'
+    printf '  Status: %s\n' "$(ui_state "$(monitor_status)")"
+    ui_item 1 'Install / upgrade (HTTPS + Caddy)'
+    ui_item 2 'Open local monitor manager'
+    ui_item 3 'Check dashboard and Telegram services'
+    ui_item 4 'Dashboard URL'
+    ui_item 0 'Back'
+    read -r -p '  Select option > ' action <&3 || return 0
+    case "$action" in
+      1) local yes
+         printf 'Installation may add or reload Caddy HTTPS configuration. Check DNS and ports first.\n'
+         read -r -p 'Continue with Monitor installation/upgrade? [y/N]: ' yes <&3 || return 0
+         [[ "$yes" =~ ^[Yy]$ ]] || continue
+         if source_tree && bash -n "$TMP/repo/viper-monitor/install.sh"; then
+           bash "$TMP/repo/viper-monitor/install.sh" <&3 || echo 'Monitor installation failed. Review output.'
+         else echo 'Could not load Viper Monitor.'; fi;;
+      2) if [[ -x /usr/local/bin/viper-monitor ]]; then /usr/local/bin/viper-monitor <&3 || echo 'Check monitor installation.'; else echo 'Install Monitor first (option 1).'; fi;;
+      3) systemctl --no-pager status viper-monitor.service viper-monitor-telegram-bot.service viper-monitor-collector.timer || true;;
+      4) /usr/local/bin/viper-monitor url || echo 'Check monitor installation.';;
+      0) return 0;;
+      *) continue;;
+    esac
+    pause_menu
+  done
+}
 ui_init
 while true; do
   render_main_menu
@@ -592,7 +632,8 @@ while true; do
     1|2) choose "$n"; bot_menu;;
     3) choose 5; bot_menu;;
     4) if source_tree && bash -n "$TMP/repo/install.sh"; then install -m 0755 "$TMP/repo/install.sh" "$SELF" && echo 'Manager updated. Run viperbot again.' && break; fi; echo 'Manager update failed.'; pause_menu;;
-    5|8) instances_menu;;
+    5) instances_menu;;
+    8|9) monitor_menu;;
     6) show_overview;;
     7) update_all;;
     0) break;;
