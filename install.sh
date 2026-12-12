@@ -402,17 +402,14 @@ render_main_menu(){
     done < <(instance_names "$id")
   done
   ui_header 'CONTROL CENTER' "Services running: $running / $total installed | Extra instances: $extra"
-  ui_section '01 / YOUR BOTS'
+  printf '\n'
   ui_bot_row 1 'Cloud Manager' "$cloud"
   ui_bot_row 2 'Viper Exchange' "$exchange"
-  ui_bot_row 5 'Viper AI' "$ai"
-  ui_section '02 / QUICK ACTIONS'
-  ui_item 6 'All services / health overview'
-  ui_item 7 'Update all installed bots'
-  ui_item 8 'Manage additional bot instances'
-  ui_item 3 'Install Cloud Manager + Exchange'
-  ui_section '03 / MANAGER'
-  ui_item 4 'Update ViperBot manager'
+  ui_bot_row 3 'Viper AI' "$ai"
+  ui_item 4 'Update manager'
+  ui_item 5 'Manage bot instances'
+  ui_item 6 'Service overview'
+  ui_item 7 'Update all bots'
   ui_item 0 'Exit'
   printf '\n'; ui_rule
 }
@@ -592,12 +589,12 @@ while true; do
   render_main_menu
   read -r -p '  Select option > ' n <&3 || break
   case "$n" in
-    1|2|5) choose "$n"; bot_menu;;
-    3) for b in 1 2; do choose "$b"; install_bot || echo "Installation failed: $svc"; done; pause_menu;;
+    1|2) choose "$n"; bot_menu;;
+    3) choose 5; bot_menu;;
     4) if source_tree && bash -n "$TMP/repo/install.sh"; then install -m 0755 "$TMP/repo/install.sh" "$SELF" && echo 'Manager updated. Run viperbot again.' && break; fi; echo 'Manager update failed.'; pause_menu;;
+    5|8) instances_menu;;
     6) show_overview;;
     7) update_all;;
-    8) instances_menu;;
     0) break;;
     *) echo 'Invalid option'; pause_menu;;
   esac
