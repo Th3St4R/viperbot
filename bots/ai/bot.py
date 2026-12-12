@@ -395,4 +395,4 @@ class Bot(Session,panel.Panel):
 if __name__ == "__main__":
     os.umask(0o077)
     admin = int(os.environ["ADMIN_ID"])
-    Bot(os.environ["BOT_TOKEN"], admin, Path(f"/var/lib/viper-ai/{admin}.json")).run()
+    Bot(os.environ["BOT_TOKEN"], admin, Path(os.getenv('VIPER_AI_STATE','/var/lib/viper-ai')) / f'{admin}.json').run()

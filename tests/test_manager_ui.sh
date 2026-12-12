@@ -10,6 +10,8 @@ choose(){
     5) svc=viper-ai;folder=ai;;
   esac
 }
+instance_names(){ :; }
+installed(){ [[ "$folder" != ai ]]; }
 status_line(){
   case "$folder" in cloud-manager) echo active;; exchange) echo failed;; ai) echo 'not installed';; esac
 }
@@ -25,4 +27,16 @@ output=$(render_bot_menu)
 choose 2
 output=$(render_bot_menu)
 [[ "$output" == *' 2  Update bot'* && "$output" != *'AI providers / API keys'* ]]
-printf 'Manager UI smoke tests passed.\n'
+source <(sed -n '/^# BEGIN INSTANCE HELPERS$/,/^# END INSTANCE HELPERS$/p' install.sh)
+choose 2 shop
+[[ "$svc" == viper-exchange--shop && "$state" == /var/lib/viper-exchange--shop && "$conf" == /etc/viper-exchange--shop/bot.env ]]
+choose 1 test
+[[ "$svc" == viper-cloud-manager--test && "$unit" == /etc/systemd/system/viper-cloud-manager--test.service ]]
+choose 5 work
+[[ "$folder" == ai && "$svc" == viper-ai--work ]]
+choose 2
+[[ "$svc" == viper-exchange && -z "$instance_name" ]]
+for invalid in '../bad' 'UPPER' 'a-' 'a/b' '123' 'abcdefghijklmnopq'; do
+  if choose 2 "$invalid"; then echo 'Invalid name accepted'; exit 1; fi
+done
+printf 'Manager UI and instance smoke tests passed.\n'

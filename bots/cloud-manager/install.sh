@@ -3,13 +3,18 @@
 set +x
 set -Eeuo pipefail
 umask 077
-APP=/opt/viper-cloud-manager
-CONF=/etc/viper-cloud-manager
-DATA=/var/lib/viper-cloud-manager
-UNIT=/etc/systemd/system/viper-cloud-manager.service
-CTL=/usr/local/bin/viper-cloud-manager
-REPO=https://github.com/Th3St4R/viper-cloud-manager.git
+instance="${VIPER_INSTANCE:-}"
+SERVICE=viper-cloud-manager
 USER_NAME=viper-cloud
+if [[ -n "$instance" ]]; then
+  [[ "$instance" =~ ^[a-z][a-z0-9-]{0,15}$ && "$instance" != *- ]] || exit 1
+  SERVICE+="--$instance"; USER_NAME="vpcl-$instance"
+fi
+APP=/opt/$SERVICE
+CONF=/etc/$SERVICE
+DATA=/var/lib/$SERVICE
+UNIT=/etc/systemd/system/$SERVICE.service
+CTL=/usr/local/bin/$SERVICE
 fail() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || fail 'Run as root or use sudo bash install.sh.'
 [[ -r /etc/os-release ]] || fail 'Unsupported OS.'
@@ -27,6 +32,7 @@ while :; do
   [[ $TG =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] && break
   printf 'Invalid token format. Try again.\n'
 done
+if declare -F check_bot_identity >/dev/null; then check_bot_identity "$TG" "$CONF/bot.env" || exit 1; fi
 while :; do
   read -r -s -p 'Cloudflare API token (Zone Read + DNS Edit): ' CF <&3; printf '\n'
   [[ $CF =~ ^[A-Za-z0-9_-]+$ ]] && break
@@ -110,19 +116,19 @@ install -d -o root -g root -m 0700 "$CONF"
 } > "$CONF/bot.env"
 chmod 0600 "$CONF/bot.env"
 unset TG CF
-cat > "$UNIT" <<'UNITEOF'
+cat > "$UNIT" <<UNITEOF
 [Unit]
 Description=Viper Cloud Manager Telegram Bot
 After=network-online.target
 Wants=network-online.target
 [Service]
 Type=simple
-User=viper-cloud
-Group=viper-cloud
-WorkingDirectory=/opt/viper-cloud-manager
-EnvironmentFile=/etc/viper-cloud-manager/bot.env
+User=$USER_NAME
+Group=$USER_NAME
+WorkingDirectory=$APP
+EnvironmentFile=$CONF/bot.env
 Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-ExecStart=/opt/viper-cloud-manager/.venv/bin/python -m app.main
+ExecStart=$APP/.venv/bin/python -m app.main
 Restart=on-failure
 RestartSec=10
 UMask=0077
@@ -130,11 +136,12 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/viper-cloud-manager
+ReadWritePaths=$DATA
 [Install]
 WantedBy=multi-user.target
 UNITEOF
 chmod 0644 "$UNIT"
+if [[ -z "$instance" ]]; then
 cat > "$CTL" <<'CTLEOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -146,10 +153,11 @@ case ${1:-status} in
 esac
 CTLEOF
 chmod 0755 "$CTL"
+fi
 printf '\n[5/5] Starting service...\n'
 systemctl daemon-reload
-systemctl enable --now viper-cloud-manager.service
+systemctl enable --now "$SERVICE.service"
 sleep 3
-systemctl is-active --quiet viper-cloud-manager.service || fail 'Service did not stay active. Run: viper-cloud-manager logs'
+systemctl is-active --quiet "$SERVICE.service" || fail 'Service did not stay active. Run: viper-cloud-manager logs'
 printf '\nInstallation finished. Open your Telegram bot and send /start.\n'
-printf 'Status: viper-cloud-manager status\nLogs: viper-cloud-manager logs\nRestart: viper-cloud-manager restart\nConfiguration: %s/bot.env\n' "$CONF"
+printf 'Service: %s | Management: viperbot\nConfiguration: %s/bot.env\n' "$SERVICE" "$CONF"

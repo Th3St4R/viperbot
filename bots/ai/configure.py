@@ -10,7 +10,7 @@ from pathlib import Path
 
 from providers import DEFAULTS, base_url, model_id, request
 
-CONFIG = Path("/etc/viper-ai/providers.json")
+CONFIG = Path(os.getenv('VIPER_AI_CONFIG','/etc/viper-ai/providers.json'))
 
 
 def write(path, content):
@@ -18,7 +18,7 @@ def write(path, content):
         out.write(content)
     if path == CONFIG:
         import grp
-        os.chown(out.name, 0, grp.getgrnam("viper-ai").gr_gid)
+        os.chown(out.name, 0, grp.getgrnam(os.getenv('VIPER_AI_GROUP','viper-ai')).gr_gid)
         os.chmod(out.name, 0o640)
     os.replace(out.name, path)
 
@@ -28,6 +28,13 @@ def telegram():
     admin = input("Admin numeric ID: ").strip()
     if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token) or not re.fullmatch("[1-9][0-9]*", admin):
         raise ValueError
+    # Also validate uniqueness on direct AI setup, without printing tokens.
+    for p in Path('/etc').glob('viper-*/bot.env'):
+        if p.resolve()==CONFIG.with_name('bot.env').resolve():
+            continue
+        for line in p.read_text().splitlines():
+            if re.match(r'^(BOT_TOKEN|TELEGRAM_BOT_TOKEN)=',line) and line.split('=',1)[1].strip().strip('"\'').split(':',1)[0]==token.split(':',1)[0]:
+                sys.exit('This Telegram bot ID is already configured. Use a separate bot.')
     api = "https://api.telegram.org/bot" + token + "/"
     me = request(api + "getMe", timeout=15)["result"]
     if request(api + "getWebhookInfo", timeout=15)["result"]["url"]:

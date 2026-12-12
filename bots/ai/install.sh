@@ -3,9 +3,17 @@ set +x
 set -euo pipefail
 umask 022
 cd "$(dirname "$0")"
-app=/opt/viper-ai
-cfg=/etc/viper-ai
-[[ $EUID == 0 && ! -e $app && ! -e $cfg && ! -e /var/lib/viper-ai ]] || exit 1
+instance="${VIPER_INSTANCE:-}"
+service=viper-ai
+run_user=viper-ai
+if [[ -n "$instance" ]]; then
+  [[ "$instance" =~ ^[a-z][a-z0-9-]{0,15}$ && "$instance" != *- ]] || exit 1
+  service+="--$instance"; run_user="vpai-$instance"
+fi
+app=/opt/$service
+cfg=/etc/$service
+state=/var/lib/$service
+[[ $EUID == 0 && ! -e $app && ! -e $cfg && ! -e $state && ! -e /etc/systemd/system/$service.service ]] || exit 1
 apt-get update
 apt-get install -y python3 python3-venv ca-certificates tzdata
 build=$(mktemp -d)
@@ -15,13 +23,13 @@ python3 -m venv "$build/test"
 "$build/test/bin/python" -m unittest discover -s tests
 rm -rf -- "$build"
 trap - EXIT
-if ! id viper-ai >/dev/null 2>&1; then
-  useradd --system --user-group --home-dir /var/lib/viper-ai --shell /usr/sbin/nologin viper-ai
+if ! id "$run_user" >/dev/null 2>&1; then
+  useradd --system --user-group --home-dir "$state" --shell /usr/sbin/nologin "$run_user"
 fi
-[[ "$(id -gn viper-ai)" == viper-ai ]]
-install -d -m 0750 -g viper-ai "$cfg"
+[[ "$(id -gn "$run_user")" == "$run_user" ]]
+install -d -m 0750 -g "$run_user" "$cfg"
 trap 'rm -f "$cfg/bot.env" "$cfg/providers.json"; rmdir "$cfg" || true' EXIT
-python3 configure.py --initial
+VIPER_AI_CONFIG="$cfg/providers.json" VIPER_AI_GROUP="$run_user" python3 configure.py --initial
 install -d -m 0755 "$app"
 trap - EXIT
 install -m 0644 bot.py agent.py documents.py providers.py configure.py README.md requirements.txt "$app/"
@@ -29,19 +37,20 @@ cp -r tests suite "$app/"
 chmod -R a+rX "$app/suite"
 python3 -m venv "$app/.venv"
 "$app/.venv/bin/python" -m pip install -r "$app/requirements.txt"
-cat >/etc/systemd/system/viper-ai.service <<'UNIT'
+cat >"/etc/systemd/system/$service.service" <<UNIT
 [Unit]
 Description=Viper AI Telegram assistant
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=viper-ai
-Group=viper-ai
-WorkingDirectory=/opt/viper-ai
-EnvironmentFile=/etc/viper-ai/bot.env
-ExecStart=/opt/viper-ai/.venv/bin/python -Bu /opt/viper-ai/bot.py
-StateDirectory=viper-ai
+User=$run_user
+Group=$run_user
+WorkingDirectory=$app
+EnvironmentFile=$cfg/bot.env
+Environment=VIPER_AI_CONFIG=$cfg/providers.json VIPER_AI_STATE=$state VIPER_AI_GROUP=$run_user
+ExecStart=$app/.venv/bin/python -Bu $app/bot.py
+StateDirectory=$service
 StateDirectoryMode=0700
 UMask=0077
 Restart=always
@@ -55,7 +64,7 @@ ProtectSystem=strict
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-systemctl enable --now viper-ai
+systemctl enable --now "$service"
 sleep 3
-systemctl is-active --quiet viper-ai
+systemctl is-active --quiet "$service"
 echo 'Viper AI started.'

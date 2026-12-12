@@ -21,18 +21,73 @@ source_tree(){
   fi
   git clone --quiet --depth 1 --branch main "$REPO" "$TMP/repo"
 }
+# BEGIN INSTANCE HELPERS
+valid_instance(){ [[ "$1" =~ ^[a-z][a-z0-9-]{0,15}$ && "$1" != *- ]]; }
 choose(){
+  local instance="${2:-}"
+  if [[ -n "$instance" ]] && ! valid_instance "$instance"; then return 1; fi
   case "$1" in
     1) svc=viper-cloud-manager; folder=cloud-manager; admin=ADMIN_IDS; token=TELEGRAM_BOT_TOKEN;;
     2) svc=viper-exchange; folder=exchange; admin=ADMIN_ID; token=BOT_TOKEN;;
     5) svc=viper-ai; folder=ai; admin=ADMIN_ID; token=BOT_TOKEN;;
     *) return 1;;
   esac
+  base_id="$1"; instance_name="$instance"
+  if [[ -n "$instance" ]]; then svc+="--$instance"; fi
   root=/opt/$svc; conf=/etc/$svc/bot.env; state=/var/lib/$svc
   unit=/etc/systemd/system/$svc.service
   disabled=/etc/$svc/disabled.service
 }
 installed(){ [[ -f "$unit" ]]; }
+# Enumerate only safe managed names, including retained/partial installations.
+instance_names(){
+  local id="$1" prefix p name
+  case "$id" in 1) prefix=viper-cloud-manager;; 2) prefix=viper-exchange;; 5) prefix=viper-ai;; *) return 1;; esac
+  for p in /etc/"$prefix"--* /opt/"$prefix"--* /var/lib/"$prefix"--* /etc/systemd/system/"$prefix"--*.service; do
+    [[ -e "$p" ]] || continue
+    name="${p##*/}"; name="${name#"$prefix"--}"; name="${name%.service}"
+    if valid_instance "$name"; then printf '%s\n' "$name"; fi
+  done | sort -u
+}
+# Prevent duplicate Telegram bot IDs, even if a token has been regenerated.
+# Token passed privately through the environment, never printed.
+check_bot_identity(){
+  VIPER_CHECK_TOKEN="$1" VIPER_CHECK_CONF="$2" python3 - <<'PY'
+import os,pathlib,re,sys
+bot_id=os.environ['VIPER_CHECK_TOKEN'].split(':',1)[0]
+own=pathlib.Path(os.environ['VIPER_CHECK_CONF']).resolve()
+for p in pathlib.Path('/etc').glob('viper-*/bot.env'):
+    if p.resolve()==own:continue
+    try:
+        for line in p.read_text().splitlines():
+            if re.match(r'^(BOT_TOKEN|TELEGRAM_BOT_TOKEN)=',line):
+                if line.split('=',1)[1].strip().strip('"\'').split(':',1)[0]==bot_id:
+                    print('Telegram bot ID already configured in '+p.parent.name+'. Use a different BotFather bot.',file=sys.stderr)
+                    sys.exit(1)
+    except OSError:
+        print('Cannot check existing bot configuration.',file=sys.stderr);sys.exit(1)
+PY
+}
+export -f check_bot_identity
+allocate_exchange_port(){
+  python3 - <<'PY'
+import pathlib,socket,sys
+used={8765}
+for p in pathlib.Path('/etc').glob('viper-exchange*/bot.env'):
+    for line in p.read_text().splitlines():
+        if line.startswith('MINIAPP_PORT='):
+            try:used.add(int(line.split('=',1)[1]))
+            except ValueError:pass
+for port in range(8766,9766):
+    if port in used:continue
+    with socket.socket() as sock:
+        try:sock.bind(('127.0.0.1',port))
+        except OSError:continue
+        print(port);sys.exit(0)
+sys.exit('No available Mini App port')
+PY
+}
+# END INSTANCE HELPERS
 cloud_idle(){
   [[ "$folder" == cloud-manager ]] || return 0
   python3 - "$conf" <<'PY'
@@ -70,7 +125,9 @@ install_bot(){
     return 1
   fi
   source_tree || return 1
-  bash "$TMP/repo/bots/$folder/install.sh" <&3
+  local port=8765
+  if [[ "$folder" == exchange && -n "$instance_name" ]]; then port=$(allocate_exchange_port) || return 1; fi
+  VIPER_INSTANCE="$instance_name" VIPER_MINIAPP_PORT="$port" bash "$TMP/repo/bots/$folder/install.sh" <&3
 }
 backup_bot(){
   local archive
@@ -222,6 +279,11 @@ with open('/dev/tty','r') as inp, open('/dev/tty','w') as out:
         if k == 'AI_APP_URL':
             valid(not value or re.fullmatch(r'https://[A-Za-z0-9._:/-]+',value))
         if k == tgkey:
+            for p in pathlib.Path('/etc').glob('viper-*/bot.env'):
+                if p.resolve()==pathlib.Path(source).resolve():continue
+                for line in p.read_text().splitlines():
+                    if re.match(r'^(BOT_TOKEN|TELEGRAM_BOT_TOKEN)=',line):
+                        valid(line.split('=',1)[1].strip().strip('"\'').split(':',1)[0]!=value.split(':',1)[0])
             base = 'https://api.telegram.org/bot'+value+'/'
             valid(request(base+'getMe').get('ok'))
             hook = request(base+'getWebhookInfo')
@@ -330,7 +392,16 @@ render_main_menu(){
     case "$raw" in active|inactive|failed|activating|deactivating|reloading|maintenance) total=$((total+1));; esac
     if [[ "$raw" == active ]]; then running=$((running+1)); fi
   done
-  ui_header 'CONTROL CENTER' "Services running: $running / $total installed"
+  local id name extra=0
+  for id in 1 2 5; do
+    while IFS= read -r name; do
+      [[ -n "$name" ]] || continue
+      choose "$id" "$name"; extra=$((extra+1))
+      if installed; then total=$((total+1)); fi
+      if [[ $(status_line) == active ]]; then running=$((running+1)); fi
+    done < <(instance_names "$id")
+  done
+  ui_header 'CONTROL CENTER' "Services running: $running / $total installed | Extra instances: $extra"
   ui_section '01 / YOUR BOTS'
   ui_bot_row 1 'Cloud Manager' "$cloud"
   ui_bot_row 2 'Viper Exchange' "$exchange"
@@ -338,6 +409,7 @@ render_main_menu(){
   ui_section '02 / QUICK ACTIONS'
   ui_item 6 'All services / health overview'
   ui_item 7 'Update all installed bots'
+  ui_item 8 'Manage additional bot instances'
   ui_item 3 'Install Cloud Manager + Exchange'
   ui_section '03 / MANAGER'
   ui_item 4 'Update ViperBot manager'
@@ -369,10 +441,13 @@ render_bot_menu(){
 # END MANAGER UI
 
 show_overview(){
-  local id raw enabled pid memory
+  local id raw enabled pid memory name entry
+  local -a entries=(1 2 5)
+  for id in 1 2 5; do while IFS= read -r name; do [[ -z "$name" ]] || entries+=("$id:$name"); done < <(instance_names "$id"); done
   ui_header 'SERVICE OVERVIEW' 'Read-only systemd information'
-  for id in 1 2 5; do
-    choose "$id"; raw=$(status_line)
+  for entry in "${entries[@]}"; do
+    id=${entry%%:*}; name=''; [[ "$entry" != *:* ]] || name=${entry#*:}
+    choose "$id" "$name"; raw=$(status_line)
     ui_section "$svc"; printf '  Status: %s\n' "$(ui_state "$raw")"
     if installed; then
       enabled=$(systemctl is-enabled "$svc" 2>/dev/null || true)
@@ -387,24 +462,65 @@ show_overview(){
   printf '\n'; ui_rule; pause_menu
 }
 update_all(){
-  local id yes done_count=0 failed_count=0
-  local -a selected=()
+  local id yes done_count=0 failed_count=0 name entry
+  local -a selected=() entries=(1 2 5)
+  for id in 1 2 5; do while IFS= read -r name; do [[ -z "$name" ]] || entries+=("$id:$name"); done < <(instance_names "$id"); done
   ui_header 'BATCH UPDATE' 'Each bot is tested and backed up before replacement'
-  for id in 1 2 5; do
-    choose "$id"
-    if installed; then selected+=("$id"); printf '  - %s\n' "$svc"; fi
+  for entry in "${entries[@]}"; do
+    id=${entry%%:*}; name=''; [[ "$entry" != *:* ]] || name=${entry#*:}
+    choose "$id" "$name"
+    if installed; then selected+=("$entry"); printf '  - %s\n' "$svc"; fi
   done
   if [[ "${#selected[@]}" == 0 ]]; then echo 'No installed bots.'; pause_menu; return 0; fi
   read -r -p 'Update these bots? [y/N]: ' yes <&3 || return 0
   [[ "$yes" =~ ^[Yy]$ ]] || return 0
-  for id in "${selected[@]}"; do
-    choose "$id"; ui_section "Updating $svc"
+  for entry in "${selected[@]}"; do
+    id=${entry%%:*}; name=''; [[ "$entry" != *:* ]] || name=${entry#*:}
+    choose "$id" "$name"; ui_section "Updating $svc"
     if update_bot; then done_count=$((done_count+1)); else
       failed_count=$((failed_count+1)); printf '  Update failed: %s (inspect the output above).\n' "$svc"
     fi
   done
   printf '\n  Updated: %s | Failed: %s\n' "$done_count" "$failed_count"
   pause_menu
+}
+instances_menu(){
+  local type name selection entry i
+  local -a entries=()
+  while true; do
+    ui_header 'BOT INSTANCES' 'Separate tokens, data, settings and service processes'
+    entries=()
+    for type in 1 2 5; do
+      while IFS= read -r name; do
+        [[ -n "$name" ]] || continue
+        choose "$type" "$name"; entries+=("$type:$name")
+        ui_bot_row "${#entries[@]}" "$svc" "$(status_line)"
+      done < <(instance_names "$type")
+    done
+    if [[ "${#entries[@]}" == 0 ]]; then printf '  No additional instances yet.\n'; fi
+    ui_item N 'New bot instance'
+    ui_item 0 'Back'
+    read -r -p '  Select option > ' selection <&3 || return
+    case "$selection" in
+      0) return;;
+      n|N)
+        ui_item 1 'Cloud Manager'; ui_item 2 'Viper Exchange'; ui_item 5 'Viper AI'
+        read -r -p '  Bot type > ' type <&3 || continue
+        [[ "$type" =~ ^(1|2|5)$ ]] || { echo 'Invalid type.'; pause_menu; continue; }
+        read -r -p '  Unique name (lowercase, e.g. shop) > ' name <&3 || continue
+        choose "$type" "$name" || { echo 'Invalid name (1-16 lowercase letters/digits/hyphens, starts with a letter, no trailing hyphen).'; pause_menu; continue; }
+        [[ -n "$name" ]] || { echo 'A name is required.'; pause_menu; continue; }
+        if [[ -e "$root" || -e "$conf" || -e "$state" || -e "$unit" || -e "$disabled" || -d "/etc/$svc" ]]; then
+          echo 'Instance already exists. Select it from the list.'; pause_menu; continue
+        fi
+        install_bot || echo 'Install failed; inspect output. Existing instances were not modified.'
+        pause_menu;;
+      *)
+        if [[ "$selection" =~ ^[1-9][0-9]{0,5}$ ]] && ((selection<=${#entries[@]})); then
+          entry="${entries[selection-1]}"; choose "${entry%%:*}" "${entry#*:}"; bot_menu
+        else echo 'Invalid option'; pause_menu; fi;;
+    esac
+  done
 }
 pause_menu(){
   read -r -p 'Press Enter to return to menu...' _ <&3 || true
@@ -461,7 +577,7 @@ bot_menu(){
       10) uninstall_bot || echo 'Removal failed.'; pause_menu;;
       11) repair_bot || { echo 'Repair failed; check logs.'; pause_menu; };;
       12) if [[ "$folder" == ai ]] && installed; then
-            "$root/.venv/bin/python" "$root/configure.py" <&3 || echo 'Provider configuration failed.'
+            VIPER_AI_CONFIG="/etc/$svc/providers.json" VIPER_AI_GROUP="$(if [[ -n "$instance_name" ]]; then printf 'vpai-%s' "$instance_name"; else printf 'viper-ai'; fi)" "$root/.venv/bin/python" "$root/configure.py" <&3 || echo 'Provider configuration failed.'
           else echo 'Option 12 is only for Viper AI.'; fi; pause_menu;;
       0) return;;
       *) echo 'Invalid option'; pause_menu;;
@@ -481,6 +597,7 @@ while true; do
     4) if source_tree && bash -n "$TMP/repo/install.sh"; then install -m 0755 "$TMP/repo/install.sh" "$SELF" && echo 'Manager updated. Run viperbot again.' && break; fi; echo 'Manager update failed.'; pause_menu;;
     6) show_overview;;
     7) update_all;;
+    8) instances_menu;;
     0) break;;
     *) echo 'Invalid option'; pause_menu;;
   esac
