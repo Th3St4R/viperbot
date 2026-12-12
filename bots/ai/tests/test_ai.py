@@ -82,7 +82,7 @@ class Chat(unittest.TestCase):
         self.b = bot.Bot("token", 42, self.b.path)
         self.msg("next")
         self.assertEqual(len(self.ai.call_args.args[2]), 3)
-        self.assertEqual(self.ai.call_args.args[3], "brief")
+        self.assertIn("User style:\nbrief", self.ai.call_args.args[3])
         self.msg(bot.NEW)
         self.assertEqual(self.b.state["history"], [])
         self.assertNotIn("secret", self.b.path.read_text())

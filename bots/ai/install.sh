@@ -7,7 +7,7 @@ app=/opt/viper-ai
 cfg=/etc/viper-ai
 [[ $EUID == 0 && ! -e $app && ! -e $cfg && ! -e /var/lib/viper-ai ]] || exit 1
 apt-get update
-apt-get install -y python3 python3-venv ca-certificates
+apt-get install -y python3 python3-venv ca-certificates tzdata
 python3 -m unittest discover -s tests
 if ! id viper-ai >/dev/null 2>&1; then
   useradd --system --user-group --home-dir /var/lib/viper-ai --shell /usr/sbin/nologin viper-ai
@@ -18,7 +18,7 @@ trap 'rm -f "$cfg/bot.env" "$cfg/providers.json"; rmdir "$cfg" || true' EXIT
 python3 configure.py --initial
 install -d -m 0755 "$app"
 trap - EXIT
-install -m 0644 bot.py providers.py configure.py README.md requirements.txt "$app/"
+install -m 0644 bot.py agent.py documents.py providers.py configure.py README.md requirements.txt "$app/"
 cp -r tests "$app/"
 python3 -m venv "$app/.venv"
 cat >/etc/systemd/system/viper-ai.service <<'UNIT'

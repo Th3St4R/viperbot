@@ -91,7 +91,7 @@ update_bot(){
   local stage="$TMP/repo/bots/$folder" save="$TMP/old-$svc" testenv="$TMP/test-$svc" active=0 f ok=1
   local -a items
   if [[ "$folder" == cloud-manager ]]; then items=(app requirements.txt README.md)
-  elif [[ "$folder" == ai ]]; then items=(bot.py providers.py configure.py requirements.txt README.md tests)
+  elif [[ "$folder" == ai ]]; then items=(bot.py agent.py documents.py providers.py configure.py requirements.txt README.md tests)
   else items=(bot.py engine.py renderer.py requirements.txt README.md tests manage.sh assets); fi
   rm -rf -- "$testenv" "$save"
   python3 -m venv "$testenv" || return 1
