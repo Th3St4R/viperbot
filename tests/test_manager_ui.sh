@@ -37,6 +37,12 @@ output=$(render_bot_menu)
 choose 2
 output=$(render_bot_menu)
 [[ "$output" == *' 2  Update bot'* && "$output" != *'AI providers / API keys'* ]]
+# Verify visible numbers are sequential without changing action IDs.
+[[ $(printf '%s\n' "$output" | awk '/^ +[0-9]+ +[A-Za-z]/{print $1}' | paste -sd, -) == '1,2,3,4,5,6,7,8,9,10,11,0' ]]
+[[ "$output" == *'01 / INSTALL & UPDATE'*'02 / SERVICE'*'03 / SETTINGS & MAINTENANCE'* ]]
+[[ "$output" != *$'\033'* ]]
+grep -Fq '10) uninstall_bot' install.sh
+grep -Fq '11) repair_bot' install.sh
 source <(sed -n '/^# BEGIN INSTANCE HELPERS$/,/^# END INSTANCE HELPERS$/p' install.sh)
 choose 2 shop
 [[ "$svc" == viper-exchange--shop && "$state" == /var/lib/viper-exchange--shop && "$conf" == /etc/viper-exchange--shop/bot.env ]]
