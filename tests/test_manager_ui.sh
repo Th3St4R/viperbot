@@ -56,3 +56,34 @@ for invalid in '../bad' 'UPPER' 'a-' 'a/b' '123' 'abcdefghijklmnopq'; do
   if choose 2 "$invalid"; then echo 'Invalid name accepted'; exit 1; fi
 done
 printf 'Manager UI and instance smoke tests passed.\n'
+
+# Test self-update and restart with a fake manager; never touch real services.
+(
+  sandbox=$(mktemp -d)
+  trap 'rm -rf -- "$sandbox"' EXIT
+  source <(sed -n '/^# BEGIN MANAGER RESTART$/,/^# END MANAGER RESTART$/p' install.sh)
+  SELF="$sandbox/viperbot"
+  TMP="$sandbox/checkout"
+  mkdir -p "$TMP/repo"
+  printf '%s\n' 'old manager' > "$SELF"
+  cat > "$TMP/repo/install.sh" <<'SCRIPT'
+#!/usr/bin/env bash
+set -eu
+[[ ! -e "$TEST_CHECKOUT" ]]
+flock -n "$TEST_LOCK" -c true
+printf 'manager restarted\n'
+SCRIPT
+  bash -n "$TMP/repo/install.sh"
+  replace_manager
+  [[ -x "$SELF" ]]
+  export TEST_CHECKOUT="$TMP" TEST_LOCK="$sandbox/lock"
+  result=$(
+    exec 3</dev/null
+    exec 8>"$TEST_LOCK"
+    flock -n 8
+    restart_manager
+  )
+  [[ "$result" == 'manager restarted' ]]
+  [[ ! -e "$TMP" ]]
+)
+printf 'Manager self-update restart smoke test passed.\n'
