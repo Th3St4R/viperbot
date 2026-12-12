@@ -52,3 +52,13 @@ printf 'Manager UI and instance smoke tests passed.\n'
   grep -q 'chat != uid' scripts/viper-monitor-telegram-bot.py
   if grep -Eq 'NOPASSWD|enable --now viper-monitor-auto-reboot' install.sh; then exit 1; fi
 )
+
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  (
+    cd viper-monitor
+    python3 -m venv "$RUNNER_TEMP/monitor-tests"
+    py="$RUNNER_TEMP/monitor-tests/bin/python"
+    "$py" -m pip install -q -r requirements.txt pytest
+    "$py" -m pytest -q tests/test_ctunnel_compat.py tests/test_telegram_bot.py
+  )
+fi

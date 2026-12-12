@@ -12,7 +12,6 @@ MENU_FA = {'inline_keyboard': [
     [{'text': '🖥 وضعیت سرور', 'callback_data': 'status'}],
     [{'text': '🧠 منابع سیستم', 'callback_data': 'resources'}, {'text': '🌐 شبکه و ترافیک', 'callback_data': 'network'}],
     [{'text': '🔗 وضعیت تانل‌ها', 'callback_data': 'tunnels'}],
-    [{'text': '🔐 تغییر رمز VPS', 'callback_data': 'password'}, {'text': '♻️ راه‌اندازی مجدد VPS', 'callback_data': 'reboot'}],
     [{'text': '🌐 تغییر زبان', 'callback_data': 'language'}, {'text': 'ℹ️ راهنما', 'callback_data': 'help'}],
     [{'text': '🔗 لینک ورود به پنل', 'callback_data': 'panel_link'}],
 ]}
@@ -20,7 +19,6 @@ MENU_EN = {'inline_keyboard': [
     [{'text': '🖥 Server status', 'callback_data': 'status'}],
     [{'text': '🧠 System resources', 'callback_data': 'resources'}, {'text': '🌐 Network & traffic', 'callback_data': 'network'}],
     [{'text': '🔗 Tunnel status', 'callback_data': 'tunnels'}],
-    [{'text': '🔐 Change VPS password', 'callback_data': 'password'}, {'text': '♻️ Reboot VPS', 'callback_data': 'reboot'}],
     [{'text': '🌐 Change language', 'callback_data': 'language'}, {'text': 'ℹ️ Help', 'callback_data': 'help'}],
     [{'text': '🔗 Open panel link', 'callback_data': 'panel_link'}],
 ]}
@@ -537,13 +535,13 @@ def response_for(action, lang='fa'):
         if action == 'tunnels':
             fa=tunnels_text().replace('وضعیت تانل‌ها','Tunnel status').replace('وضعیت سرویس‌های تانل شناسایی‌شده','Detected tunnel services').replace('سرویس شناخته‌شده‌ای با نام BackPack، C-Tunnel یا Paqet در systemd پیدا نشد. برای جزئیات کامل، پنل وب را باز کنید.','No BackPack, C-Tunnel, or Paqet service was detected.')
             return fa
-        if action == 'help': return '❗️ Viper Monitor bot help\n\n/start — Main menu\n/status — Server status\n/resources — System resources\n/network — Network traffic\n/tunnels — Tunnel status\n/help — Help\n/reboot — Reboot with confirmation\n\nAccess is restricted to administrators configured in the web panel.'
+        if action == 'help': return '❗️ Viper Monitor bot help\n\n/start — Main menu\n/status — Server status\n/resources — System resources\n/network — Network traffic\n/tunnels — Tunnel status\n/help — Help\n\nAccess is restricted to administrators configured in the web panel.'
         return 'Unknown action. Send /start to open the menu.'
     if action in ('status', 'refresh'): return status_text()
     if action == 'resources': return resources_text()
     if action == 'network': return network_text()
     if action == 'tunnels': return tunnels_text()
-    if action == 'help': return ('❗️ راهنمای ربات Viper Monitor\n\n/start — نمایش منوی اصلی\n/status — وضعیت سرور\n/resources — منابع سیستم\n/network — ترافیک شبکه\n/tunnels — وضعیت سرویس‌های تانل\n/help — راهنما\n/reboot — راه‌اندازی مجدد با تأیید\n\nاین ربات فقط برای شناسه‌های ادمین ثبت‌شده در پنل قابل استفاده است.')
+    if action == 'help': return ('❗️ راهنمای ربات Viper Monitor\n\n/start — نمایش منوی اصلی\n/status — وضعیت سرور\n/resources — منابع سیستم\n/network — ترافیک شبکه\n/tunnels — وضعیت سرویس‌های تانل\n/help — راهنما\n\nاین ربات فقط برای شناسه‌های ادمین ثبت‌شده در پنل قابل استفاده است.')
     return 'دستور شناخته نشد. برای نمایش منو /start را ارسال کنید.'
 
 
@@ -730,6 +728,10 @@ def main():
                     if command == '/start' and chat is not None:
                         send(token, chat, 'شما دسترسی به ربات ندارید.\nYou do not have access to this bot.')
                     if cb: answer_callback(token, cb.get('id', ''), 'Access denied')
+                    continue
+                if command == '/reboot' or (cb or {}).get('data') in ('password','password_confirm','reboot','reboot_confirm'):
+                    if cb: answer_callback(token, cb.get('id', ''), 'Disabled')
+                    send(token, chat, 'این عملیات فقط از کنسول سرور در دسترس است.' if lang != 'en' else 'Server console only.')
                     continue
                 if cb:
                     action = cb.get('data', '')

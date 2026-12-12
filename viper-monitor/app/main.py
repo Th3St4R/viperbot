@@ -116,7 +116,7 @@ async def monitor_guard(request: Request, call_next):
         expected = "https://" + request.headers.get("host", "")
         if origin != expected or request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
             return JSONResponse({"detail": "Same-origin HTTPS required"}, status_code=403)
-        if request.url.path in {"/api/vps/password", "/api/vps/reboot", "/api/account/port", "/api/updates/apply"}:
+        if request.url.path.startswith(("/api/ops/tunnels/", "/api/ops/services/", "/api/ops/analyzer/")) or request.url.path in {"/api/vps/password", "/api/vps/reboot", "/api/account/port", "/api/updates/apply"}:
             return JSONResponse({"detail": "Disabled in Viper Monitor. Use server console."}, status_code=403)
     response = await call_next(request)
     if not request.url.path.startswith("/static/"):

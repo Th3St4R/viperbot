@@ -80,6 +80,11 @@ else
 fi
 
 if [[ "$MODE" == "https" && $EXISTING_INSTALL -eq 0 ]]; then
+  if ! systemctl is-active --quiet caddy; then
+    command -v ss >/dev/null || fail "Install iproute2 to verify listener availability."
+    listeners="$(ss -H -ltn '( sport = :80 or sport = :443 )')" || fail "Cannot inspect web ports."
+    [[ -z "$listeners" ]] || fail "Port 80 or 443 is already in use. Existing services left intact."
+  fi
   read -r -p "Domain (e.g. monitor.example.com): " DOMAIN
   DOMAIN="${DOMAIN,,}"
   [[ "$DOMAIN" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] || fail "Invalid domain format."
@@ -109,8 +114,10 @@ if [[ "$MODE" == "https" && ! -x "$(command -v caddy 2>/dev/null || true)" ]]; t
   if [[ "$MODE" == "https" ]]; then
     apt-get install -y ca-certificates curl gnupg debian-keyring debian-archive-keyring apt-transport-https || fail "Could not install repository prerequisites."
     install -d -m 0755 /usr/share/keyrings /etc/apt/sources.list.d /etc/caddy
-    if curl -fsSL --retry 3 https://dl.cloudsmith.io/public/caddy/stable/gpg.key -o /tmp/caddy-key.gpg; then
-      gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg /tmp/caddy-key.gpg || fail "Could not install Caddy repository key."
+    key_file="$(mktemp)"
+    trap 'rm -f -- "$key_file"' EXIT
+    if curl -fsSL --retry 3 https://dl.cloudsmith.io/public/caddy/stable/gpg.key -o "$key_file"; then
+      gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg "$key_file" || fail "Could not install Caddy repository key."
       chmod 0644 /usr/share/keyrings/caddy-stable-archive-keyring.gpg
       printf '%s\n' 'deb [signed-by=/usr/share/keyrings/caddy-stable-archive-keyring.gpg] https://dl.cloudsmith.io/public/caddy/stable/deb/debian any-version main' > /etc/apt/sources.list.d/caddy-stable.list
     else
