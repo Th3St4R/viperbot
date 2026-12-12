@@ -155,7 +155,7 @@ FIELDS={
     'ربات را به گروه اضافه کن و در صورت فعال بودن دریافت پیام‌های معمولی، نام ارز یا بازار را تایپ کن. در چت‌های دیگر نیز می‌توانی نام کاربری ربات و عبارت تبدیل را در حالت Inline بنویسی.\n\n'
     '🕒 نرخ‌ها و نمودارها به داده معتبر منابع وابسته‌اند؛ علامت ≈ یعنی نرخ برآوردی.\n'
     '🐍 <b>@viperping</b>'),
- 'dashboard_caption':('کپشن داشبورد','📊 <b>Viper Exchange | وضعیت بازار</b>\n🕒 زمان و تغییرات بر اساس داده موجود هر منبع.\n🐍 @viperping'),
+ 'dashboard_caption':('کپشن بازار ایران','📊 <b>Viper Exchange | بازار ایران</b>'),
  'crypto_caption':('کپشن داشبورد کریپتو','💎 <b>Viper Exchange | بازار رمزارزها</b>'),
  'dashboard_error':('خطای داشبورد','⚠️ داشبورد فعلاً در دسترس نیست.'),
 
@@ -295,7 +295,7 @@ def asset_icon(code,premium=True,defaults=False):
 def known_code(code):
     return bool(re.fullmatch(r'[A-Z0-9_]{1,20}',code)) and code in FIAT|set(COINS)|set(ASSETS)|{STARS_CODE}
 
-SCOPES={'welcome':'منوی شروع','quote':'پیام قیمت','gifts':'گیفت‌ها','stars':'استارز','nft':'NFT','collections':'مجموعه‌ها'}
+SCOPES={'welcome':'منوی شروع','quote':'پیام قیمت','iran_dashboard':'داشبورد بازار ایران','crypto_dashboard':'داشبورد کریپتو','gifts':'گیفت‌ها','stars':'استارز','nft':'NFT','collections':'مجموعه‌ها'}
 def default_buttons(scope):
     def item(label,action,row,style='',icon='',fallback=''):
         return dict(label=label,action=action,row=row,style=style,icon=icon,fallback=fallback)
@@ -306,6 +306,8 @@ def default_buttons(scope):
     if scope=='quote':
         return [item(setting('sponsor_text','Viper Ping | سرویس پرسرعت و پایدار'),'sponsor',1,'success','brand','🐍'),
                 item('به‌روزرسانی','refresh',2,'primary','time','🔄')]
+    if scope in ('iran_dashboard','crypto_dashboard'):
+        return [item('تازه‌سازی','dashboard_refresh',1,fallback='🔄'),item('بازگشت','market',1)]
     if scope=='gifts':
         return [item('‹ قبلی','prev',1),item('بعدی ›','next',1),item('نرخ مرجع Stars','stars',2,fallback='⭐'),item('بازار گیفت‌های کلکسیونی','url:https://fragment.com/gifts',3)]
     if scope=='stars': return [item('مشاهده قیمت خرید در Fragment','url:https://fragment.com/stars/buy',1)]
@@ -364,8 +366,8 @@ def migrate_minimal_quote():
             except (ValueError,TypeError,KeyError):pass
         db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('quote_buttons_v3','1'))
 
-def dashboard_controls(mode='iran'):
-    return menu([[('🔄 تازه‌سازی','plus:crypto' if mode=='crypto' else 'plus:dash'),('بازگشت','w:market')]])
+def dashboard_controls(mode='iran',premium=True):
+    return public_keyboard('crypto_dashboard' if mode=='crypto' else 'iran_dashboard',premium=premium)
 
 def add_help_button(specs):
     if any(b['action']=='help' for b in specs):return specs
@@ -374,6 +376,41 @@ def add_help_button(specs):
         preferred=next(i for i in range(1,25) if sum(b['row']==i for b in specs)<8)
     help_spec=next(b for b in default_buttons('welcome') if b['action']=='help')
     return [*specs,dict(help_spec,row=preferred)]
+
+def migrate_dashboard_caption():
+    # Remove the obsolete line once, preserving custom text and UTF-16
+    # entity positions for any remaining lines, including premium emoji.
+    if setting('dashboard_caption_v2')=='1':return
+    with db:
+        raw=setting('text_dashboard_caption')
+        if raw:
+            try:
+                data=json.loads(raw);old=data['text'];segments=[];start=0;new=''
+                obsolete='زمان و تغییرات بر اساس داده موجود هر منبع.'
+                for line in old.splitlines(keepends=True):
+                    size=len(line.encode('utf-16-le'))//2
+                    if obsolete not in line:
+                        offset=len(new.encode('utf-16-le'))//2
+                        segments.append((start,start+size,offset))
+                        new+=line
+                    start+=size
+                if new!=old:
+                    new=new.rstrip('\n');end=len(new.encode('utf-16-le'))//2
+                    entities=[]
+                    for e in data.get('entities',[]):
+                        a=e['offset'];z=a+e['length']
+                        for s,f,o in segments:
+                            l=max(a,s);h=min(z,f)
+                            if h<=l:continue
+                            if e['type']=='custom_emoji' and (l!=a or h!=z):continue
+                            no=o+l-s;length=min(h-l,end-no)
+                            if length>0 and (e['type']!='custom_emoji' or length==e['length']):
+                                entities.append(dict(e,offset=no,length=length))
+                    db.execute('INSERT OR IGNORE INTO settings VALUES (?,?)',('dashboard_caption_v1_backup',raw))
+                    value=json.dumps(dict(text=new,entities=entities),ensure_ascii=False) if new.strip() else ''
+                    db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('text_dashboard_caption',value))
+            except (ValueError,TypeError,KeyError,UnicodeError):pass
+        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('dashboard_caption_v2','1'))
 
 def migrate_help_button():
     if setting('welcome_help_v1')=='1':return
@@ -398,7 +435,7 @@ def valid_action(action,scope):
             return u.scheme=='https' and bool(u.hostname) and not u.username and not u.password and len(action)<=500
         except ValueError: return False
     if action.startswith('quote:'): return known_code(action[6:])
-    return action in ('group','sponsor','gifts','stars','favorites','alerts','portfolio','charts','market','help') or (scope=='quote' and action=='refresh') or (scope=='gifts' and action in ('prev','next')) or (scope=='nft' and action=='nft') or (scope=='collections' and action=='items')
+    return action in ('group','sponsor','gifts','stars','favorites','alerts','portfolio','charts','market','help') or (scope=='quote' and action=='refresh') or (scope in ('iran_dashboard','crypto_dashboard') and action=='dashboard_refresh') or (scope=='gifts' and action in ('prev','next')) or (scope=='nft' and action=='nft') or (scope=='collections' and action=='items')
 def public_keyboard(scope,username='',premium=True,key='',page=0,count=0,slug='',items=None,specs=None):
     rows={}
     for b in specs_for(scope) if specs is None else specs:
@@ -408,6 +445,7 @@ def public_keyboard(scope,username='',premium=True,key='',page=0,count=0,slug=''
         elif action=='group' and username: attrs={'url':'https://t.me/'+username+'?startgroup=true'}
         elif action=='sponsor': attrs={'url':setting('sponsor',os.getenv('SPONSOR','https://t.me/viperping'))}
         elif action=='refresh' and key: attrs={'callback_data':'r:'+key}
+        elif action=='dashboard_refresh' and scope in ('iran_dashboard','crypto_dashboard'):attrs={'callback_data':'plus:crypto' if scope=='crypto_dashboard' else 'plus:dash'}
         elif action in ('gifts','stars','favorites','alerts','portfolio','charts','market','help'): attrs={'callback_data':'w:'+action}
         elif action=='prev' and page>0: attrs={'callback_data':f'g:p:{page-1}'}
         elif action=='next' and (page+1)*8<count: attrs={'callback_data':f'g:p:{page+1}'}
@@ -443,7 +481,7 @@ async def public_send(m,key,content='',scope=None,slug='',page=0,count=0,items=N
 def menu(rows):
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=a) for t,a in row] for row in rows])
 def text_menu():
-    return menu([[('📝 متن‌ها و قالب قیمت','txt:list:0')],[('💎 ایموجی ارزها','txt:asset')],[('🎛 دکمه‌ها','txt:buttons')],[('بازگشت به مدیریت','a:home')]])
+    return menu([[('📝 متن‌ها و قالب قیمت','txt:list:0')],[('📊 کپشن بازار ایران','txt:field:dashboard_caption'),('💎 کپشن کریپتو','txt:field:crypto_caption')],[('💎 ایموجی ارزها','txt:asset')],[('🎛 دکمه‌ها','txt:buttons')],[('بازگشت به مدیریت','a:home')]])
 def fields_menu(page):
     keys=list(FIELDS); page=max(0,min(page,(len(keys)-1)//8))
     rows=[[(FIELDS[k][0]+(' ✅' if setting('text_'+k) else ''),'txt:field:'+k)] for k in keys[page*8:(page+1)*8]]
@@ -925,7 +963,7 @@ async def capture_text(m,bot):
         text_edit.update(stage='preview',setting='buttons_'+scope,value=json.dumps(specs,ensure_ascii=False))
         await m.answer('ذخیره شود؟',reply_markup=confirm()); return True
     key=text_edit['key']; data={'text':m.text,'entities':[e.model_dump(mode='json',exclude_none=True) for e in (m.entities or [])]}
-    limit=3500 if key=='welcome' else 900 if key in ('quote','header','price','extra','range','ranges','change','clock','sponsor','estimate','dated') else 2000
+    limit=3500 if key=='welcome' else 900 if key in ('quote','header','price','extra','range','ranges','change','clock','sponsor','estimate','dated','dashboard_caption','crypto_caption') else 2000
     if len(m.text.encode('utf-16-le'))//2>limit: await m.answer(f'حداکثر {limit} کاراکتر.'); return True
     try:
         if key=='welcome': await send_welcome(m,bot,preview={'text':m.text,'entities':m.entities or []})
@@ -1618,7 +1656,7 @@ async def send_market_dashboard(m,mode='iran'):
         try:
             sent=await m.answer_photo(photo or BufferedInputFile(pic,'viper-dashboard.jpg'),caption=tmpl(key),parse_mode='HTML',reply_markup=controls)
         except TelegramBadRequest:
-            sent=await m.answer_photo(BufferedInputFile(pic,'viper-dashboard.jpg'),caption=tmpl(key,premium=False),parse_mode='HTML',reply_markup=controls)
+            sent=await m.answer_photo(BufferedInputFile(pic,'viper-dashboard.jpg'),caption=tmpl(key,premium=False),parse_mode='HTML',reply_markup=dashboard_controls(mode,False) if m.chat.type=='private' else None)
         if sent.photo:fast_market.remember_photo(pic,sent.photo[-1].file_id)
     except Exception:
         await public_send(m,'dashboard_error')
@@ -1890,6 +1928,7 @@ async def main():
     migrate_compact_welcome()
     migrate_minimal_quote()
     migrate_help_button()
+    migrate_dashboard_caption()
     bot=Bot(TOKEN)
     dp.message.middleware(sponsor_gate);dp.callback_query.middleware(sponsor_gate)
     market.quote_ttl=int(setting('quote_ttl','12'))

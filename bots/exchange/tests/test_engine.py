@@ -1142,3 +1142,44 @@ class LuxuryIranTemplateTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(z.read('assets/iran-luxury-template.jpg'),b'iran-art')
         b=importlib.import_module('bot')
         self.assertIn('plus:iranart',[x.callback_data for row in b.media_controls().inline_keyboard for x in row])
+
+
+class DashboardAppearanceTests(unittest.TestCase):
+    def test_caption_cleanup_and_premium_offsets(self):
+        import importlib, sqlite3,json
+        from unittest.mock import patch
+        b=importlib.import_module('bot')
+        db=sqlite3.connect(':memory:')
+        try:
+            db.execute('CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL)')
+            line='🕒 زمان و تغییرات بر اساس داده موجود هر منبع.\n'
+            prefix='بازار\n'+line
+            data={'text':prefix+'💎 اختصاصی','entities':[{'type':'custom_emoji','offset':len(prefix.encode('utf-16-le'))//2,'length':2,'custom_emoji_id':'123456789'}]}
+            raw=json.dumps(data,ensure_ascii=False)
+            with patch.object(b,'db',db):
+                b.save('text_dashboard_caption',raw)
+                b.migrate_dashboard_caption()
+                result=json.loads(b.setting('text_dashboard_caption'))
+                self.assertEqual(result['text'],'بازار\n💎 اختصاصی')
+                self.assertEqual(result['entities'][0]['offset'],len('بازار\n'.encode('utf-16-le'))//2)
+                self.assertEqual(result['entities'][0]['custom_emoji_id'],'123456789')
+                self.assertEqual(b.setting('dashboard_caption_v1_backup'),raw)
+                self.assertNotIn('زمان و تغییرات',b.FIELDS['dashboard_caption'][1])
+                b.save('text_dashboard_caption',raw)
+                b.migrate_dashboard_caption()
+                self.assertEqual(b.setting('text_dashboard_caption'),raw)
+        finally:db.close()
+    def test_dashboard_button_scopes_premium(self):
+        import importlib,json
+        from unittest.mock import patch
+        b=importlib.import_module('bot')
+        spec=[dict(label='بروزرسانی',action='dashboard_refresh',row=1,emoji_id='123456789',fallback='💎')]
+        with patch.object(b,'setting',side_effect=lambda k,d='':json.dumps(spec) if k=='buttons_crypto_dashboard' else d):
+            button=b.dashboard_controls('crypto').inline_keyboard[0][0]
+            self.assertEqual(button.callback_data,'plus:crypto')
+            self.assertEqual(button.icon_custom_emoji_id,'123456789')
+            plain=b.dashboard_controls('crypto',False).inline_keyboard[0][0]
+            self.assertEqual(plain.text,'💎 بروزرسانی')
+            self.assertIsNone(plain.icon_custom_emoji_id)
+            self.assertTrue(b.valid_action('dashboard_refresh','iran_dashboard'))
+            self.assertFalse(b.valid_action('dashboard_refresh','quote'))
