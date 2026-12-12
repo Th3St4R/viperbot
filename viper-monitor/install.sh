@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 umask 077
-VERSION="4.0.2"
+VERSION="4.0.3"
 
 INSTALL_DIR="/opt/viper-monitor"
 CONFIG_DIR="/etc/viper-monitor"
@@ -332,8 +332,6 @@ install -m 0644 "$INSTALL_DIR/current/systemd/viper-monitor.service" /etc/system
 install -m 0644 "$INSTALL_DIR/current/systemd/viper-monitor-telegram-bot.service" /etc/systemd/system/viper-monitor-telegram-bot.service
 install -m 0644 "$INSTALL_DIR/current/systemd/viper-monitor-collector.service" /etc/systemd/system/viper-monitor-collector.service
 install -m 0644 "$INSTALL_DIR/current/systemd/viper-monitor-collector.timer" /etc/systemd/system/viper-monitor-collector.timer
-install -m 0644 "$INSTALL_DIR/current/systemd/viper-monitor-auto-reboot.service" /etc/systemd/system/viper-monitor-auto-reboot.service
-install -m 0644 "$INSTALL_DIR/current/systemd/viper-monitor-auto-reboot.timer" /etc/systemd/system/viper-monitor-auto-reboot.timer
 install -d -o viper-monitor -g viper-monitor -m 0700 "$STATE_DIR"
 if [[ ! -e "$STATE_DIR/telegram-bot.json" ]]; then install -o viper-monitor -g viper-monitor -m 0600 /dev/null "$STATE_DIR/telegram-bot.json"; fi
 # Install a fixed root-owned updater. The web process can invoke only the `apply` action.
@@ -362,12 +360,20 @@ if [[ -f /etc/caddy/Caddyfile && "$OLD_PORT" != "$PORT" ]]; then
   sed -i -E "s/(reverse_proxy[[:space:]]+127\\.0\\.0\\.1:)${OLD_PORT}([[:space:]]*)/\\1${PORT}\\2/g" /etc/caddy/Caddyfile
   if command -v caddy >/dev/null 2>&1 && caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then systemctl reload caddy || true; fi
 fi
-systemctl restart viper-monitor
+systemd-run --quiet --on-active=3s /usr/bin/systemctl restart viper-monitor
 PORTHELPER
 chmod 0750 /usr/local/sbin/viper-monitor-set-port
 chown root:root /usr/local/sbin/viper-monitor-set-port
-# No sudo rules are granted to the service account.
+getent group viper-control >/dev/null || groupadd --system viper-control
+install -o root -g root -m 0700 "$INSTALL_DIR/current/scripts/viper-monitor-ops" /usr/local/sbin/viper-monitor-ops
+for control_unit in viper-monitor-control.socket viper-monitor-control@.service; do
+  install -m 0644 "$INSTALL_DIR/current/systemd/$control_unit" "/etc/systemd/system/$control_unit"
+done
+if systemctl cat viper-monitor-auto-reboot.timer >/dev/null 2>&1; then
+  systemctl disable --now viper-monitor-auto-reboot.timer
+fi
 systemctl daemon-reload
+systemctl enable --now viper-monitor-control.socket || fail "Could not start control socket"
 APP_START_OK=1
 systemctl enable viper-monitor >/dev/null 2>&1 || APP_START_OK=0
 systemctl enable viper-monitor-telegram-bot >/dev/null 2>&1 || APP_START_OK=0
@@ -414,7 +420,7 @@ set -uo pipefail
 CONFIG=/etc/viper-monitor/config.json
 ENV_FILE=/etc/viper-monitor/environment
 STATE=/var/lib/viper-monitor/install-mode
-VERSION="4.0.2"
+VERSION="4.0.3"
 
 pause(){ read -r -p 'Press Enter to continue...' _ || true; }
 line(){ printf '%s\n' '------------------------------------------------------------'; }
@@ -423,7 +429,7 @@ update_check(){
   now=$(date +%s); cached_at=0; latest=''
   if [[ -r "$cache" ]]; then read -r cached_at latest < "$cache" || true; fi
   if [[ ! "$cached_at" =~ ^[0-9]+$ ]] || (( now-cached_at > 900 )) || [[ ! "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    latest=$(curl -fsSL --connect-timeout 2 --max-time 4 -H 'Accept: application/vnd.github+json' -H 'User-Agent: viper-monitor-CLI/4.0.2' "https://api.github.com/repos/Th3St4R/viperbot/releases/latest" 2>/dev/null | python3 -c 'import json,sys; print(str(json.load(sys.stdin).get("tag_name", "")).lstrip("v"))' 2>/dev/null || true)
+    latest=$(curl -fsSL --connect-timeout 2 --max-time 4 -H 'Accept: application/vnd.github+json' -H 'User-Agent: viper-monitor-CLI/4.0.3' "https://api.github.com/repos/Th3St4R/viperbot/releases/latest" 2>/dev/null | python3 -c 'import json,sys; print(str(json.load(sys.stdin).get("tag_name", "")).lstrip("v"))' 2>/dev/null || true)
     if [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then printf '%s %s\n' "$now" "$latest" > "$cache" 2>/dev/null || true; else latest=''; fi
   fi
   if [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$(printf '%s\n%s\n' "$VERSION" "$latest" | sort -V | tail -1)" == "$latest" ]] && [[ "$latest" != "$VERSION" ]]; then
@@ -601,7 +607,7 @@ panel_menu(){
       4) journalctl -u viper-monitor -n 100 --no-pager; pause;;
       5) echo "Port changes require updating the service environment and, for HTTPS, the reverse-proxy config."; echo "This release intentionally does not apply a partial port change from CLI."; echo "Use the verified installer/upgrade workflow after a config backup."; pause;;
       6) echo "Entry IP/domain is installer metadata. Changing it does not change DNS or firewall rules."; echo "For HTTPS, use a domain with valid DNS and the Caddy TLS workflow."; pause;;
-      7) echo "Custom URL paths, SSL toggling, and access-control management are not implemented in v4.0.2."; echo "No configuration was changed."; pause;;
+      7) echo "Custom URL paths, SSL toggling, and access-control management are not implemented in v4.0.3."; echo "No configuration was changed."; pause;;
       8) reset_panel_password;;
       9) update_check; echo "To install a verified update, run: sudo viper-monitor update"; pause;;
       0) return;;
@@ -611,13 +617,12 @@ panel_menu(){
 }
 vps_menu(){
   while true; do
-    banner; echo "VPS MANAGEMENT"; echo "  1) Restart viper-monitor service"; echo "  2) Enable service autostart"; echo "  3) Disable service autostart"; echo "  4) Reboot VPS (confirmation required)"; echo "  0) Back"
+    banner; echo "VPS MANAGEMENT"; echo "  1) Restart viper-monitor service"; echo "  2) Enable service autostart"; echo "  3) Disable service autostart"; echo "  0) Back"
     read -r -p 'Select: ' c || return
     case "$c" in
       1) systemctl restart viper-monitor && echo "Service restarted." || echo "Restart failed."; pause;;
       2) systemctl enable viper-monitor && echo "Autostart enabled."; pause;;
       3) systemctl disable viper-monitor && echo "Autostart disabled."; pause;;
-      4) read -r -p 'Type REBOOT to confirm: ' confirm; if [[ "$confirm" == REBOOT ]]; then systemctl reboot; else echo "Cancelled."; pause; fi;;
       0) return;; *) echo "Invalid option"; sleep 1;;
     esac
   done

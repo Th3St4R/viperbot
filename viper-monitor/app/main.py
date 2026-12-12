@@ -18,7 +18,7 @@ def load_config():
     try:
         cfg = json.loads(CONFIG_PATH.read_text())
     except Exception:
-        cfg = {"version":"4.0.2", "panel_path":"/", "session_secret":"", "admin_hash":"", "allowed_hosts":["localhost","127.0.0.1"]}
+        cfg = {"version":"4.0.3", "panel_path":"/", "session_secret":"", "admin_hash":"", "allowed_hosts":["localhost","127.0.0.1"]}
     # Mutable account credentials live in service-owned state, not the root-owned deployment config.
     try:
         account = json.loads(ACCOUNT_STATE_PATH.read_text())
@@ -30,7 +30,7 @@ def load_config():
     return cfg
 
 CFG = load_config()
-app = FastAPI(title="viper-monitor", version="4.0.2", docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="viper-monitor", version="4.0.3", docs_url=None, redoc_url=None, openapi_url=None)
 # Bounded in-memory HTTP request telemetry for the Anti-DDoS console.
 # Detection is advisory only: legitimate clients are never auto-blocked.
 REQUEST_TELEMETRY = {"lock": __import__("threading").Lock(), "events": deque(maxlen=20000), "per_ip": {}, "alerts": deque(maxlen=200), "blocked_until": {}}
@@ -101,8 +101,27 @@ if not logger.handlers:
         # Development/read-only environments still run; systemd journal remains available.
         pass
 
-from app.ops import router as operations_router
-app.include_router(operations_router)
+from app.ops import router as operations_router, _helper
+from fastapi import Depends
+async def owner_operation(request: Request):
+    if request.method in {"GET", "HEAD", "OPTIONS"}:
+        return
+    if not request.url.path.startswith(("/api/ops/services/", "/api/ops/analyzer/", "/api/ops/tunnels/")):
+        return
+    require_auth(request)
+    data = await request.json()
+    password = data.get("owner_password") if isinstance(data, dict) else None
+    if not isinstance(password, str) or not password or len(password) > 256:
+        raise HTTPException(403, "Confirm with your panel password")
+    key = "owner:" + client_ip(request)
+    if limit_hit(login_attempts, key, 5, 900):
+        raise HTTPException(429, "Too many attempts")
+    if not verify_password(password):
+        raise HTTPException(403, "Incorrect panel password")
+    login_attempts.pop(key, None)
+
+
+app.include_router(operations_router, dependencies=[Depends(owner_operation)])
 app.add_middleware(SessionMiddleware, session_cookie="__Host-viper-monitor", secret_key=CFG.get("session_secret") or secrets.token_urlsafe(48), https_only=True, same_site="strict", max_age=3600)
 # Host validation helps prevent Host-header abuse. Install adds configured domain/IP.
 allowed_hosts = CFG.get("allowed_hosts") or ["localhost", "127.0.0.1"]
@@ -116,7 +135,7 @@ async def monitor_guard(request: Request, call_next):
         expected = "https://" + request.headers.get("host", "")
         if origin != expected or request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
             return JSONResponse({"detail": "Same-origin HTTPS required"}, status_code=403)
-        if request.url.path.startswith(("/api/ops/tunnels/", "/api/ops/services/", "/api/ops/analyzer/")) or request.url.path in {"/api/vps/password", "/api/vps/reboot", "/api/account/port", "/api/updates/apply"}:
+        if request.url.path in {"/api/vps/password", "/api/vps/reboot", "/api/updates/apply"}:
             return JSONResponse({"detail": "Disabled in Viper Monitor. Use server console."}, status_code=403)
     response = await call_next(request)
     if not request.url.path.startswith("/static/"):
@@ -476,7 +495,7 @@ def check_github_update(force=False):
             return {**UPDATE_CACHE["result"], "cached": True}
         req = urllib.request.Request(
             f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest",
-            headers={"Accept":"application/vnd.github+json", "User-Agent":"viper-monitor-UpdateChecker/4.0.2", "X-GitHub-Api-Version":"2022-11-28"})
+            headers={"Accept":"application/vnd.github+json", "User-Agent":"viper-monitor-UpdateChecker/4.0.3", "X-GitHub-Api-Version":"2022-11-28"})
         try:
             with urllib.request.urlopen(req, timeout=6) as response:
                 release = json.loads(response.read(1024 * 1024).decode("utf-8"))
@@ -518,7 +537,7 @@ def update_apply(request: Request):
     raise HTTPException(status_code=403, detail='Use sudo vipertool > 9 for updates.')
 
 @app.get('/healthz')
-def health(): return {"ok":True,"version":CFG.get('version','4.0.2')}
+def health(): return {"ok":True,"version":CFG.get('version','4.0.3')}
 
 def _cmd_ok(args):
     try:
@@ -947,13 +966,9 @@ async def change_port(request: Request):
         port = int(body.get("port", 0))
         if not verify_password(current): raise HTTPException(status_code=403, detail="Current password is incorrect")
         if not 20000 <= port <= 60000: raise HTTPException(status_code=400, detail="Port must be between 20000 and 60000")
-        # Port changes require a root-owned, tightly-scoped helper installed by install.sh.
-        helper = Path("/usr/local/sbin/viper-monitor-set-port")
-        if not helper.exists():
-            raise HTTPException(status_code=503, detail="Port change helper is not installed. Reinstall/upgrade with the v4.0.2 installer.")
-        result = subprocess.run(["sudo", "-n", str(helper), str(port)], capture_output=True, text=True, timeout=15)
-        if result.returncode != 0:
-            raise HTTPException(status_code=500, detail="Port change failed safely. Check service logs and firewall rules.")
+        ok, detail = _helper("port", str(port))
+        if not ok:
+            raise HTTPException(status_code=409, detail=detail)
         return {"ok": True, "port": port, "message": "Port changed; the service is restarting. Update firewall rules if needed."}
     except HTTPException: raise
     except Exception: raise HTTPException(status_code=400, detail="Invalid port request")
@@ -985,100 +1000,7 @@ def vps_summary(request: Request):
         logger.exception('VPS summary collection failed')
         raise HTTPException(status_code=503, detail='Live VPS information is temporarily unavailable')
 
-def _new_vps_password_captcha(request: Request):
-    # Create a short-lived challenge bound to both source IP and login session.
-    left = __import__("secrets").randbelow(8) + 2
-    right = __import__("secrets").randbelow(8) + 2
-    token = secrets.token_urlsafe(32)
-    now = int(time.time())
-    challenge = {
-        "answer": str(left + right), "expires_at": now + 180,
-        "ip": client_ip(request), "login_at": int(request.session.get("login_at", 0) or 0),
-    }
-    with VPS_CAPTCHA_LOCK:
-        for old_token, old in list(VPS_CAPTCHA_CHALLENGES.items()):
-            if int(old.get("expires_at", 0)) < now:
-                VPS_CAPTCHA_CHALLENGES.pop(old_token, None)
-        if len(VPS_CAPTCHA_CHALLENGES) >= 2048:
-            oldest = sorted(VPS_CAPTCHA_CHALLENGES.items(), key=lambda item: item[1].get("expires_at", 0))[:256]
-            for old_token, _ in oldest:
-                VPS_CAPTCHA_CHALLENGES.pop(old_token, None)
-        VPS_CAPTCHA_CHALLENGES[token] = challenge
-    return {"token": token, "question": f"{left} + {right}", "expires_in": 180}
-
-@app.get('/api/vps/password-challenge')
-def vps_password_challenge(request: Request):
-    require_auth(request)
-    ip = client_ip(request)
-    if limit_hit(vps_captcha_requests, ip, 12, 60):
-        raise HTTPException(status_code=429, detail="Too many CAPTCHA requests. Wait before trying again.")
-    return _new_vps_password_captcha(request)
-
-@app.post('/api/vps/password')
-async def vps_change_password(request: Request):
-    require_auth(request)
-    try:
-        body = await request.json()
-        current = str(body.get('current_password', ''))
-        new_password = str(body.get('new_password', ''))
-        confirm = str(body.get('confirm_password', ''))
-        captcha_token = str(body.get('captcha_token', ''))[:128]
-        captcha_answer = str(body.get('captcha_answer', '')).strip()[:8].translate(str.maketrans('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩', '01234567890123456789'))
-        ip = client_ip(request)
-        if limit_hit(vps_password_attempts, ip, 5, 900):
-            raise HTTPException(status_code=429, detail='Too many password-change attempts. Wait before trying again.')
-        with VPS_CAPTCHA_LOCK:
-            challenge = VPS_CAPTCHA_CHALLENGES.pop(captcha_token, None) if captcha_token else None
-        valid_captcha = bool(
-            isinstance(challenge, dict)
-            and int(challenge.get('expires_at', 0)) >= int(time.time())
-            and hmac.compare_digest(str(challenge.get('ip', '')).encode(), ip.encode())
-            and int(challenge.get('login_at', 0)) == int(request.session.get('login_at', 0) or 0)
-            and hmac.compare_digest(str(challenge.get('answer', '')).encode(), captcha_answer.encode())
-        )
-        if not valid_captcha:
-            raise HTTPException(status_code=400, detail='CAPTCHA is incorrect or expired. Solve the new challenge and try again.')
-        if not verify_password(current): raise HTTPException(status_code=403, detail='Current panel password is incorrect')
-        if new_password != confirm: raise HTTPException(status_code=400, detail='New passwords do not match')
-        if len(new_password) < 14 or len(new_password) > 128 or any(c in new_password for c in ('\n','\r','\x00',':')):
-            raise HTTPException(status_code=400, detail='Password must be 14–128 characters and cannot contain newline or colon')
-        helper = Path('/usr/local/sbin/viper-monitor-ops')
-        if not helper.is_file() or helper.is_symlink(): raise HTTPException(status_code=503, detail='Trusted VPS operations helper is not installed')
-        result = subprocess.run(['sudo','-n',str(helper),'change-root-password'], input=new_password+'\n',
-                                capture_output=True, text=True, timeout=12, close_fds=True,
-                                env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LANG':'C.UTF-8'})
-        if result.returncode != 0: raise HTTPException(status_code=500, detail='Password change failed safely; check server logs')
-        logger.warning('Root account password changed through authenticated VPS management')
-        return {'ok': True, 'message': 'Root VPS password changed successfully.'}
-    except HTTPException: raise
-    except subprocess.TimeoutExpired: raise HTTPException(status_code=504, detail='Password helper timed out')
-    except Exception: raise HTTPException(status_code=400, detail='Invalid password-change request')
-
-@app.post('/api/vps/reboot')
-async def vps_reboot(request: Request):
-    require_auth(request)
-    try:
-        body = await request.json()
-        current = str(body.get("current_password", ""))
-        if not verify_password(current):
-            raise HTTPException(status_code=403, detail="Current password is incorrect")
-        helper = Path("/usr/local/sbin/viper-monitor-ops")
-        if not helper.is_file() or helper.is_symlink():
-            raise HTTPException(status_code=503, detail="Trusted VPS operations helper is not installed")
-        result = subprocess.run(["sudo", "-n", str(helper), "reboot-vps"], capture_output=True, text=True, timeout=5,
-                                stdin=subprocess.DEVNULL, close_fds=True,
-                                env={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin", "LANG":"C.UTF-8"})
-        if result.returncode != 0:
-            raise HTTPException(status_code=500, detail="Reboot request failed safely; check service logs")
-        return {"ok": True, "message": "Reboot requested. The dashboard may disconnect briefly."}
-    except HTTPException:
-        raise
-    except subprocess.TimeoutExpired:
-        return {"ok": True, "message": "Reboot was dispatched; the server may be restarting."}
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid reboot request")
-
 @app.get('/api/config')
 def public_config(request: Request):
     require_auth(request)
-    return {"version":CFG.get('version','4.0.2'),"theme_default":"Nebula Purple","themes":["Nebula Purple","Cyber Mint","Crimson Pulse","Arctic Blue","Emerald Matrix","Solar Amber","Ultra Dark", "Midnight Emerald Glass VIP"]}
+    return {"version":CFG.get('version','4.0.3'),"theme_default":"Nebula Purple","themes":["Nebula Purple","Cyber Mint","Crimson Pulse","Arctic Blue","Emerald Matrix","Solar Amber","Ultra Dark", "Midnight Emerald Glass VIP"]}

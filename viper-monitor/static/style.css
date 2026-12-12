@@ -635,4 +635,10 @@ input::placeholder,textarea::placeholder{color:var(--muted)!important}
 .brand small,.login-brand small{letter-spacing:.08em}
 .brand-mark img,.login-logo img,.boot-emblem img{filter:drop-shadow(0 3px 11px #d5a44444)!important}
 
-#vpsRebootOpen,#vpsPasswordOpen,#portForm,#applyUpdateButton{display:none!important}
+#vpsRebootOpen,#vpsPasswordOpen,#applyUpdateButton{display:none!important}
+
+.owner-check{background:#171614;color:#fff4d8;border:1px solid #977546;border-radius:20px;padding:24px;width:min(90vw,370px);margin:auto}
+.owner-check::backdrop{background:#070605ba}
+.owner-check input{display:block;width:100%;margin:16px 0;padding:12px;border:1px solid #766448;border-radius:10px;background:#0d0c0b;color:white}
+.owner-check button{padding:9px 18px;margin-inline-end:8px;color:#191510;background:#e8c27d;border-radius:10px}
+.owner-check button:last-child{background:#33302c;color:white}

@@ -1,6 +1,25 @@
 (()=>{'use strict';
 const $=id=>document.getElementById(id);const state={loaded:false};const fa=()=>document.documentElement.lang==='fa';const tr=(en,faText)=>fa()?faText:en;
-async function api(path,options={}){const r=await fetch(path,{credentials:'same-origin',cache:'no-store',...options,headers:{...(options.headers||{}),...(options.body?{'Content-Type':'application/json'}:{})}});const d=await r.json().catch(()=>({}));if(r.status===401){location.href='/login';throw Error('Authentication required')}if(!r.ok)throw Error(d.detail||`Request failed (${r.status})`);return d}
+function ownerPassword(){
+ return new Promise((resolve,reject)=>{
+  const box=document.createElement('dialog');
+  box.className='owner-check';box.dir=fa()?'rtl':'ltr';
+  const form=document.createElement('form');form.method='dialog';
+  const label=document.createElement('label');
+  label.textContent=tr('Confirm with your panel password','رمز پنل را برای تأیید وارد کنید');
+  const input=document.createElement('input');input.type='password';input.autocomplete='current-password';input.required=true;
+  const ok=document.createElement('button');ok.value='confirm';ok.textContent=tr('Confirm','تأیید');
+  const back=document.createElement('button');back.type='button';back.textContent=tr('Cancel','انصراف');back.onclick=()=>box.close();
+  label.append(input);form.append(label,ok,back);box.append(form);document.body.append(box);
+  box.onclose=()=>{const value=input.value;input.value='';box.remove();if(box.returnValue==='confirm'&&value)resolve(value);else reject(Error(tr('Cancelled','لغو شد')))};
+  box.showModal();input.focus();
+ });
+}
+async function api(path,options={}){
+ if(['POST','DELETE'].includes(options.method)&&['services','tunnels','analyzer'].some(k=>path.startsWith('/api/ops/'+k+'/'))){
+   options={...options,body:JSON.stringify({...JSON.parse(options.body||'{}'),owner_password:await ownerPassword()})};
+ }
+ const r=await fetch(path,{credentials:'same-origin',cache:'no-store',...options,headers:{...(options.headers||{}),...(options.body?{'Content-Type':'application/json'}:{})}});const d=await r.json().catch(()=>({}));if(r.status===401){location.href='/login';throw Error('Authentication required')}if(!r.ok)throw Error(d.detail||`Request failed (${r.status})`);return d}
 function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);return n}
 function decisionDialog({title,body,accept='Continue',danger=false}){return new Promise(resolve=>{const shade=el('div','idm-action-backdrop'),dialog=el('section','idm-action-dialog');dialog.setAttribute('role','alertdialog');dialog.setAttribute('aria-modal','true');const head=el('div','idm-action-head');head.append(el('span','idm-action-kicker','VIPER_MONITOR / CONFIRMATION'),el('button','idm-action-close','×'));const h=el('h3','',title),p=el('p','',body),actions=el('div','idm-action-buttons'),cancel=el('button','ghost','Cancel'),ok=el('button',danger?'danger-action':'primary-action',accept);const finish=value=>{shade.remove();resolve(value)};head.lastChild.onclick=()=>finish(false);cancel.onclick=()=>finish(false);ok.onclick=()=>finish(true);shade.addEventListener('click',e=>{if(e.target===shade)finish(false)});actions.append(cancel,ok);dialog.append(head,h,p,actions);shade.append(dialog);document.body.append(shade);ok.focus()})}
 function actionToast(message,kind='success'){let host=$('idmActionToast');if(!host){host=el('div','idm-action-toast');host.id='idmActionToast';document.body.append(host)}host.className=`idm-action-toast ${kind}`;host.textContent=message;host.hidden=false;clearTimeout(host._timer);host._timer=setTimeout(()=>host.hidden=true,5200)}

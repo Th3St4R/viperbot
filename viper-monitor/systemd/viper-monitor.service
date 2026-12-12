@@ -7,6 +7,7 @@ Wants=network-online.target
 Type=simple
 User=viper-monitor
 Group=viper-monitor
+SupplementaryGroups=viper-control
 EnvironmentFile=/etc/viper-monitor/environment
 WorkingDirectory=/opt/viper-monitor/current
 ExecStart=/opt/viper-monitor/venv/bin/uvicorn app.main:app --host ${IDM_BIND_HOST} --port ${IDM_APP_PORT} --workers 1 --proxy-headers --forwarded-allow-ips=127.0.0.1

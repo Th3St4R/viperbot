@@ -1,0 +1,16 @@
+[Unit]
+Description=Viper Monitor single management operation
+[Service]
+ExecStart=/usr/bin/python3 -I /opt/viper-monitor/current/scripts/control.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=60
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK

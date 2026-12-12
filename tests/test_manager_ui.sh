@@ -59,6 +59,6 @@ if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     python3 -m venv "$RUNNER_TEMP/monitor-tests"
     py="$RUNNER_TEMP/monitor-tests/bin/python"
     "$py" -m pip install -q -r requirements.txt pytest
-    "$py" -m pytest -q tests/test_ctunnel_compat.py tests/test_telegram_bot.py
+    "$py" -m pytest -q tests/test_ctunnel_compat.py tests/test_telegram_bot.py tests/test_owner_control.py
   )
 fi

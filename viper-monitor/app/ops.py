@@ -1,4 +1,4 @@
-"""Restricted operations API for viper-monitor v4.0.2.
+"""Restricted operations API for viper-monitor v4.0.3.
 
 All mutating system operations pass through a fixed root-owned helper. No API
 accepts a shell command, executable path, or arbitrary systemd unit name.
@@ -25,7 +25,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-API_VERSION = "4.0.2"
+API_VERSION = "4.0.3"
 router = APIRouter(prefix="/api/ops", tags=["operations"])
 # No files were deleted. Analyzer scans remain read-only unless a separately
 # authorized managed-log cleanup action is explicitly confirmed.
@@ -34,7 +34,7 @@ AUDIT_PATH = STATE_DIR / "audit-log.json"
 MAINTENANCE_PATH = STATE_DIR / "maintenance.json"
 ALERTS_PATH = STATE_DIR / "alerts.json"
 TRAFFIC_HISTORY_PATH = STATE_DIR / "tunnel-traffic-history.json"
-HELPER = Path("/usr/local/sbin/viper-monitor-ops")
+CONTROL_SOCKET = "/run/viper-monitor-control.sock"
 
 # Deliberately conservative: only known service prefixes can be managed.
 TUNNEL_UNIT = re.compile(r"^(?:ctunnel@[A-Za-z0-9_.@-]+|ctunnel-engine@[A-Za-z0-9_.@-]+|backpack-[A-Za-z0-9_.@-]+|paqet(?:-[A-Za-z0-9_.@-]+)?)\.service$")
@@ -344,25 +344,16 @@ def _audit(action: str, target: str, result: str, request: Request) -> None:
 
 
 def _helper(action: str, target: str = "") -> tuple[bool, str]:
-    # The helper is intentionally root:root 0750. Checking os.access(X_OK)
-    # as the unprivileged web user falsely reports it as non-executable even
-    # though sudo is allowed to execute it. Validate its trusted metadata here;
-    # let sudo perform the actual privileged execution check.
     try:
-        st = HELPER.lstat()
-        if (not __import__("stat").S_ISREG(st.st_mode) or st.st_uid != 0
-                or not (st.st_mode & 0o100) or HELPER.is_symlink()):
-            return False, "Restricted operations helper is missing or failed root ownership/permission checks. Run the official installer/update as root."
-    except OSError:
-        return False, "Restricted operations helper is not installed. Run the official installer/update as root."
-    args = ["sudo", "-n", str(HELPER), action]
-    if target:
-        args.append(target)
-    result = _run(args, 20)
-    if result is None:
-        return False, "Operation timed out or could not be executed."
-    message = (result.stdout or result.stderr or "").strip()[:500]
-    return result.returncode == 0, message or ("Completed" if result.returncode == 0 else "Operation failed")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(52)
+            conn.connect(CONTROL_SOCKET)
+            conn.sendall(json.dumps({"action": action, "target": target}).encode() + b"\n")
+            with conn.makefile("rb") as stream:
+                result = json.loads(stream.readline(2048))
+            return result["ok"] is True, str(result["detail"])[:300]
+    except (OSError, ValueError, TypeError, KeyError):
+        return False, "Local control unavailable. Check viper-monitor-control.socket."
 
 
 class RestartRequest(BaseModel):
@@ -879,7 +870,7 @@ def summary(request: Request):
                      "tx_bytes": sum(int(x["tx_bytes"]) for x in measurable), "measured_tunnels": len(measurable),
                      "total_tunnels": len(tunnels), "coverage": "partial" if measurable and len(measurable) < len(tunnels) else ("complete" if measurable and len(measurable) == len(tunnels) else "unavailable"),
                      "source": "sum-of-verified-tunnel-counters"}
-    return {"version": "4.0.2", "tunnels": tunnels, "projects": projects, "traffic_total": traffic_total, "tunnel_count": len(tunnels),
+    return {"version": "4.0.3", "tunnels": tunnels, "projects": projects, "traffic_total": traffic_total, "tunnel_count": len(tunnels),
             "active_tunnels": active, "health_score": score, "disk_percent": disk_percent,
             "maintenance": maintenance, "generated_at": datetime.now(timezone.utc).isoformat(),
             "score_note": "Basic score uses verified disk usage and detected service state only; it is not a full reliability prediction."}

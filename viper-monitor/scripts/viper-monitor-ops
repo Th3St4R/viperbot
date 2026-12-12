@@ -6,20 +6,6 @@ export PATH LANG=C
 TUNNEL_RE='^(ctunnel@[A-Za-z0-9_.@-]+|ctunnel-engine@[A-Za-z0-9_.@-]+|backpack-[A-Za-z0-9_.@-]+|paqet(-[A-Za-z0-9_.@-]+)?)\.service$'
 SERVICE_RE='^[A-Za-z0-9_.@:-]{1,128}\.service$'
 case "${1-}" in
-  change-root-password)
-    [[ $# -eq 1 ]] || { echo 'rejected password operation' >&2; exit 2; }
-    IFS= read -r new_password || { echo 'missing password input' >&2; exit 2; }
-    [[ ${#new_password} -ge 14 && ${#new_password} -le 128 && "$new_password" != *:* && "$new_password" != *$'\n'* && "$new_password" != *$'\r'* ]] || { unset new_password; echo 'password does not meet policy' >&2; exit 2; }
-    printf 'root:%s\n' "$new_password" | chpasswd
-    unset new_password
-    logger -t viper-monitor-vps 'Root account password changed through authenticated viper-monitor operation'
-    printf 'Root password changed successfully.\n'
-    ;;
-  reboot-vps)
-    [[ $# -eq 1 ]] || { echo "rejected reboot request" >&2; exit 2; }
-    logger -t viper-monitor-vps "Authenticated web panel requested VPS reboot"
-    systemctl reboot
-    ;;
   restart-tunnel)
     [[ $# -eq 2 && "$2" =~ $TUNNEL_RE ]] || { echo 'rejected tunnel unit' >&2; exit 2; }
     systemctl restart "$2"
