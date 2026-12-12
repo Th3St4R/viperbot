@@ -40,3 +40,15 @@ for invalid in '../bad' 'UPPER' 'a-' 'a/b' '123' 'abcdefghijklmnopq'; do
   if choose 2 "$invalid"; then echo 'Invalid name accepted'; exit 1; fi
 done
 printf 'Manager UI and instance smoke tests passed.\n'
+
+(
+  cd viper-monitor
+  bash -n install.sh
+  bash -n scripts/viper-monitor-ops
+  python3 -m compileall -q app scripts tests
+  for f in static/*.js; do node --check "$f"; done
+  grep -q 'NoNewPrivileges=true' systemd/viper-monitor.service
+  grep -q 'Viper Ping' static/login.html
+  grep -q 'chat != uid' scripts/viper-monitor-telegram-bot.py
+  if grep -Eq 'NOPASSWD|enable --now viper-monitor-auto-reboot' install.sh; then exit 1; fi
+)

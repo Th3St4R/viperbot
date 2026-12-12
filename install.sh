@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# ViperBot: central systemd manager (Debian 12+ / Ubuntu 24.04+).
+# ViperTool: central systemd manager (Debian 12+ / Ubuntu 24.04+).
 set +x
 set -Eeuo pipefail
 umask 077
 REPO=https://github.com/Th3St4R/viperbot.git
-SELF=/usr/local/bin/viperbot
+SELF=/usr/local/bin/vipertool
 [[ $EUID -eq 0 ]] || { echo 'Run as root or with sudo.'; exit 1; }
 [[ -f /etc/debian_version && -d /run/systemd/system ]] || { echo 'Debian/Ubuntu with systemd required.'; exit 1; }
 exec 3</dev/tty
 exec 8>/run/lock/viperbot.lock
-flock -n 8 || { echo 'Another ViperBot manager is running.'; exit 1; }
+flock -n 8 || { echo 'Another ViperTool manager is running.'; exit 1; }
 TMP=$(mktemp -d)
 trap 'rm -rf -- "$TMP"' EXIT
 source_tree(){
@@ -359,7 +359,7 @@ ui_init(){
 ui_rule(){ printf '%s%s%s\n' "$UI_GOLD" '  ==========================================================' "$UI_RESET"; }
 ui_header(){
   printf '\n'; ui_rule
-  printf '  %sVIPERBOT%s  /  %s%s%s\n' "$UI_GOLD$UI_BOLD" "$UI_RESET" "$UI_BOLD" "$1" "$UI_RESET"
+  printf '  %sVIPERTOOL%s  /  %s%s%s\n' "$UI_GOLD$UI_BOLD" "$UI_RESET" "$UI_BOLD" "$1" "$UI_RESET"
   printf '  %s%s%s\n' "$UI_DIM" "$2" "$UI_RESET"
   ui_rule
 }
@@ -410,9 +410,10 @@ render_main_menu(){
   ui_item 6 'All services / health overview'
   ui_item 7 'Update all installed bots'
   ui_item 8 'Manage additional bot instances'
+  ui_item 9 'Viper Monitor  /  C-Tunnel + Telegram'
   ui_item 3 'Install Cloud Manager + Exchange'
   ui_section '03 / MANAGER'
-  ui_item 4 'Update ViperBot manager'
+  ui_item 4 'Update ViperTool manager'
   ui_item 0 'Exit'
   printf '\n'; ui_rule
 }
@@ -587,6 +588,30 @@ bot_menu(){
 if [[ "$(readlink -f "$0")" != "$SELF" ]]; then
   install -m 0755 "$0" "$SELF"
 fi
+ln -sfn "$SELF" /usr/local/bin/viperbot
+monitor_menu(){
+  local action
+  while true; do
+    ui_header 'VIPER MONITOR' 'Viper Ping  /  @viperping'
+    ui_item 1 'Install or upgrade (HTTPS + Caddy)'
+    ui_item 2 'Open local monitor manager'
+    ui_item 3 'Check dashboard and Telegram services'
+    ui_item 4 'Dashboard URL'
+    ui_item 0 'Back'
+    read -r -p '  Select option > ' action <&3 || return 0
+    case "$action" in
+      1) if source_tree && bash -n "$TMP/repo/viper-monitor/install.sh"; then
+           bash "$TMP/repo/viper-monitor/install.sh" <&3 || echo 'Monitor installation failed. Review output.'
+         else echo 'Could not load Viper Monitor.'; fi;;
+      2) /usr/local/bin/viper-monitor <&3 || echo 'Check monitor installation.';;
+      3) systemctl --no-pager status viper-monitor.service viper-monitor-telegram-bot.service viper-monitor-collector.timer || true;;
+      4) /usr/local/bin/viper-monitor url || echo 'Check monitor installation.';;
+      0) return 0;;
+      *) continue;;
+    esac
+    pause_menu
+  done
+}
 ui_init
 while true; do
   render_main_menu
@@ -594,10 +619,11 @@ while true; do
   case "$n" in
     1|2|5) choose "$n"; bot_menu;;
     3) for b in 1 2; do choose "$b"; install_bot || echo "Installation failed: $svc"; done; pause_menu;;
-    4) if source_tree && bash -n "$TMP/repo/install.sh"; then install -m 0755 "$TMP/repo/install.sh" "$SELF" && echo 'Manager updated. Run viperbot again.' && break; fi; echo 'Manager update failed.'; pause_menu;;
+    4) if source_tree && bash -n "$TMP/repo/install.sh"; then install -m 0755 "$TMP/repo/install.sh" "$SELF" && echo 'Manager updated. Run vipertool again.' && break; fi; echo 'Manager update failed.'; pause_menu;;
     6) show_overview;;
     7) update_all;;
     8) instances_menu;;
+    9) monitor_menu;;
     0) break;;
     *) echo 'Invalid option'; pause_menu;;
   esac
