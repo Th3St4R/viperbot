@@ -1,12 +1,10 @@
-"""Reserve a budget across threads and restarts, then reconcile provider usage."""
+"""Record provider usage for reporting only."""
 import json
 import sqlite3
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from contextlib import contextmanager
-
-from providers import Error
 
 TZ = ZoneInfo("Asia/Tehran")
 
@@ -24,6 +22,8 @@ class Meter:
         self.path = path
         with self.db() as db:
             db.execute("CREATE TABLE IF NOT EXISTS calls(day TEXT, model TEXT, i INT, o INT, cost REAL, secs REAL, estimated INT)")
+            if "guest" not in {r[1] for r in db.execute("PRAGMA table_info(calls)")}:
+                db.execute("ALTER TABLE calls ADD COLUMN guest INTEGER")
             db.execute("CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT)")
 
     @contextmanager
@@ -44,48 +44,43 @@ class Meter:
         with self.db() as db:
             db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, json.dumps(value)))
 
-    def reserve(self, name, size, cap):
-        day = now().date().isoformat()
-        daily, monthly = self.get("limits", [30000, 450000])
-        with self.db() as db:
-            db.execute("BEGIN IMMEDIATE")
-            today, month = db.execute("SELECT coalesce(sum(CASE WHEN day=? THEN i+o END),0),coalesce(sum(i+o),0) FROM calls WHERE day LIKE ?", (day, day[:7]+"%")).fetchone()
-            if min(daily-today, monthly-month) < size + cap:
-                raise Error("سهمیه کافی نیست. «مصرف» رو ببین یا گفتگوی جدید باز کن.")
-            return db.execute("INSERT INTO calls VALUES (?,?,?,?,NULL,NULL,1)", (day,name,size,cap)).lastrowid
-
-    def finish(self, row, name, i, o, elapsed, estimated):
+    def record(self, day, name, i, o, elapsed, estimated, guest=None):
         rates = self.get("rates", {}).get(name)
         cost = (i*rates[0]+o*rates[1])/1e6 if rates else None
         with self.db() as db:
-            db.execute("UPDATE calls SET i=?,o=?,cost=?,secs=?,estimated=? WHERE rowid=?",
-                       (i,o,cost,elapsed,int(estimated),row))
+            db.execute("INSERT INTO calls(day,model,i,o,cost,secs,estimated,guest) VALUES (?,?,?,?,?,?,?,?)",
+                       (day,name,i,o,cost,elapsed,int(estimated),guest))
+
+    def guest_usage(self):
+        month=now().date().isoformat()[:7]
+        with self.db() as db:
+            return db.execute("""SELECT guest,count(*),sum(i+o),sum(cost),count(*)-count(cost),sum(estimated)
+                FROM calls WHERE guest IS NOT NULL AND day LIKE ? GROUP BY guest
+                ORDER BY sum(i+o) DESC""",(month+"%",)).fetchall()
 
     def report(self):
         day = now().date().isoformat()
-        daily, monthly = self.get("limits", [30000, 450000])
         with self.db() as db:
             today, month = db.execute("SELECT coalesce(sum(CASE WHEN day=? THEN i+o END),0),coalesce(sum(i+o),0) FROM calls WHERE day LIKE ?", (day,day[:7]+"%")).fetchone()
             rows = db.execute("SELECT model,sum(i),sum(o),avg(secs),sum(cost),sum(estimated),count(*)-count(cost) FROM calls WHERE day LIKE ? GROUP BY model", (day[:7]+"%",)).fetchall()
-        lines = [f"امروز {today:,} از {daily:,} توکن", f"ماه جاری {month:,} از {monthly:,}"]
+        lines = [f"امروز {today:,} توکن", f"ماه جاری {month:,} توکن"]
         for model,i,o,secs,cost,est,missing in rows:
             price = "تعرفه ثبت نشده" if missing else f"${cost:.5f}"
             lines.append(f"{model} • {i:,} ورودی / {o:,} خروجی • {secs or 0:.1f}s • {price}" + (" • تخمینی" if est else ""))
         return "\n".join(lines)
 
 
-def call(meter, generate, p, model, messages, instruction, cap, images=(), stream=None):
+def call(meter, generate, p, model, messages, instruction, images=(), stream=None, guest=None):
     stats = {}
     name = p["uid"][:5] + "/" + model
     size = estimate(instruction)+sum(estimate(m["content"])+10 for m in messages)+len(images)*1200+30
-    row = meter.reserve(name, size, cap)
+    day = now().date().isoformat()
     start = time.monotonic()
     answer = ""
     try:
-        answer = generate(dict(p, limit=cap, stats=stats, images=images, progress=stream), model, messages, instruction)
+        answer = generate(dict(p, stats=stats, images=images, progress=stream), model, messages, instruction)
         return answer
     finally:
-        # Keep reservation on ambiguous failures. Never count them as free retries.
-        if answer or stats.get("i"):
-            meter.finish(row, name, stats.get("i",size), stats.get("o",estimate(answer)),
-                         time.monotonic()-start, not ("i" in stats and "o" in stats))
+        # On ambiguous failures estimate the input only.
+        meter.record(day, name, stats.get("i",size), stats.get("o",estimate(answer) if answer else 0),
+                     time.monotonic()-start, not ("i" in stats and "o" in stats),guest)

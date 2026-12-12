@@ -8,6 +8,8 @@ from collections import deque
 from providers import Error, request
 from suite.usage import now
 from suite.panel import STOP
+from suite.inbox import Inbox
+from suite import guest
 
 class Runtime:
     def __init__(self, bot):
@@ -19,6 +21,30 @@ class Runtime:
         self.pending={}
         self.guard=threading.Lock()
         self.username=""
+        self.inbox=Inbox(bot.meter)
+        self.active_guests=set()
+        self.next_notice=0
+
+    def guest_job(self,cid,text,grant):
+        try:
+            guest.reply(self.bot,cid,text,grant)
+        finally:
+            with self.guard:
+                self.active_guests.discard(cid)
+
+    def notices(self):
+        if time.monotonic()<self.next_notice:
+            return
+        self.next_notice=time.monotonic()+60
+        last=self.bot.meter.get("notified",0)
+        count,latest,high=self.inbox.query("""SELECT count(*),max(id),count(*) FILTER(WHERE value>=500000)
+            FROM receipts WHERE status='pending' AND id>?""",(last,))[0]
+        if count:
+            text=f"🧾 {count} مورد جدید در صندوق رسیدها"
+            if high:
+                text+=f"\n⚠️ {high} مبلغ پیشنهادی از ۵۰۰ هزار تومان به بالا"
+            request(self.bot.api+"sendMessage",{"chat_id":self.owner,"text":text},timeout=10)
+            self.bot.meter.set("notified",latest)
 
     def tick(self):
         alarms=self.bot.meter.get("alarms",{})
@@ -51,10 +77,12 @@ class Runtime:
             if p["uid"]!=uid:
                 raise Error("سرویس عوض شده. زمان‌بندی را دوباره تنظیم کن.")
             reply=call(self.bot.meter,generate,p,model,[{"role":"user","content":text}],
-                       "Answer briefly in the user's language. No web, chat history or live data.",240)
+                       "Answer briefly in the user's language. No web, chat history or live data.")
         except Exception as exc:
             reply=str(exc) if isinstance(exc,Error) else "اجرای زمان‌بندی ممکن نشد."
-        request(self.bot.api+"sendMessage",{"chat_id":self.owner,"text":"⏰ "+reply[:1800]})
+        from bot import chunks
+        for part in chunks("⏰ "+reply):
+            request(self.bot.api+"sendMessage",{"chat_id":self.owner,"text":part})
 
     def dispatch(self,msg):
         if not msg or msg.get("sender_chat") or msg.get("from",{}).get("is_bot"):
@@ -67,10 +95,25 @@ class Runtime:
         key=(cid,0 if private else topic)
         text=msg.get("text") or msg.get("caption","")
         if private:
-            if cid!=self.owner or sender!=self.owner:
+            if cid!=sender or not sender:
+                return
+            if sender!=self.owner:
+                grant=self.bot.meter.get("guests",{}).get(str(sender))
+                if not guest.active(grant) or not msg.get("text") or text.startswith("/") or msg.get("_desk"):
+                    return
+                with self.guard:
+                    if cid in self.active_guests or len(self.active_guests)>=2:
+                        return
+                    self.active_guests.add(cid)
+                self.pool.submit(self.guest_job,cid,text,grant)
                 return
             session=self.bot
         elif chat.get("type") in ("group","supergroup"):
+            if not sender or not cid or cid>=0:
+                return
+            if msg.get("message_id") and self.inbox.capture(msg):
+                # Watched receipts must never also become public chat or summary input.
+                return
             level,rule=self.bot.meter.get("group:"+str(cid),[0,""])
             if not level:
                 return
@@ -143,6 +186,23 @@ class Runtime:
                 self.jobs[key].set()
                 self.pending[key].clear()
 
+    def callback(self,cb):
+        m=cb.get("message",{})
+        chat=m.get("chat",{})
+        data=cb.get("data","")
+        if cb.get("from",{}).get("id")!=self.owner or not chat.get("id"):
+            return
+        if data=="stop":
+            self.cancel((chat["id"],m.get("message_thread_id",0) if chat["type"]!="private" else 0))
+        elif data.startswith("vp:") and chat.get("type")=="private" and chat["id"]==self.owner:
+            self.dispatch({"chat":chat,"from":cb["from"],"_desk":data,"_mid":m.get("message_id")})
+        else:
+            return
+        try:
+            request(self.bot.api+"answerCallbackQuery",{"callback_query_id":cb["id"]},timeout=4)
+        except Error:
+            pass
+
     def run(self):
         offset=0
         while True:
@@ -153,17 +213,16 @@ class Runtime:
                     self.tick()
                 except Exception as e:
                     print("Reminder error",type(e).__name__)
+                try:
+                    self.notices()
+                except Exception as e:
+                    print("Notice error",type(e).__name__)
                 updates=request(self.bot.api+"getUpdates",{"offset":offset,"timeout":12,
                                "allowed_updates":["message","callback_query"]},timeout=30)["result"]
                 for update in updates:
                     offset=update["update_id"]+1
                     if "callback_query" in update:
-                        cb=update["callback_query"]
-                        m=cb.get("message",{})
-                        if cb["from"]["id"]==self.owner and cb.get("data")=="stop":
-                            key=(m["chat"]["id"],m.get("message_thread_id",0) if m["chat"]["type"]!="private" else 0)
-                            self.cancel(key)
-                            request(self.bot.api+"answerCallbackQuery",{"callback_query_id":cb["id"]})
+                        self.callback(update["callback_query"])
                     else:
                         self.dispatch(update.get("message"))
             except Exception as e:

@@ -4,19 +4,11 @@ import urllib.error
 
 
 def augment(kind, body, p):
-    limit = p.get("limit", 300)
     images = p.get("images", [])
     if kind == "gemini":
-        body["generationConfig"] = {"maxOutputTokens": limit}
         for data in images:
             body["contents"][-1]["parts"].append({"inline_data":{"mime_type":"image/jpeg","data":data}})
         return
-    if kind == "responses":
-        body["max_output_tokens"] = limit
-    elif kind == "chat" and p["base"].startswith("https://api.openai.com/"):
-        body["max_completion_tokens"] = limit
-    else:
-        body["max_tokens"] = limit
     if not images:
         return
     messages = body.get("input",body.get("messages"))
@@ -47,7 +39,10 @@ def account(data, stats):
 
 def stream(url, body, headers, progress, stats):
     from providers import NoRedirect, Error
-    req = urllib.request.Request(url, json.dumps(dict(body,stream=True)).encode(),
+    payload = dict(body, stream=True)
+    if url.startswith("https://api.openai.com/"):
+        payload["stream_options"] = {"include_usage": True}
+    req = urllib.request.Request(url, json.dumps(payload).encode(),
                                  {"Content-Type":"application/json",**headers})
     answer = ""
     try:

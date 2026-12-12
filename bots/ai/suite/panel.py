@@ -11,7 +11,7 @@ PROJECT, HISTORY, SKILL, ARCHIVE, MORE, USE = "📂 پروژه‌ها","🕘 ت�
 BACK="🏠 بازگشت"
 RETRY, SHORT, LONG, NEXT="🔄 دوباره","کوتاه‌تر","کامل‌تر","ادامه بده"
 ALARM, MEDIA, MODE, STYLE, GROUP="⏰ یادآوری","🎙 رسانه","🧩 تنظیم مدل","🎨 ظاهر","👥 گروه‌ها"
-NEW_PROJECT, NEW_SKILL, LIMIT, PRICE="＋ پروژه","＋ مهارت","سقف توکن","تعرفه مدل"
+NEW_PROJECT, NEW_SKILL, PRICE="＋ پروژه","＋ مهارت","تعرفه مدل"
 VOICE, DRAW, EDIT, PHOTO, ANALYZE="🔊 بخوان","ساخت عکس","ویرایش عکس","افزودن عکس","تحلیل عکس‌ها"
 STREAM, FALLBACK, AUTO, RESET="پخش زنده","سرویس جایگزین","انتخاب خودکار","بازنشانی ظاهر"
 OWNER="🔒 مالک"
@@ -54,11 +54,22 @@ def archive_chat(s):
 
 def trim(s, messages):
     hist=list(messages)
-    while len(hist)>8 or sum(len(m["content"]) for m in hist)>3600:
+    while len(hist)>2 and (len(hist)>8 or sum(len(m["content"]) for m in hist)>3600):
         removed=hist[:2]
         del hist[:2]
         excerpt=" / ".join(" ".join(m["content"].split())[:110] for m in removed)
         s["summary"]=(s.get("summary","")+" | "+excerpt)[-480:]
+    # Keep follow-up buttons usable even after a very long answer.
+    if len(hist)==2 and sum(len(m["content"]) for m in hist)>3600:
+        question, answer = hist
+        def excerpt(m, size):
+            text=m["content"]
+            if len(text)<=size:
+                return m
+            return dict(m,content=text[:size//2-3]+" […] "+text[-(size//2-2):])
+        qsize=min(3000,max(1200,3600-len(answer["content"])))
+        question=excerpt(question,qsize)
+        hist=[question,excerpt(answer,3600-len(question["content"]))]
     return hist
 
 
@@ -86,7 +97,7 @@ class Panel:
         if text in (RETRY,SHORT,LONG,NEXT):
             return False
         if text==OWNER:
-            self.finish(f"فقط مالک با شناسه عددی {self.admin} مجاز است. تغییر مالک از گزینه ۸ سرور.")
+            self.finish(f"مدیریت فقط با مالک {self.admin} است. مهمان‌ها فقط چت خصوصی دارند. تغییر مالک از گزینه ۸ سرور.")
         elif text==MORE:
             self.mode=""
             self.send("امکانات",OPTIONS)
@@ -139,7 +150,7 @@ class Panel:
             request(self.api+"send"+field.capitalize(),{"chat_id":self.admin,field:fid})
             self.finish(name)
         elif text==USE:
-            self.send(self.meter.report()+"\nهزینه تصویر و صوت جداست.",[[LIMIT,PRICE],["سقف رسانه"],[BACK]])
+            self.send(self.meter.report()+"\nهزینه تصویر و صوت جداست.",[[PRICE],["سقف رسانه"],[BACK]])
         elif text=="سقف رسانه":
             self.prompt_input("medialimit","حد فعلی "+str(self.meter.get("media_max",8))+" درخواست صوت و تولید یا ویرایش عکس در روز. عدد جدید را بفرست.")
         elif mode=="medialimit":
@@ -147,18 +158,15 @@ class Panel:
                 raise Error("عددی بین ۰ و ۵۰۰ بفرست.")
             self.meter.set("media_max",int(text))
             self.finish()
-        elif text in (LIMIT,PRICE):
-            self.prompt_input("limits" if text==LIMIT else "price","سقف روزانه و ماهانه مثل 30000 450000" if text==LIMIT else "قیمت ورودی و خروجی دلار در یک میلیون توکن برای مدل فعلی مثل 1 4")
-        elif mode in ("limits","price"):
-            a,b=map(int if mode=="limits" else float,text.split())
+        elif text==PRICE:
+            self.prompt_input("price","قیمت ورودی و خروجی دلار در یک میلیون توکن برای مدل فعلی مثل 1 4")
+        elif mode=="price":
+            a,b=map(float,text.split())
             if not 0<=a<=1e9 or not 0<=b<=1e9:
                 raise Error("مقدار معتبر نیست.")
-            if mode=="limits":
-                self.meter.set("limits",[a,b])
-            else:
-                rates=self.meter.get("rates",{})
-                rates[p["uid"][:5]+"/"+s["model"]]=[a,b]
-                self.meter.set("rates",rates)
+            rates=self.meter.get("rates",{})
+            rates[p["uid"][:5]+"/"+s["model"]]=[a,b]
+            self.meter.set("rates",rates)
             self.finish()
         elif text==MODE:
             cap=self.meter.get("cap:"+p["uid"]+":"+s["model"],[])

@@ -4,6 +4,7 @@ import os
 import time
 import re
 from suite import panel
+from suite.desk import Desk, DESK
 from suite.usage import Meter
 from suite.files import fetch,jpeg
 from suite.media import convert
@@ -22,7 +23,7 @@ NEW, MODEL, SERVICE, PROMPT, TEST, HELP = sum(HOME, [])
 MEMORY, TASKS = "💡 شناخت من", "📋 کارهای من"
 ACCEPT, DECLINE, FORGET = "✅ به خاطر بسپار", "رد پیشنهاد", "حذف همه یادداشت‌ها"
 CONFIRM, DROP = "تأیید حذف یادداشت‌ها", "📎 کنار گذاشتن فایل"
-HOME.insert(1, [MEMORY, TASKS])
+
 BACK = "🏠 بازگشت"
 MANUAL = "✍️ شناسه دلخواه"
 CLEAR = "🗑 حذف دستور"
@@ -43,7 +44,7 @@ def chunks(text):
         text = text[n:]
 
 
-HOME.extend([[panel.PROJECT,panel.USE],[panel.MORE]])
+HOME=[[DESK,NEW],[TASKS,panel.PROJECT],[panel.USE,panel.MORE]]
 ACTIONS=[[panel.RETRY,panel.SHORT,panel.LONG,panel.NEXT]]
 
 
@@ -52,6 +53,7 @@ class Bot(Session,panel.Panel):
         self.token=token
         self.bot_id=int(token.split(":")[0]) if token.split(":")[0].isdigit() else 0
         self.meter=Meter(path.with_suffix(".sqlite"))
+        self.desk=None
         self.pictures=[]
         self.api = "https://api.telegram.org/bot" + token + "/"
         self.admin = admin
@@ -59,6 +61,9 @@ class Bot(Session,panel.Panel):
         self.state = json.loads(path.read_text()) if path.exists() else {}
         self.mode = ""
         self.options = {}
+
+    def transport(self,*args,**kwargs):
+        return request(*args,**kwargs)
 
     def save(self):
         temp = self.path.with_suffix(".tmp")
@@ -134,16 +139,17 @@ class Bot(Session,panel.Panel):
         text=msg.get("text","").strip()
         if not self.group:
             labels=self.meter.get("labels",{})
-            text=next((k for k,v in labels.items() if v[0]==text),text)
+            if not msg.get("_local"):
+                text=next((k for k,v in labels.items() if v[0]==text),text)
             if msg.get("web_app_data"):
                 action=msg["web_app_data"].get("data","")
                 allowed=[v for row in HOME+panel.OPTIONS+panel.MODES+ACTIONS for v in row]
-                if action not in allowed:
+                if action not in allowed+[MEMORY,MODEL,SERVICE,PROMPT,TEST,HELP]:
                     return
                 text=action
         if self.group:
             text=text or msg.get("caption","")
-            if text in [v for row in HOME+panel.OPTIONS for v in row] or text.startswith("/"):
+            if text in [v for row in HOME+panel.OPTIONS for v in row]+[MODEL,SERVICE,PROMPT,MEMORY,TEST,HELP] or text.startswith("/"):
                 return
         profiles = json.loads(CONFIG.read_text())
         s = self.state
@@ -176,7 +182,18 @@ class Bot(Session,panel.Panel):
             if not text:
                 return
             return self.respond(text,p,profiles,msg)
-        if text in sum(HOME,[]) or text=="/start":
+        if p and s["uid"]==p["uid"]:
+            if self.desk is None:
+                self.desk=Desk(self)
+            if text=="/start" and not msg.get("_desk"):
+                self.send("دستیار آماده‌ست. برای برگشت به این صفحه «پنل مدیریت» رو بزن.")
+            if msg.get("_desk") or text in (DESK,"/start"):
+                return self.desk.consume(msg,p)
+            if self.desk.waiting:
+                return self.desk.input(text,p)
+            if not msg.get("_local"):
+                self.desk.actions={}
+        if text in sum(HOME,[])+[MODEL,SERVICE,PROMPT,MEMORY,TEST,HELP] or text=="/start":
             self.mode=""
         if p and s["uid"]==p["uid"] and self.panel(text,p,profiles,msg):
             return
@@ -211,7 +228,9 @@ class Bot(Session,panel.Panel):
             self.options = {"🔹 " + k: k for k in profiles}
             self.profile_ids = {k: v["uid"] for k, v in profiles.items()}
             return self.menu()
-        if text in ("/start", BACK, HELP):
+        if text == BACK:
+            return self.send("آماده‌ام. درخواستت رو بنویس یا پنل مدیریت رو باز کن.")
+        if text in ("/start", HELP):
             self.mode = ""
             return self.send(f"Viper AI  •  {s['name']}\n{s['model']}\n\n"
                              "بگو روی چی کار می‌کنی و چه نتیجه‌ای می‌خوای. می‌تونی فایل متنی یا CSV هم بفرستی.\n"
@@ -337,6 +356,9 @@ class Bot(Session,panel.Panel):
         if text==panel.RETRY and len(hist)>=2:
             text=hist[-2]["content"]
             hist=hist[:-2]
+        if (not self.pictures and not s.get("doc") and not msg.get("reply_to_message")
+                and text.strip(" !.🙏") in ("مرسی","ممنون","سپاس","دمت گرم")):
+            return self.send("خواهش می‌کنم 🙏")
         if text.lower() in ("سلام","سلامم") and not self.pictures and not s.get("doc"):
             return self.send("سلام، چه کاری برات انجام بدم؟")
         if (not self.group and not self.pictures and not s.get("doc") and len(text)<=240
@@ -346,9 +368,10 @@ class Bot(Session,panel.Panel):
             return self.send("این نکته رو برای دفعات بعد نگه دارم؟\n"+text,[[ACCEPT,DECLINE],[BACK]])
         images,self.pictures=self.pictures,[]
         question=text[:5000]
-        if msg.get("reply_to_message",{}).get("text"):
-            question+="\nنقل قول: "+msg["reply_to_message"]["text"][:600]
         hist=panel.trim(s,hist)
+        quote=msg.get("reply_to_message",{}).get("text")
+        if quote and (not hist or quote!=hist[-1]["content"]):
+            question+="\nنقل قول: "+quote[:600]
         messages=hist+[dict(role="user",content=question)]
         context=dict(s,detail=detail)
         context["single_action"]=not self.group and not s.get("doc") and bool(
@@ -360,7 +383,7 @@ class Bot(Session,panel.Panel):
                 context["skill"]=rule
                 break
         work=Work(context)
-        invoke=self.inference(generate,p,profiles,question,images,detail)
+        invoke=self.inference(generate,p,profiles,question,images)
         reply=work.run(invoke,p,messages)
         self.check()
         for name,content in work.files.items():

@@ -18,7 +18,7 @@ button:active{transform:scale(.97)}footer{margin-top:24px;color:#adaaa2;line-hei
 <script>
 const app=window.Telegram?.WebApp;
 app?.ready();app?.expand();
-for (const name of ["✨ گفتگوی جدید","📂 پروژه‌ها","🕘 تاریخچه","⚡ مهارت‌ها","📋 کارهای من","📁 فایل‌ها","⏰ یادآوری","🎙 رسانه","💡 شناخت من","🧠 انتخاب مدل","🔌 سرویس‌ها","📊 مصرف","⚙️ امکانات"]){
+for (const name of ["💠 پنل مدیریت","✨ گفتگوی جدید","📂 پروژه‌ها","🕘 تاریخچه","⚡ مهارت‌ها","📋 کارهای من","📁 فایل‌ها","⏰ یادآوری","🎙 رسانه","💡 شناخت من","🧠 انتخاب مدل","🔌 سرویس‌ها","📊 مصرف","⚙️ امکانات"]){
  const button=document.createElement("button");button.textContent=name;
  button.onclick=()=>{if(app?.initDataUnsafe && app.platform!=="unknown"){app.sendData(name)}else{document.querySelector("footer").textContent="از دکمه مینی‌اپ داخل تلگرام وارد شو."}};
  document.querySelector("main").append(button);
