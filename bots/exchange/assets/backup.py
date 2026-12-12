@@ -3,7 +3,7 @@ import json, os, sqlite3, tempfile, time, zipfile, secrets
 from datetime import datetime, timezone
 from pathlib import Path
 
-TEMPLATES=('dashboard-template.jpg','crypto-luxury-template.jpg')
+TEMPLATES=('dashboard-template.jpg','crypto-luxury-template.jpg','iran-luxury-template.jpg')
 SEND_LIMIT=49_000_000
 KEEP=10
 

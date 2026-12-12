@@ -111,6 +111,7 @@ class FastMarket:
     def __init__(self,market,brand,art):
         self.market=market; self.brand=brand; self.art=Path(art)
         self.crypto_art=self.art.with_name('crypto-luxury-template.jpg')
+        self.iran_art=self.art.with_name('iran-luxury-template.jpg')
         self.ready=OrderedDict(); self.pending={}; self.hist=OrderedDict(); self.hist_tasks={}; self.files=OrderedDict()
         self.render_sem=asyncio.Semaphore(2); self.dashboard=None; self.dash_lock=asyncio.Lock()
         self.grids={};self.grid_locks={k:asyncio.Lock() for k in GRID_PAIRS}
@@ -299,6 +300,8 @@ class FastMarket:
             async with self.render_sem:
                 if mode=='crypto' and self.crypto_art.is_file():
                     pic=await asyncio.to_thread(crypto_luxury_image,rows,self.crypto_art)
+                elif mode=='iran' and self.iran_art.is_file():
+                    pic=await asyncio.to_thread(iran_luxury_image,rows,self.iran_art)
                 else:pic=await asyncio.to_thread(grid_image,mode,rows)
             if generation!=self.generation:raise ValueError('settings changed')
             self.grids[mode]=(time.monotonic(),rows,pic)
@@ -437,6 +440,60 @@ def crypto_luxury_image(rows,art):
     stamps=[q.ts for _,q in rows if q]
     stamp=datetime.fromtimestamp(min(stamps),timezone.utc).strftime('%d %b %H:%M UTC') if stamps else 'NO DATA'
     d.text(pos(367,907),stamp,font=fit(d,stamp,215,19,False),fill=white,anchor='mm')
+    out=BytesIO();im.save(out,format='JPEG',quality=97,subsampling=0);return out.getvalue()
+
+
+IRAN_ART_SIZE=(1671,941)
+
+def iran_luxury_image(rows,art):
+    """Match the supplied 3×4 Iran market artwork exactly. Draw only the
+    designated price and change surfaces, preserving the original art."""
+    if tuple(pair for pair,_ in rows)!=IRAN_GRID:raise ValueError('invalid Iran template pairs')
+    with Image.open(art) as source:
+        if source.size!=IRAN_ART_SIZE or source.format!='JPEG':raise ValueError('invalid Iran artwork')
+        im=source.convert('RGB')
+    # Reference was displayed at 1648×928. Scale the measured slot coordinates
+    # to the actual original raster dimensions.
+    sx=im.width/1648;sy=im.height/928
+    def pos(x,y):return round(x*sx),round(y*sy)
+    def rect(x,y,X,Y):return (*pos(x,y),*pos(X,Y))
+    d=ImageDraw.Draw(im);white='#fff7e7';gold='#ecd198';muted='#c3b9a5'
+    rtl=features.check('raqm')
+    kw={'direction':'rtl','language':'fa'} if rtl else {}
+    units={'GOLD18':' / گرم','GOLD24':' / گرم','MELTED':' / مثقال','SILVER999':' / گرم','BRENT':' / بشکه'}
+    en_units={'GOLD18':' / g','GOLD24':' / g','MELTED':' / mesghal','SILVER999':' / g','BRENT':' / barrel'}
+    for i,((a,b),q) in enumerate(rows):
+        col=i%3;row=i//3
+        px=(285,821,1352)[col];right=(539,1070,1605)[col]
+        py=(161,337,507,678)[row];bottom=(254,427,598,768)[row]
+        lx=(162,700,1230)[col]
+        ly=(260,433,603,772)[row];ly2=(297,469,639,809)[row]
+        # Clear just the two dynamic boxes even on a previously filled template.
+        d.rounded_rectangle(rect(px+2,py+2,right-2,bottom-2),radius=12,fill='#131210')
+        d.rounded_rectangle(rect(lx+2,ly+2,right-2,ly2-2),radius=11,fill='#131210')
+        cx=(px+right)/2
+        if q:
+            price=('$' if b=='USD' else '')+(fmt_rate(q.rate) if q.rate<10 else fmt(q.rate))
+            if any(s in q.source.lower() for s in ('estimate','reference')):price='≈ '+price
+        else:price='—'
+        d.text(pos(cx,py+35),price,font=fit(d,price,int((right-px-20)*sx),42),fill=white,anchor='mm')
+        unit=(('دلار' if b=='USD' else 'تومان')+units.get(a,'')) if rtl else (('USD' if b=='USD' else 'TOMAN')+en_units.get(a,''))
+        d.text(pos(cx,bottom-18),unit,font=fit(d,unit,int((right-px-18)*sx),17,False),fill=gold,anchor='mm',**kw)
+        if q and q.change is not None:
+            v=q.change
+            change=('▲ ' if v>0 else '▼ ' if v<0 else '')+f'{v:+.2f}%'
+            color='#63e4a5' if v>0 else '#ff8386' if v<0 else muted
+            period='D CLOSE' if q.change_period=='prior daily close' else 'SESSION' if q.period=='market session' else '24H'
+            change+=' '+period
+        else:change='—';color=muted
+        if q:
+            stamp=datetime.fromtimestamp(q.ts,timezone.utc).strftime('%d %b %H:%M UTC')
+            if 'last recorded; not live' in q.source:stamp='LAST: '+stamp
+        else:stamp='NO DATA'
+        cy=(ly+ly2)/2
+        width=right-lx-22
+        d.text(pos(lx+13,cy),change,font=fit(d,change,int(width*.46*sx),21),fill=color,anchor='lm')
+        d.text(pos(right-13,cy),stamp,font=fit(d,stamp,int(width*.52*sx),15,False),fill=muted,anchor='rm')
     out=BytesIO();im.save(out,format='JPEG',quality=97,subsampling=0);return out.getvalue()
 
 

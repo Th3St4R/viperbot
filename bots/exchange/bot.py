@@ -1346,13 +1346,13 @@ def admin_home_controls():
                  [('✨ تنظیم Mini App','plus:miniadmin'),('🗂 فایل‌ها و طرح‌ها','plus:media')],
                  [('🏠 خانه','u:home')]])
 def media_controls():
-    return menu([[('🎨 طرح کریپتو','plus:cryptoart'),('🖼 طرح قدیمی بازار','plus:art')],
+    return menu([[('🎨 طرح کریپتو','plus:cryptoart'),('🖼 طرح بازار ایران','plus:iranart')],[('طرح قدیمی مینی‌اپ','plus:art')],
                  [('📦 ساخت بکاپ','plus:backupnew'),('📥 آخرین بکاپ','plus:backuplatest')],
                  [('بازگشت','a:home')]])
 
 async def show_media(m):
     if not is_admin_private(m):return
-    files=[('کریپتو',fast_market.crypto_art),('طرح قدیمی بازار',fast_market.art)]
+    files=[('کریپتو',fast_market.crypto_art),('بازار ایران',fast_market.iran_art),('طرح قدیمی مینی‌اپ',fast_market.art)]
     lines=['🗂 فایل‌ها و طرح‌ها','']
     for label,path in files:
         lines.append(label+' | '+(f'ذخیره شده ({path.stat().st_size/1024:.0f} KB)' if path.is_file() else 'پیش‌فرض'))
@@ -1528,6 +1528,10 @@ async def capture_admin_ui(m,bot,d):
                 url=value.rstrip('/')+'/'
             save('miniapp_url',url);ui_state.pop(ADMIN,None)
             await m.answer('✅ تنظیم مینی‌اپ ذخیره شد. از منوی شروع بازش کنید.',reply_markup=admin_home_controls());return True
+        if stage=='admin_iran_art':
+            if value!='0':await m.answer('قالب بازار ایران را به‌صورت فایل JPG بفرستید.');return True
+            fast_market.iran_art.unlink(missing_ok=True);fast_market.clear();ui_state.pop(ADMIN,None)
+            await m.answer('✅ طرح پیش‌فرض بازار ایران فعال شد.',reply_markup=media_controls());return True
         if stage=='admin_crypto_art':
             if value!='0':await m.answer('قالب کریپتو را به‌صورت فایل JPG بفرستید.');return True
             fast_market.crypto_art.unlink(missing_ok=True);fast_market.clear();ui_state.pop(ADMIN,None)
@@ -1678,12 +1682,34 @@ async def plus_action(c:CallbackQuery,bot:Bot):
     elif action=='plus:storage':
         set_flow(ADMIN,'admin_fast_storage');text_edit.clear()
         await m.answer('⚡ برای ارسال سریع‌تر حتی به کاربر اول، یک کانال خصوصی مخصوص کش تصاویر بسازید و ربات را با اجازه ارسال و حذف پیام ادمین کنید. شناسه عددی -100... را بفرستید. ربات بنرها را در آن آماده می‌کند و نسخه قدیمی را حذف می‌کند. برای خاموش کردن 0 بفرستید.',reply_markup=cancel_controls(True))
+    elif action=='plus:iranart':
+        set_flow(ADMIN,'admin_iran_art');text_edit.clear()
+        await m.answer('🖼 قالب ۱۲ کارتی بازار ایران وایپر را به‌صورت فایل JPG با ابعاد 1671×941 و حداکثر ۵ مگابایت بفرستید. برای بازگرداندن طرح پیش‌فرض عدد 0 را بفرستید.',reply_markup=cancel_controls(True))
     elif action=='plus:cryptoart':
         set_flow(ADMIN,'admin_crypto_art');text_edit.clear()
         await m.answer('🎨 قالب جدید کریپتو را به صورت فایل JPG با ابعاد 1579×996 و حداکثر ۵ مگابایت بفرستید. فقط قالب مخصوص وایپر با چیدمان ۹ کارت. برای بازگرداندن طرح پیش‌فرض عدد 0 را بفرستید.',reply_markup=cancel_controls(True))
     elif action=='plus:art':
         set_flow(ADMIN,'admin_dashboard_art');text_edit.clear()
         await m.answer('🖼 قالب آماده داشبورد را به‌صورت فایل JPG با ابعاد 1648×928 بفرستید؛ فقط قالب بدون اعداد نمونه. برای بازگرداندن طرح پیش‌فرض مشکی‌طلایی وایپر عدد 0 را بفرستید.',reply_markup=cancel_controls(True))
+
+async def save_iran_art(m,bot):
+    doc=m.document
+    if not doc or doc.file_size is None or not 0<doc.file_size<=5_000_000:
+        await m.answer('⚠️ فایل JPG حداکثر ۵ مگابایت بفرستید؛ عکس معمولی نه.');return
+    try:
+        from PIL import Image
+        from assets.market_plus import IRAN_ART_SIZE
+        f=await bot.download(doc,destination=BytesIO());f.seek(0)
+        with Image.open(f) as im:
+            if im.format!='JPEG' or im.size!=IRAN_ART_SIZE:raise ValueError('size or format')
+            im.load()
+            tmp=fast_market.iran_art.with_suffix('.tmp')
+            im.convert('RGB').save(tmp,format='JPEG',quality=97,subsampling=0)
+        os.replace(tmp,fast_market.iran_art)
+        fast_market.clear();ui_state.pop(ADMIN,None)
+        await m.answer('✅ طرح بازار ایران فعال شد. برای مشاهده بنویسید «بازار».',reply_markup=media_controls())
+    except Exception:await m.answer('⚠️ فایل JPG معتبر با ابعاد 1671×941 بفرستید.')
+
 
 async def save_crypto_art(m,bot):
     doc=m.document
@@ -1726,7 +1752,8 @@ async def save_dashboard_art(m,bot):
 async def broadcast_media_input(m:Message,bot:Bot):
     if is_admin_private(m) and m.from_user and m.from_user.id==ADMIN:
         d=flow(ADMIN)
-        if d and d['stage']=='admin_crypto_art': await save_crypto_art(m,bot)
+        if d and d['stage']=='admin_iran_art': await save_iran_art(m,bot)
+        elif d and d['stage']=='admin_crypto_art': await save_crypto_art(m,bot)
         elif d and d['stage']=='admin_dashboard_art': await save_dashboard_art(m,bot)
         elif d and d['stage']=='admin_broadcast': await capture_admin_ui(m,bot,d)
 

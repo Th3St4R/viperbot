@@ -1090,3 +1090,55 @@ class PortableBackupTests(unittest.TestCase):
         sub=[x.callback_data for row in b.media_controls().inline_keyboard for x in row]
         self.assertIn('plus:backupnew',sub)
         self.assertIn('plus:backuplatest',sub)
+
+
+class LuxuryIranTemplateTests(unittest.IsolatedAsyncioTestCase):
+    def test_exact_slots_and_native_dimensions(self):
+        from assets.market_plus import IRAN_GRID,IRAN_ART_SIZE,iran_luxury_image
+        from engine import Quote
+        from PIL import Image
+        from io import BytesIO
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        import time
+        self.assertEqual(tuple(a for a,_ in IRAN_GRID),('USD','EUR','TRY','GOLD18','GOLD24','MELTED','EMAMI','HALF','QUARTER','SILVER999','AED','BRENT'))
+        with TemporaryDirectory() as root:
+            art=Path(root)/'iran.jpg';Image.new('RGB',IRAN_ART_SIZE,'#aa0000').save(art)
+            q=Quote(Decimal('123456789.12'),'fixture',time.time(),-1.23)
+            rows=[(pair,q if i%2 else None) for i,pair in enumerate(IRAN_GRID)]
+            with Image.open(BytesIO(iran_luxury_image(rows,art))) as im:
+                self.assertEqual(im.size,IRAN_ART_SIZE)
+                self.assertLess(im.getpixel((300,170))[0],80)
+                self.assertGreater(im.getpixel((90,220))[0],100)
+    async def test_uploaded_iran_art_separate_cache(self):
+        from assets.market_plus import FastMarket
+        from engine import Quote
+        from unittest.mock import AsyncMock,patch
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        import time
+        m=Market()
+        try:
+            m.cached_rate=AsyncMock(return_value=Quote(Decimal(5),'fixture',time.time(),1))
+            with TemporaryDirectory() as root:
+                f=FastMarket(m,lambda:'Viper',Path(root)/'dashboard-template.jpg')
+                f.iran_art.touch()
+                with patch('assets.market_plus.iran_luxury_image',return_value=b'iran-luxury') as draw,patch('assets.market_plus.grid_image',return_value=b'crypto'):
+                    self.assertEqual((await f.grid_data('iran'))[1],b'iran-luxury')
+                    self.assertEqual((await f.grid_data('crypto'))[1],b'crypto')
+                    draw.assert_called_once()
+                await f.close()
+        finally:await m.close()
+    def test_backup_contains_iran_art(self):
+        import sqlite3,zipfile,importlib
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from assets.backup import prepare_assets,create_backup
+        with TemporaryDirectory() as root:
+            path=Path(root);db=sqlite3.connect(path/'bot.sqlite3')
+            db.execute('CREATE TABLE settings(key TEXT,value TEXT)');db.commit();db.close()
+            assets=prepare_assets(path);(assets/'iran-luxury-template.jpg').write_bytes(b'iran-art')
+            with zipfile.ZipFile(create_backup(path)) as z:
+                self.assertEqual(z.read('assets/iran-luxury-template.jpg'),b'iran-art')
+        b=importlib.import_module('bot')
+        self.assertIn('plus:iranart',[x.callback_data for row in b.media_controls().inline_keyboard for x in row])
