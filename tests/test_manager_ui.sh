@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Exercise the read-only UI without needing root, systemd or a real TTY.
+set -Eeuo pipefail
+cd "$(dirname "$0")/.."
+source <(sed -n '/^# BEGIN MANAGER UI$/,/^# END MANAGER UI$/p' install.sh)
+choose(){
+  case "$1" in
+    1) svc=viper-cloud-manager;folder=cloud-manager;;
+    2) svc=viper-exchange;folder=exchange;;
+    5) svc=viper-ai;folder=ai;;
+  esac
+}
+status_line(){
+  case "$folder" in cloud-manager) echo active;; exchange) echo failed;; ai) echo 'not installed';; esac
+}
+NO_COLOR=1 ui_init
+output=$(render_main_menu)
+for expected in 'CONTROL CENTER' '1 / 2 installed' 'Cloud Manager' '[RUNNING]' 'Viper Exchange' '[FAILED]' 'Viper AI' '[NOT INSTALLED]' 'Update all installed bots'; do
+  [[ "$output" == *"$expected"* ]] || { printf 'Missing %s\n' "$expected"; exit 1; }
+done
+[[ "$output" != *$'\033'* ]]
+choose 5
+output=$(render_bot_menu)
+[[ "$output" == *'12  AI providers / API keys'* ]]
+choose 2
+output=$(render_bot_menu)
+[[ "$output" == *' 2  Update bot'* && "$output" != *'AI providers / API keys'* ]]
+printf 'Manager UI smoke tests passed.\n'

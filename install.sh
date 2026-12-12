@@ -285,6 +285,127 @@ uninstall_bot(){
   install -m 600 "$unit" "$disabled" && rm -f "$unit" && systemctl daemon-reload || return 1
   echo 'Service removed; data retained.'
 }
+# BEGIN MANAGER UI
+# Use ANSI only on interactive terminals; plain ASCII works over any SSH session.
+ui_init(){
+  UI_RESET='' UI_GOLD='' UI_GREEN='' UI_RED='' UI_DIM='' UI_BLUE='' UI_BOLD=''
+  if [[ -t 1 && -z "${NO_COLOR+x}" && "${TERM:-dumb}" != dumb ]]; then
+    UI_RESET=$'\033[0m'; UI_GOLD=$'\033[38;5;220m'; UI_GREEN=$'\033[32m'
+    UI_RED=$'\033[31m'; UI_DIM=$'\033[90m'; UI_BLUE=$'\033[36m'; UI_BOLD=$'\033[1m'
+  fi
+}
+ui_rule(){ printf '%s%s%s\n' "$UI_GOLD" '  ==========================================================' "$UI_RESET"; }
+ui_header(){
+  printf '\n'; ui_rule
+  printf '  %sVIPERBOT%s  /  %s%s%s\n' "$UI_GOLD$UI_BOLD" "$UI_RESET" "$UI_BOLD" "$1" "$UI_RESET"
+  printf '  %s%s%s\n' "$UI_DIM" "$2" "$UI_RESET"
+  ui_rule
+}
+ui_section(){ printf '\n  %s%s%s\n' "$UI_GOLD$UI_BOLD" "$1" "$UI_RESET"; }
+ui_item(){ printf '   %s%2s%s  %s\n' "$UI_GOLD" "$1" "$UI_RESET" "$2"; }
+ui_state(){
+  local raw="$1" color="$UI_DIM" label="$1"
+  case "$raw" in
+    active) color="$UI_GREEN"; label='RUNNING';;
+    inactive) color="$UI_DIM"; label='STOPPED';;
+    failed) color="$UI_RED"; label='FAILED';;
+    activating|deactivating|reloading) color="$UI_BLUE"; label="$raw";;
+    'not installed') label='NOT INSTALLED';;
+    'uninstalled / data preserved') color="$UI_BLUE";label='DATA PRESERVED';;
+    'partial / existing files') color="$UI_RED";label='PARTIAL INSTALL';;
+    *) color="$UI_RED";label="${raw:-UNKNOWN}";;
+  esac
+  printf '%s[%s]%s' "$color" "$label" "$UI_RESET"
+}
+ui_bot_row(){
+  local id="$1" name="$2" raw="$3"
+  printf '   %s%2s%s  %-24s %s\n' "$UI_GOLD" "$id" "$UI_RESET" "$name" "$(ui_state "$raw")"
+}
+render_main_menu(){
+  local cloud exchange ai running=0 total=0 raw
+  choose 1; cloud=$(status_line)
+  choose 2; exchange=$(status_line)
+  choose 5; ai=$(status_line)
+  for raw in "$cloud" "$exchange" "$ai"; do
+    case "$raw" in active|inactive|failed|activating|deactivating|reloading|maintenance) total=$((total+1));; esac
+    if [[ "$raw" == active ]]; then running=$((running+1)); fi
+  done
+  ui_header 'CONTROL CENTER' "Services running: $running / $total installed"
+  ui_section '01 / YOUR BOTS'
+  ui_bot_row 1 'Cloud Manager' "$cloud"
+  ui_bot_row 2 'Viper Exchange' "$exchange"
+  ui_bot_row 5 'Viper AI' "$ai"
+  ui_section '02 / QUICK ACTIONS'
+  ui_item 6 'All services / health overview'
+  ui_item 7 'Update all installed bots'
+  ui_item 3 'Install Cloud Manager + Exchange'
+  ui_section '03 / MANAGER'
+  ui_item 4 'Update ViperBot manager'
+  ui_item 0 'Exit'
+  printf '\n'; ui_rule
+}
+render_bot_menu(){
+  local raw
+  raw=$(status_line)
+  ui_header "$svc" "Service management"
+  printf '  Status: %s\n' "$(ui_state "$raw")"
+  ui_section '01 / SERVICE'
+  ui_item 3 'Start + enable auto-start'
+  ui_item 4 'Stop'
+  ui_item 5 'Restart'
+  ui_item 6 'Detailed status'
+  ui_item 7 'Recent logs'
+  ui_section '02 / SOFTWARE & SETTINGS'
+  ui_item 1 'Install / restore'
+  ui_item 2 'Update bot'
+  ui_item 8 'Change configuration'
+  if [[ "$folder" == ai ]]; then ui_item 12 'AI providers / API keys'; fi
+  ui_section '03 / MAINTENANCE'
+  ui_item 9 'Backup data + configuration'
+  ui_item 11 'Repair / recover service'
+  ui_item 10 'Uninstall (keep data)'
+  printf '\n'; ui_item 0 'Back to control center'; ui_rule
+}
+# END MANAGER UI
+
+show_overview(){
+  local id raw enabled pid memory
+  ui_header 'SERVICE OVERVIEW' 'Read-only systemd information'
+  for id in 1 2 5; do
+    choose "$id"; raw=$(status_line)
+    ui_section "$svc"; printf '  Status: %s\n' "$(ui_state "$raw")"
+    if installed; then
+      enabled=$(systemctl is-enabled "$svc" 2>/dev/null || true)
+      pid=$(systemctl show "$svc" --property=MainPID --value 2>/dev/null || true)
+      memory=$(systemctl show "$svc" --property=MemoryCurrent --value 2>/dev/null || true)
+      if [[ "$memory" =~ ^[0-9]+$ && "${#memory}" -lt 19 ]]; then memory="$((memory/1024/1024)) MiB"; else memory='n/a'; fi
+      printf '  Auto-start: %-14s PID: %-8s RAM: %s\n' "${enabled:-unknown}" "${pid:-n/a}" "$memory"
+    fi
+    printf '  Data: %s\n' "$state"
+    if [[ -f "$conf" ]]; then printf '  Configuration: present (secrets hidden)\n'; else printf '  Configuration: not found\n'; fi
+  done
+  printf '\n'; ui_rule; pause_menu
+}
+update_all(){
+  local id yes done_count=0 failed_count=0
+  local -a selected=()
+  ui_header 'BATCH UPDATE' 'Each bot is tested and backed up before replacement'
+  for id in 1 2 5; do
+    choose "$id"
+    if installed; then selected+=("$id"); printf '  - %s\n' "$svc"; fi
+  done
+  if [[ "${#selected[@]}" == 0 ]]; then echo 'No installed bots.'; pause_menu; return 0; fi
+  read -r -p 'Update these bots? [y/N]: ' yes <&3 || return 0
+  [[ "$yes" =~ ^[Yy]$ ]] || return 0
+  for id in "${selected[@]}"; do
+    choose "$id"; ui_section "Updating $svc"
+    if update_bot; then done_count=$((done_count+1)); else
+      failed_count=$((failed_count+1)); printf '  Update failed: %s (inspect the output above).\n' "$svc"
+    fi
+  done
+  printf '\n  Updated: %s | Failed: %s\n' "$done_count" "$failed_count"
+  pause_menu
+}
 pause_menu(){
   read -r -p 'Press Enter to return to menu...' _ <&3 || true
 }
@@ -318,50 +439,49 @@ repair_bot(){
 bot_menu(){
   local action was
   while true; do
-    printf '\n--- %s | %s ---\n' "$svc" "$(status_line)"
-    printf '1 Install / restore\n2 Update\n3 Start\n4 Stop\n5 Restart\n6 Status\n7 Logs\n8 Change configuration\n9 Backup\n10 Uninstall (keep data)\n11 Repair / recover service\n'
-    if [[ "$folder" == ai ]]; then printf '12 AI providers / API keys\n'; fi
-    printf '0 Back\n'
-    read -r -p 'Choose: ' action <&3 || return
+    render_bot_menu
+    read -r -p '  Select option > ' action <&3 || return
+    if [[ "$action" =~ ^([2-9]|10|11|12)$ ]] && ! installed; then
+      echo 'Install / restore this bot first (option 1).'; pause_menu; continue
+    fi
     case "$action" in
-      1) install_bot || echo 'Install failed; inspect output.';;
-      2) update_bot || echo 'Update failed; inspect output.';;
-      3) systemctl enable --now "$svc" || true;;
-      4) cloud_idle && systemctl stop "$svc" || true;;
-      5) cloud_idle && systemctl restart "$svc" || true;;
+      1) install_bot || echo 'Install failed; inspect output.'; pause_menu;;
+      2) update_bot || echo 'Update failed; inspect output.'; pause_menu;;
+      3) systemctl enable --now "$svc" && echo 'Service started.' || echo 'Start failed.'; pause_menu;;
+      4) cloud_idle && systemctl stop "$svc" && echo 'Service stopped.' || echo 'Stop failed or blocked.'; pause_menu;;
+      5) cloud_idle && systemctl restart "$svc" && echo 'Restart requested.' || echo 'Restart failed or blocked.'; pause_menu;;
       6) systemctl status "$svc" --no-pager || true; pause_menu;;
       7) show_logs;;
-      8) edit_config || echo 'Configuration action failed.';;
+      8) edit_config || echo 'Configuration action failed.'; pause_menu;;
       9) if installed && cloud_idle; then
            was=0; systemctl is-active --quiet "$svc" && was=1 || true
            if systemctl stop "$svc"; then backup_bot || echo 'Backup failed'; fi
            [[ $was == 0 ]] || systemctl start "$svc" || true
-         else echo 'Not installed'; fi;;
-      10) uninstall_bot || echo 'Removal failed.';;
+         else echo 'Backup unavailable or blocked.'; fi; pause_menu;;
+      10) uninstall_bot || echo 'Removal failed.'; pause_menu;;
       11) repair_bot || { echo 'Repair failed; check logs.'; pause_menu; };;
       12) if [[ "$folder" == ai ]] && installed; then
             "$root/.venv/bin/python" "$root/configure.py" <&3 || echo 'Provider configuration failed.'
-          fi;;
+          else echo 'Option 12 is only for Viper AI.'; fi; pause_menu;;
       0) return;;
-      *) echo 'Invalid option';;
+      *) echo 'Invalid option'; pause_menu;;
     esac
   done
 }
 if [[ "$(readlink -f "$0")" != "$SELF" ]]; then
   install -m 0755 "$0" "$SELF"
 fi
+ui_init
 while true; do
-  printf '\n========================================\n          VIPERBOT | BOT MANAGER\n========================================\n'
-  choose 1; printf '1) Cloud Manager  [%s]\n' "$(status_line)"
-  choose 2; printf '2) Viper Exchange [%s]\n' "$(status_line)"
-  printf '3) Install Cloud Manager + Exchange\n4) Update manager menu\n'
-  choose 5; printf '5) Viper AI       [%s]\n0) Exit\n' "$(status_line)"
-  read -r -p 'Choose: ' n <&3 || break
+  render_main_menu
+  read -r -p '  Select option > ' n <&3 || break
   case "$n" in
     1|2|5) choose "$n"; bot_menu;;
-    3) for b in 1 2; do choose "$b"; install_bot || echo "Installation failed: $svc"; done;;
-    4) if source_tree && bash -n "$TMP/repo/install.sh"; then install -m 0755 "$TMP/repo/install.sh" "$SELF"; echo 'Manager updated. Run viperbot again.'; break; fi;;
+    3) for b in 1 2; do choose "$b"; install_bot || echo "Installation failed: $svc"; done; pause_menu;;
+    4) if source_tree && bash -n "$TMP/repo/install.sh"; then install -m 0755 "$TMP/repo/install.sh" "$SELF" && echo 'Manager updated. Run viperbot again.' && break; fi; echo 'Manager update failed.'; pause_menu;;
+    6) show_overview;;
+    7) update_all;;
     0) break;;
-    *) echo 'Invalid option';;
+    *) echo 'Invalid option'; pause_menu;;
   esac
 done

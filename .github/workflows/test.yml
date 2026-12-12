@@ -9,6 +9,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: bash -n install.sh && bash -n bots/cloud-manager/install.sh && bash -n bots/exchange/install.sh
+      - run: bash tests/test_manager_ui.sh
       - run: python -m pip install -r bots/cloud-manager/requirements.txt -r bots/cloud-manager/requirements-dev.txt
       - run: python -m pytest -q
         working-directory: bots/cloud-manager
