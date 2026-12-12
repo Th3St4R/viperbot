@@ -21,6 +21,24 @@ source_tree(){
   fi
   git clone --quiet --depth 1 --branch main "$REPO" "$TMP/repo"
 }
+# BEGIN MANAGER RESTART
+replace_manager(){
+  local candidate
+  candidate=$(mktemp "$(dirname "$SELF")/.viperbot-update.XXXXXX") || return 1
+  if ! install -m 0755 "$TMP/repo/install.sh" "$candidate" || ! mv -fT -- "$candidate" "$SELF"; then
+    rm -f -- "$candidate"
+    return 1
+  fi
+}
+restart_manager(){
+  # exec does not run EXIT traps. Clean the checkout and release our lock
+  # first, otherwise the new manager may conflict with the old session.
+  rm -rf -- "$TMP" || return 1
+  exec 8>&-
+  exec 3<&-
+  exec bash "$SELF"
+}
+# END MANAGER RESTART
 # BEGIN INSTANCE HELPERS
 valid_instance(){ [[ "$1" =~ ^[a-z][a-z0-9-]{0,15}$ && "$1" != *- ]]; }
 choose(){
@@ -631,7 +649,13 @@ while true; do
   case "$n" in
     1|2) choose "$n"; bot_menu;;
     3) choose 5; bot_menu;;
-    8) if source_tree && bash -n "$TMP/repo/install.sh"; then install -m 0755 "$TMP/repo/install.sh" "$SELF" && echo 'Manager updated. Run viperbot again.' && break; fi; echo 'Manager update failed.'; pause_menu;;
+    8) if source_tree && bash -n "$TMP/repo/install.sh" && replace_manager; then
+         echo 'Manager updated. Reopening control center...'
+         restart_manager
+         echo 'Automatic restart failed. Run viperbot again.'
+         break
+       fi
+       echo 'Manager update failed.'; pause_menu;;
     5) instances_menu;;
     4|9) monitor_menu;;
     6) show_overview;;
