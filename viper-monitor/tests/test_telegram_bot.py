@@ -39,7 +39,7 @@ def test_inline_buttons_get_bot_api_94_styles_and_preserve_layout():
     import runpy
     ns=runpy.run_path(str(ROOT/'scripts/viper-monitor-telegram-bot.py'))
     styled=ns['styled_keyboard'](ns['MENU_FA'])['inline_keyboard']
-    assert [len(row) for row in styled] == [1,2,1,2,2,1]
+    assert [len(row) for row in styled] == [1,2,1,2,1]
     assert styled[0][0]['style']=='danger'
     assert styled[-1][0]['callback_data']=='panel_link'
     assert styled[-1][0]['style']=='danger'
@@ -73,7 +73,7 @@ def test_send_serializes_colored_keyboard_and_custom_emoji_entities():
     method,data=calls[0]
     assert method=='sendMessage'
     markup=json.loads(data['reply_markup'])['inline_keyboard']
-    assert [len(row) for row in markup]==[1,2,1,2,2,1]
+    assert [len(row) for row in markup]==[1,2,1,2,1]
     assert all('style' in button for row in markup for button in row)
     entities=json.loads(data['entities'])
     assert [entity['custom_emoji_id'] for entity in entities]==[
@@ -178,7 +178,7 @@ def test_every_inline_button_gets_custom_icon_and_keeps_style():
         assert all('icon_custom_emoji_id' in b for b in rich_buttons)
         assert all('icon_custom_emoji_id' not in b for b in plain_buttons)
         assert len(rich_buttons) == len(plain_buttons)
-    assert [len(row) for row in ns['styled_keyboard'](ns['MENU_FA'])['inline_keyboard']] == [1,2,1,2,2,1]
+    assert [len(row) for row in ns['styled_keyboard'](ns['MENU_FA'])['inline_keyboard']] == [1,2,1,2,1]
 
 
 def test_button_custom_emoji_rejection_retries_original_unicode_keyboard():
@@ -266,3 +266,11 @@ def test_panel_url_uses_viper_monitor_install_metadata_not_sibling_ports(tmp_pat
         for k, v in old.items():
             if v is None: os.environ.pop(k, None)
             else: os.environ[k] = v
+
+def test_monitor_menus_exclude_privileged_actions():
+    import runpy
+    ns = runpy.run_path(str(ROOT / 'scripts/viper-monitor-telegram-bot.py'))
+    for lang in ('FA', 'EN'):
+        actions = {b.get('callback_data') for row in ns['MENU_'+lang]['inline_keyboard'] for b in row}
+        assert not actions.intersection({'password','reboot','password_confirm','reboot_confirm'})
+        assert 'panel_link' in actions
