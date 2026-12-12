@@ -17,6 +17,14 @@ PORT="${VIPER_MINIAPP_PORT:-8765}"
 [[ ! -e "$ROOT" && ! -e "$CONF" && ! -e "$STATE" && ! -e "/etc/systemd/system/$SERVICE.service" ]] || { echo 'Existing installation; refusing overwrite.'; exit 1; }
 [[ -f /etc/debian_version ]] || { echo "Ubuntu/Debian required"; exit 1; }
 command -v systemctl >/dev/null
+read -rsp 'Telegram Bot Token: ' TOKEN </dev/tty; echo
+[[ "$TOKEN" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || { echo 'Invalid token format'; exit 1; }
+if declare -F check_bot_identity >/dev/null; then check_bot_identity "$TOKEN" "$CONF/bot.env" || exit 1; fi
+read -rp 'Telegram Admin numeric ID: ' ADMIN </dev/tty
+[[ "$ADMIN" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid admin ID'; exit 1; }
+read -rsp 'CoinGecko demo API key (optional): ' CG </dev/tty; echo
+read -rsp 'ExchangeRate-API key (optional): ' FX </dev/tty; echo
+[[ "$CG" =~ ^[A-Za-z0-9_-]*$ && "$FX" =~ ^[A-Za-z0-9_-]*$ ]] || { echo 'Invalid key format'; exit 1; }
 apt-get update
 apt-get install -y git python3 python3-venv python3-pip fonts-dejavu-core ca-certificates curl
 id "$RUN_USER" >/dev/null 2>&1 || useradd --system --user-group --home-dir "$STATE" --shell /usr/sbin/nologin "$RUN_USER"
@@ -32,19 +40,9 @@ cd "$ROOT"
 .venv/bin/pip install --disable-pip-version-check -r requirements.txt)
 chmod -R a+rX .venv
 .venv/bin/python -m unittest discover -s tests
-if [[ ! -f "$CONF/bot.env" ]]; then
-  read -rsp 'Telegram Bot Token: ' TOKEN </dev/tty; echo
-  [[ "$TOKEN" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || { echo 'Invalid token format'; exit 1; }
-  if declare -F check_bot_identity >/dev/null; then check_bot_identity "$TOKEN" "$CONF/bot.env" || exit 1; fi
-  read -rp 'Telegram Admin numeric ID: ' ADMIN </dev/tty
-  [[ "$ADMIN" =~ ^[0-9]+$ ]] || { echo 'Invalid admin ID'; exit 1; }
-  read -rsp 'CoinGecko demo API key (optional): ' CG </dev/tty; echo
-  read -rsp 'ExchangeRate-API key (optional): ' FX </dev/tty; echo
-  [[ "$CG" =~ ^[A-Za-z0-9_-]*$ && "$FX" =~ ^[A-Za-z0-9_-]*$ ]] || { echo 'Invalid key format'; exit 1; }
-  umask 077
-  printf 'BOT_TOKEN=%s\nADMIN_ID=%s\nCOINGECKO_KEY=%s\nFX_KEY=%s\nDATA_DIR=%s\nMINIAPP_PORT=%s\n' "$TOKEN" "$ADMIN" "$CG" "$FX" "$STATE" "$PORT" > "$CONF/bot.env"
-  unset TOKEN CG FX
-fi
+umask 077
+printf 'BOT_TOKEN=%s\nADMIN_ID=%s\nCOINGECKO_KEY=%s\nFX_KEY=%s\nDATA_DIR=%s\nMINIAPP_PORT=%s\n' "$TOKEN" "$ADMIN" "$CG" "$FX" "$STATE" "$PORT" > "$CONF/bot.env"
+unset TOKEN CG FX
 chmod 600 "$CONF/bot.env"
 cat > "/etc/systemd/system/$SERVICE.service" <<UNIT
 [Unit]
