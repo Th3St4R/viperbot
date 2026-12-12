@@ -91,7 +91,7 @@ update_bot(){
   local stage="$TMP/repo/bots/$folder" save="$TMP/old-$svc" testenv="$TMP/test-$svc" active=0 f ok=1
   local -a items
   if [[ "$folder" == cloud-manager ]]; then items=(app requirements.txt README.md)
-  elif [[ "$folder" == ai ]]; then items=(bot.py agent.py documents.py providers.py configure.py requirements.txt README.md tests)
+  elif [[ "$folder" == ai ]]; then items=(suite bot.py agent.py documents.py providers.py configure.py requirements.txt README.md tests)
   else items=(bot.py engine.py renderer.py requirements.txt README.md tests manage.sh assets); fi
   rm -rf -- "$testenv" "$save"
   python3 -m venv "$testenv" || return 1
@@ -171,7 +171,8 @@ if folder == 'cloud-manager':
               ('BACKUP_SECONDS','Backup interval (0 or >=3600 seconds)',False)]
 elif folder == 'ai':
     fields = [('BOT_TOKEN','Telegram bot token',True),
-              ('ADMIN_ID','Admin numeric ID (grants access to configured AI accounts)',False)]
+              ('ADMIN_ID','Owner Telegram numeric ID (exclusive access)',False),
+              ('AI_APP_URL','Mini App HTTPS URL (optional)',False)]
 else:
     fields = [('BOT_TOKEN','Telegram bot token',True),
               ('ADMIN_ID','Admin numeric ID',False),
@@ -218,6 +219,8 @@ with open('/dev/tty','r') as inp, open('/dev/tty','w') as out:
             valid(re.fullmatch(r'[1-9][0-9]*',cfg['ADMIN_ID']))
             for name in ['COINGECKO_KEY','FX_KEY']:
                 valid(re.fullmatch(r'[A-Za-z0-9_-]*',cfg.get(name,'')))
+        if k == 'AI_APP_URL':
+            valid(not value or re.fullmatch(r'https://[A-Za-z0-9._:/-]+',value))
         if k == tgkey:
             base = 'https://api.telegram.org/bot'+value+'/'
             valid(request(base+'getMe').get('ok'))
@@ -303,7 +306,7 @@ repair_bot(){
   if [[ "$folder" == cloud-manager ]]; then
     chmod -R a+rX "$root/app" || return 1
   elif [[ "$folder" == ai ]]; then
-    chmod a+r "$root/"*.py || return 1
+    chmod -R a+rX "$root/suite" && chmod a+r "$root/"*.py || return 1
   else
     chmod a+r "$root/bot.py" "$root/engine.py" "$root/renderer.py" || return 1
   fi

@@ -35,7 +35,9 @@ def request(url, data=None, headers=None, timeout=100):
                 401: "کلید API را بررسی کن.", 403: "دسترسی سرویس را بررسی کن.",
                 404: "آدرس سرویس یا شناسه مدل را بررسی کن.",
                 429: "سقف مصرف یا محدودیت درخواست را بررسی کن."}
-        raise Error(f"خطای {exc.code} • " + hint.get(exc.code, "بعداً دوباره امتحان کن.")) from None
+        err = Error(f"خطای {exc.code} • " + hint.get(exc.code, "بعداً دوباره امتحان کن."))
+        err.retry = exc.code in (429, 502, 503, 504)
+        raise err from None
     except (OSError, ValueError):
         raise Error("ارتباط با سرویس برقرار نشد یا پاسخ معتبر نبود.") from None
     raise Error("قالب پاسخ پشتیبانی نمی‌شود.")
@@ -113,7 +115,13 @@ def generate(p, model, messages, instruction=""):
         path = "/chat/completions"
         prefix = [{"role": "system", "content": instruction}] if instruction else []
         body["messages"] = prefix + messages
+    from suite.wire import account, augment, stream
+    augment(kind, body, p)
+    stats = p.get("stats", {})
+    if kind == "chat" and p.get("progress"):
+        return stream(p["base"]+path, body, headers(p), p["progress"], stats)
     data = request(p["base"] + path, body, headers(p))
+    account(data, stats)
     try:
         if kind == "gemini":
             parts = data["candidates"][0]["content"]["parts"]

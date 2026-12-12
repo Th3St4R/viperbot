@@ -1,1 +1,6 @@
-# Python standard library only
+openpyxl>=3.1,<4
+python-docx>=1.1,<2
+python-pptx>=1,<2
+PyMuPDF>=1.24,<2
+Pillow>=11,<14
+defusedxml>=0.7,<1

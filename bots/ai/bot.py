@@ -2,6 +2,13 @@
 import json
 import os
 import time
+import re
+from suite import panel
+from suite.usage import Meter
+from suite.files import fetch,jpeg
+from suite.media import convert
+from suite.session import Session
+from suite.runtime import Runtime
 from pathlib import Path
 
 from agent import Work
@@ -36,8 +43,16 @@ def chunks(text):
         text = text[n:]
 
 
-class Bot:
+HOME.extend([[panel.PROJECT,panel.USE],[panel.MORE]])
+ACTIONS=[[panel.RETRY,panel.SHORT,panel.LONG,panel.NEXT]]
+
+
+class Bot(Session,panel.Panel):
     def __init__(self, token, admin, path):
+        self.token=token
+        self.bot_id=int(token.split(":")[0]) if token.split(":")[0].isdigit() else 0
+        self.meter=Meter(path.with_suffix(".sqlite"))
+        self.pictures=[]
         self.api = "https://api.telegram.org/bot" + token + "/"
         self.admin = admin
         self.path = path
@@ -51,22 +66,53 @@ class Bot:
         temp.replace(self.path)
 
     def send(self, text, rows=HOME):
-        for i, part in enumerate(chunks(text)):
+        self.close_preview()
+        labels={} if self.group else self.meter.get("labels",{})
+        def button(label):
+            if not isinstance(label,str) or label not in labels:
+                return label
+            title,icon=labels[label]
+            return {"text":title,"icon_custom_emoji_id":icon} if icon else title
+        keyboard=[[button(item) for item in row] for row in rows]
+        if not getattr(self,"answering",False):
+            text=labels.get(text,[text])[0]
+        for i,part in enumerate(chunks(text)):
             if i:
                 time.sleep(1.05)
-            request(self.api + "sendMessage", {
-                "chat_id": self.admin, "text": part,
-                "link_preview_options": {"is_disabled": True},
-                "reply_markup": {"keyboard": rows, "resize_keyboard": True, "is_persistent": True}
-            }, timeout=25)
+            payload={"chat_id":self.target,"text":part,**self.routing(),
+                     "link_preview_options":{"is_disabled":True}}
+            if not self.group:
+                payload["reply_markup"]={"keyboard":keyboard,"resize_keyboard":True,"is_persistent":True}
+            if not self.group and not getattr(self,"answering",False):
+                icons=[(title,icon) for title,icon in labels.values() if icon and title==part]
+                if icons:
+                    payload["text"]="⭐ "+part
+                    payload["entities"]=[{"type":"custom_emoji","offset":0,"length":1,"custom_emoji_id":icons[0][1]}]
+            if part.count("```") and not self.group and "entities" not in payload:
+                import html
+                payload["text"]=re.sub(r"```[a-zA-Z0-9_+-]*\n?(.*?)```",r"<pre>\1</pre>",html.escape(part),flags=re.S)
+                payload["parse_mode"]="HTML"
+            try:
+                request(self.api+"sendMessage",payload,timeout=25)
+            except Error as exc:
+                if "400" not in str(exc):
+                    raise
+                payload.pop("entities",None)
+                payload.pop("parse_mode",None)
+                payload["text"]=part
+                if "reply_markup" in payload:
+                    payload["reply_markup"]["keyboard"]=[[item["text"] if isinstance(item,dict) and "icon_custom_emoji_id" in item else item for item in row] for row in keyboard]
+                request(self.api+"sendMessage",payload,timeout=25)
 
     def select(self, name, p):
         stores = self.state.get("stores", {})
         if self.state:
-            stores[self.state["uid"]] = {k: self.state[k] for k in ("notes", "tasks", "counter")
+            stores[self.state["uid"]] = {k: self.state[k] for k in panel.WORKSPACE+("projects","project","auto","vision","code","stream","keep","image","tts","stt","voice")
                                          if k in self.state}
-        self.state = dict(name=name, uid=p["uid"], model=p["model"], history=[], prompt="",
-                          stores=stores, **stores.pop(p["uid"], {}))
+        self.pictures=[]
+        restored=stores.pop(p["uid"],{})
+        self.state = dict(name=name,uid=p["uid"],model=p["model"],history=[],prompt="",stores=stores)
+        self.state.update(restored)
         self.mode = ""
         self.save()
 
@@ -78,13 +124,27 @@ class Bot:
             rows.append(nav)
         if self.mode == "model":
             rows.append([MANUAL])
-        self.send("انتخاب کن • تغییر مدل، گفتگو و فایل را پاک می‌کند. کارها و یادداشت‌ها برای هر سرویس جدا هستند.", rows + [[BACK]])
+        self.send("انتخاب کن • حافظه هر سرویس جداست. حفظ گفتگو هنگام تغییر مدل از تنظیم مدل فعال می‌شود.", rows + [[BACK]])
 
     def handle(self, msg):
-        if (msg.get("chat", {}).get("type") != "private" or msg["chat"]["id"] != self.admin
-                or msg.get("from", {}).get("id") != self.admin):
+        chat=msg.get("chat",{})
+        if (msg.get("from",{}).get("id")!=self.admin or msg.get("sender_chat")
+                or chat.get("id")!=self.target or (not self.group and chat.get("type")!="private")):
             return
-        text = msg.get("text", "").strip()
+        text=msg.get("text","").strip()
+        if not self.group:
+            labels=self.meter.get("labels",{})
+            text=next((k for k,v in labels.items() if v[0]==text),text)
+            if msg.get("web_app_data"):
+                action=msg["web_app_data"].get("data","")
+                allowed=[v for row in HOME+panel.OPTIONS+panel.MODES+ACTIONS for v in row]
+                if action not in allowed:
+                    return
+                text=action
+        if self.group:
+            text=text or msg.get("caption","")
+            if text in [v for row in HOME+panel.OPTIONS for v in row] or text.startswith("/"):
+                return
         profiles = json.loads(CONFIG.read_text())
         s = self.state
         if not s:
@@ -92,6 +152,11 @@ class Bot:
             self.select(name, profiles[name])
             s = self.state
         p = profiles.get(s["name"])
+        if self.group and (not p or s["uid"]!=p["uid"]):
+            self.state={}
+            name=next(iter(profiles))
+            self.select(name,profiles[name])
+            return self.send("سرویس گروه تغییر کرده. پیام رو دوباره بفرست.")
         if not p or s["uid"] != p["uid"]:
             if self.mode == "service" and text in self.options:
                 name = self.options[text]
@@ -104,6 +169,43 @@ class Bot:
             self.mode = ""
             if text != SERVICE:
                 return self.send("تنظیمات تغییر کرده. سرویس را دوباره انتخاب کن.", [[SERVICE]])
+        if self.group:
+            if msg.get("photo"):
+                self.pictures=[jpeg(fetch(self.api,msg["photo"][-1]))]
+                text=text or "تصویر را بررسی کن."
+            if not text:
+                return
+            return self.respond(text,p,profiles,msg)
+        if text in sum(HOME,[]) or text=="/start":
+            self.mode=""
+        if p and s["uid"]==p["uid"] and self.panel(text,p,profiles,msg):
+            return
+        if msg.get("photo"):
+            if len(self.pictures)>=4:
+                raise Error("حداکثر چهار عکس. تحلیل یا بازگشت رو بزن.")
+            self.pictures.append(jpeg(fetch(self.api,msg["photo"][-1])))
+            if self.mode=="ui:photos" or msg.get("media_group_id"):
+                self.mode="ui:photos"
+                return self.send(f"{len(self.pictures)} عکس دریافت شد.",[[panel.ANALYZE],[BACK]])
+            text=msg.get("caption") or "عکس را مختصر بررسی کن، متن مهم را استخراج کن."
+            return self.respond(text,p,profiles,msg)
+        if self.mode=="ui:photos" or text==panel.ANALYZE:
+            if not self.pictures:
+                return self.send("ابتدا عکس بفرست.",panel.MEDIA_ROWS)
+            self.mode=""
+            return self.respond("عکس‌ها را بررسی کن و نتیجه کوتاه بده." if text==panel.ANALYZE else text,p,profiles,msg)
+        if msg.get("voice"):
+            if p["kind"] not in ("chat","responses"):
+                raise Error("برای ویس سرویس سازگار با OpenAI انتخاب کن.")
+            self.media_budget()
+            transcript=convert(p,"transcribe",s,data=fetch(self.api,msg["voice"]))
+            self.check()
+            self.send("🎙 "+transcript)
+            return self.respond(transcript,p,profiles,msg)
+        if text in (panel.RETRY,panel.SHORT,panel.LONG,panel.NEXT):
+            if not s["history"]:
+                return self.send("اول یک سؤال بپرس.")
+            return self.respond(text,p,profiles,msg)
         if text == SERVICE:
             self.mode = "service"
             self.options = {"🔹 " + k: k for k in profiles}
@@ -156,6 +258,8 @@ class Bot:
                 return self.send("اول به صفحه اصلی برگرد و فایل رو دوباره بفرست.", [[BACK]])
             s["doc"] = receive(self.api, msg["document"])
             self.save()
+            if s["doc"].get("partial"):
+                self.send("فقط ۱۵۰ هزار نویسه اول قابل بررسیه.")
             text = (msg.get("caption") or "").strip()
             if not text:
                 return self.send("فایل آماده است. چه کاری روش انجام بدم؟", [[DROP], [BACK]])
@@ -170,17 +274,17 @@ class Bot:
             return self.menu()
         if text == NEW:
             self.mode = ""
-            s.update(history=[], pending=None)
-            s.pop("doc", None)
+            panel.archive_chat(s)
+            self.pictures=[]
             self.save()
-            return self.send("حافظهٔ گفتگو پاک شد. دستور ثابت حفظ شد.")
+            return self.send("گفتگوی جدید • قبلی در تاریخچه است.")
         if text == PROMPT:
             self.mode = "prompt"
             return self.send("دستور فعلی\n" + (s["prompt"] or "تنظیم نشده") +
                              "\n\nدستور جدید رو بفرست.", [[CLEAR], [BACK]])
         if text == TEST:
             self.mode = ""
-            generate(p, s["model"], [{"role": "user", "content": "Reply OK"}])
+            self.inference(generate,p,profiles,"",[],test=True)(p,s["model"],[{"role":"user","content":"Reply OK"}])
             return self.send("✅ پاسخ دریافت شد\n" + s["name"] + " • " + s["model"])
         if not text:
             return self.send("متن یا فایل متنی بفرست.", [[BACK]] if self.mode else HOME)
@@ -210,8 +314,10 @@ class Bot:
             except ValueError:
                 return self.send("شناسه معتبر نیست. دوباره بفرست.", [[BACK]])
             if name != s["model"]:
-                s.update(model=name, history=[], pending=None)
-                s.pop("doc", None)
+                if not s.get("keep"):
+                    panel.archive_chat(s)
+                    self.pictures=[]
+                s["model"]=name
                 self.save()
             self.mode = ""
             return self.send("مدل فعال • " + name)
@@ -222,15 +328,45 @@ class Bot:
             return self.send("دستور ثابت ذخیره شد." if s["prompt"] else "دستور حذف شد.")
         if text in (CLEAR, MANUAL, NEXT, PREV) or text.startswith(("🔹 ", "▫️ ")):
             return self.send("دوباره از منو انتخاب کن.")
-        try:
-            request(self.api + "sendChatAction", {"chat_id": self.admin, "action": "typing"}, timeout=4)
-        except Error:
-            pass
-        messages = s["history"] + [dict(role="user", content=text)]
-        work = Work(s)
-        reply = work.run(generate, p, messages)
-        for name, content in work.files.items():
-            deliver(self.api, self.admin, name, content)
+        return self.respond(text,p,profiles,msg)
+
+    def respond(self,text,p,profiles,msg):
+        s=self.state
+        hist=s["history"]
+        detail=text==panel.LONG
+        if text==panel.RETRY and len(hist)>=2:
+            text=hist[-2]["content"]
+            hist=hist[:-2]
+        if text.lower() in ("سلام","سلامم") and not self.pictures and not s.get("doc"):
+            return self.send("سلام، چه کاری برات انجام بدم؟")
+        if (not self.group and not self.pictures and not s.get("doc") and len(text)<=240
+                and text.startswith(("از این به بعد ","یادت بمونه ","دیگه این کارو نکن")) and len(s.get("notes",[]))<20):
+            s["pending"]=text
+            self.save()
+            return self.send("این نکته رو برای دفعات بعد نگه دارم؟\n"+text,[[ACCEPT,DECLINE],[BACK]])
+        images,self.pictures=self.pictures,[]
+        question=text[:5000]
+        if msg.get("reply_to_message",{}).get("text"):
+            question+="\nنقل قول: "+msg["reply_to_message"]["text"][:600]
+        hist=panel.trim(s,hist)
+        messages=hist+[dict(role="user",content=question)]
+        context=dict(s,detail=detail)
+        context["single_action"]=not self.group and not s.get("doc") and bool(
+            re.search("یادت بمونه|به خاطر بسپار|فقط فایل|ثبت کن$",question)) and " و " not in question
+        if self.group:
+            context["prompt"]=msg.get("_rule","")
+        for key,rule in s.get("skills",{}).items():
+            if key.startswith("وقتی ") and key[5:].strip() and key[5:] in text:
+                context["skill"]=rule
+                break
+        work=Work(context)
+        invoke=self.inference(generate,p,profiles,question,images,detail)
+        reply=work.run(invoke,p,messages)
+        self.check()
+        for name,content in work.files.items():
+            self.check()
+            fid=deliver(self.api,self.target,name,content,extra=self.routing())
+            self.store_file(name,fid)
         s.update(tasks=work.tasks, counter=work.counter)
         if work.note:
             s["pending"] = work.note
@@ -238,36 +374,22 @@ class Bot:
             reply += "\n\n" + "\n".join(work.events)
         if work.files:
             reply += "\n📎 " + ", ".join(work.files)
-        history = (messages + [dict(role="assistant", content=reply)])[-20:]
-        while sum(len(m["content"]) for m in history) > 32000:
-            history = history[2:]
-        s["history"] = history
+        s["history"]=panel.trim(s,messages+[dict(role="assistant",content=reply)])
         self.save()
-        rows = HOME
+        rows = ACTIONS+HOME
         if s.get("doc"):
-            rows = [[DROP]] + HOME
+            rows = [[DROP]] + ACTIONS+HOME
         if work.note:
             reply += "\n\n💡 برای گفتگوهای بعدی ذخیره کنم؟\n" + work.note
             rows = [[ACCEPT, DECLINE]] + rows
-        self.send(reply, rows)
+        self.answering=True
+        try:
+            self.send(reply, rows)
+        finally:
+            self.answering=False
 
     def run(self):
-        offset = 0
-        while True:
-            try:
-                updates = request(self.api + "getUpdates", {"offset": offset, "timeout": 35,
-                                  "allowed_updates": ["message"]}, timeout=50)["result"]
-                for update in updates:
-                    offset = update["update_id"] + 1
-                    try:
-                        self.handle(update.get("message", {}))
-                    except Exception as exc:
-                        self.mode = ""
-                        print("Message error", type(exc).__name__)
-                        self.send(str(exc) if isinstance(exc, Error) else "پردازش پیام انجام نشد.")
-            except Exception as exc:
-                print("Polling error", type(exc).__name__)
-                time.sleep(5)
+        Runtime(self).run()
 
 
 if __name__ == "__main__":

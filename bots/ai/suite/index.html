@@ -1,0 +1,26 @@
+<!doctype html><html lang="fa" dir="rtl"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Viper AI</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;background:#0e0e10;color:#fff;max-width:640px;padding:24px 18px;font:15px Tahoma,sans-serif}
+header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #393630;padding-bottom:24px}
+b{color:#ebc983;font:600 16px system-ui;letter-spacing:3px}
+small{color:#b4afa7} h2{font-size:20px;margin-top:30px}
+main{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+button{color:#f4efe5;background:linear-gradient(145deg,#242426,#19191b);border:1px solid #39383a;font:inherit;border-radius:17px;padding:22px 12px;text-align:right}
+button:first-child{grid-column:span 2;color:#15110c;background:linear-gradient(110deg,#c59b56,#f7dda9);font-weight:bold}
+button:active{transform:scale(.97)}footer{margin-top:24px;color:#adaaa2;line-height:2}
+</style>
+<header><b>VIPER AI</b><small>دستیار شخصی</small></header>
+<h2>چه کاری انجام بدیم؟</h2><main></main>
+<footer>هر گزینه در گفتگوی خصوصی ربات باز می‌شود.</footer>
+<script>
+const app=window.Telegram?.WebApp;
+app?.ready();app?.expand();
+for (const name of ["✨ گفتگوی جدید","📂 پروژه‌ها","🕘 تاریخچه","⚡ مهارت‌ها","📋 کارهای من","📁 فایل‌ها","⏰ یادآوری","🎙 رسانه","💡 شناخت من","🧠 انتخاب مدل","🔌 سرویس‌ها","📊 مصرف","⚙️ امکانات"]){
+ const button=document.createElement("button");button.textContent=name;
+ button.onclick=()=>{if(app?.initDataUnsafe && app.platform!=="unknown"){app.sendData(name)}else{document.querySelector("footer").textContent="از دکمه مینی‌اپ داخل تلگرام وارد شو."}};
+ document.querySelector("main").append(button);
+}
+</script></html>
