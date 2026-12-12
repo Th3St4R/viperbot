@@ -1161,6 +1161,7 @@ class DashboardAppearanceTests(unittest.TestCase):
             raw=json.dumps(data,ensure_ascii=False)
             with patch.object(b,'db',db):
                 b.save('text_dashboard_caption',raw)
+                b.save('caption_cleanup_v4','1')  # previously marked complete despite key collision
                 b.migrate_dashboard_caption()
                 result=json.loads(b.setting('text_dashboard_caption'))
                 self.assertEqual(result['text'],'بازار\n💎 اختصاصی')
