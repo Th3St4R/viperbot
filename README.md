@@ -1,6 +1,6 @@
 # 🐍 ViperBot
 
-مدیریت مرکزی دو ربات تلگرام روی Debian 12+ / Ubuntu 24.04+ با systemd.
+مدیریت مرکزی سه ربات تلگرام روی Debian 12+ / Ubuntu 24.04+ با systemd.
 
 ## نصب
 
@@ -8,7 +8,7 @@
 curl -fsSL https://raw.githubusercontent.com/Th3St4R/viperbot/main/install.sh -o /tmp/viperbot-install.sh && sudo bash /tmp/viperbot-install.sh
 ```
 
-ابتدا اسکریپت را بررسی کنید. در منو ربات موردنظر یا نصب هر دو را انتخاب کنید. توکن‌ها روی سرور دریافت می‌شوند؛ برای هر ربات از توکن تلگرام جداگانه استفاده کنید. Cloudflare نیازمند Zone Read و DNS Edit است.
+ابتدا اسکریپت را بررسی کنید. در منو ربات موردنظر را انتخاب کنید. توکن‌ها روی سرور دریافت می‌شوند؛ برای هر ربات از توکن تلگرام جداگانه استفاده کنید. Cloudflare نیازمند Zone Read و DNS Edit است.
 
 اجرای مجدد منو: `sudo viperbot`
 
@@ -17,6 +17,7 @@ curl -fsSL https://raw.githubusercontent.com/Th3St4R/viperbot/main/install.sh -o
 ## سورس‌ها
 - `bots/cloud-manager`: مدیریت DNS و Quick IP Replace
 - `bots/exchange`: ربات نرخ ارز و رمزارز
+- [Viper AI](bots/ai/README.md) برای چت خصوصی با مدل دلخواه. برای افزودن به منوی قدیمی، گزینه ۴ را بزنید و دوباره `sudo viperbot` را اجرا کنید. سپس گزینه ۵ و نصب را انتخاب کنید.
 
 سورس‌های موجود از مخزن‌های اصلی کپی شده‌اند؛ نصاب‌های داخلی برای نصب از همین مخزن تغییر کرده‌اند. برای آپدیت از منوی `viperbot` استفاده کنید، نه ابزار آپدیت قدیمی. مخزن‌های اصلی حذف نشده‌اند.
 
