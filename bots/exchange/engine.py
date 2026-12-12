@@ -427,9 +427,9 @@ class Market:
         categories=data['data']['categories']
         return {r['symbol']:r for items in categories.values() for r in items}
     @staticmethod
-    def tgju_stamp(row):
+    def tgju_stamp(row,max_age=72*3600):
         now=time.time();ts=timestamp(row['timestamp']);age=now-ts
-        if row.get('stale') or not math.isfinite(age) or age<-300 or age>72*3600 or 'spike' in (row.get('quality') or []):
+        if row.get('stale') or not math.isfinite(age) or age<-300 or age>max_age or 'spike' in (row.get('quality') or []):
             raise ValueError('market data stale or flagged')
         source='Iran Market Data / TGJU (last market quote)'
         if age>90*60:
@@ -457,7 +457,9 @@ class Market:
         valid_units=('gram','mesghal') if code=='MELTED' and symbol=='GOLD_FUTURES' else (unit,)
         if row.get('currency')!=currency or row.get('unit') not in valid_units or D(str(row.get('unit_size')))!=1:
             raise ValueError('unexpected market unit')
-        ts,source=self.tgju_stamp(row)
+        # Local silver can retain a genuine quote through several inactive
+        # sessions. Still require recent, non-stale, unflagged provider checks.
+        ts,source=self.tgju_stamp(row,max_age=7*86400 if code in ('SILVER999','SILVER925') else 72*3600)
         high,low=optional_positive(row.get('high')),optional_positive(row.get('low'))
         if high is None or low is None or high<low: high=low=None
         return Quote(positive(row['price']),source,ts,finite_change(row.get('change_pct')),high,low,'market session')

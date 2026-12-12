@@ -512,7 +512,9 @@ class MinimalNavigationTests(unittest.TestCase):
     def test_dashboard_and_alert_controls(self):
         import importlib
         b=importlib.import_module('bot')
-        self.assertEqual([x.callback_data for row in b.dashboard_controls().inline_keyboard for x in row],['plus:dash','w:market'])
+        from unittest.mock import patch
+        with patch.object(b,'setting',return_value=''):
+            self.assertEqual([x.callback_data for row in b.dashboard_controls().inline_keyboard for x in row],['plus:dash','w:market'])
         self.assertEqual([x.callback_data for row in b.market_controls('alert',[]).inline_keyboard for x in row],['u:add:alert','w:market'])
     def test_quote_migration_once(self):
         import importlib,sqlite3,json
@@ -993,7 +995,8 @@ class SplitMarketGridTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(b.shortcut_kind(' کریپتو '),'crypto')
         self.assertEqual(b.shortcut_kind('بازار'),'dashboard')
         self.assertIsNone(b.shortcut_kind('100 تتر'))
-        self.assertEqual(b.dashboard_controls('crypto').inline_keyboard[0][0].callback_data,'plus:crypto')
+        with patch.object(b,'setting',return_value=''):
+            self.assertEqual(b.dashboard_controls('crypto').inline_keyboard[0][0].callback_data,'plus:crypto')
         m=Market()
         try:
             m.cached_rate=AsyncMock(return_value=Quote(Decimal(5),'fixture',time.time(),1))
@@ -1183,3 +1186,34 @@ class DashboardAppearanceTests(unittest.TestCase):
             self.assertIsNone(plain.icon_custom_emoji_id)
             self.assertTrue(b.valid_action('dashboard_refresh','iran_dashboard'))
             self.assertFalse(b.valid_action('dashboard_refresh','quote'))
+
+
+class SilverAndCaptionRegressionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_silver_last_recorded_only_if_recently_checked(self):
+        import time
+        from unittest.mock import AsyncMock
+        m=Market()
+        try:
+            now=time.time()
+            row=dict(currency='IRT',unit='gram',unit_size=1,price=437800,source='tgju',
+                     timestamp=now-4*86400,checked_at=now-1800,stale=False,quality=[])
+            m.market_rows=AsyncMock(return_value={'SILVER_999_IRR':row,'SILVER_925_IRR':dict(row,price=404961),'GOLD_18K_IRR':row})
+            q=await m.rate('SILVER999','IRT')
+            self.assertEqual(q.rate,Decimal(437800))
+            self.assertEqual(q.ts,row['timestamp'])
+            self.assertIn('last recorded; not live',q.source)
+            self.assertEqual((await m.rate('SILVER999','IRR')).rate,Decimal(4378000))
+            self.assertEqual((await m.rate('SILVER925','IRT')).rate,Decimal(404961))
+            with self.assertRaises(ValueError):await m.rate('GOLD18','IRT')
+            for update in (dict(stale=True),dict(checked_at=now-7200),dict(timestamp=now-8*86400),dict(quality=['spike']),dict(source='other'),dict(unit='unit')):
+                m.market_rows.return_value={'SILVER_999_IRR':dict(row,**update)}
+                with self.assertRaises(ValueError):await m.rate('SILVER999','IRT')
+        finally:await m.close()
+    def test_restored_caption_cannot_show_obsolete_line(self):
+        import importlib,json
+        from unittest.mock import patch
+        b=importlib.import_module('bot')
+        data={'text':'بازار\n🕒 زمان و تغییرات بر اساس داده موجود هر منبع.\nمتن دلخواه','entities':[]}
+        with patch.object(b,'setting',side_effect=lambda k,d='':json.dumps(data,ensure_ascii=False) if k=='text_dashboard_caption' else d):
+            self.assertEqual(b.tmpl('dashboard_caption'),'بازار\nمتن دلخواه')
+            self.assertEqual(b.tmpl('dashboard_caption',premium=False),'بازار\nمتن دلخواه')

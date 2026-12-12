@@ -221,6 +221,9 @@ TOKENS=re.compile(r'\{([a-z_]+)\}')
 def tmpl(key,values=None,premium=True,draft=None,defaults=False):
     raw=setting('text_'+key) if not defaults else ''
     data=draft if draft is not None else json.loads(raw) if raw else None
+    if key=='dashboard_caption' and data is not None:
+        data=clean_dashboard_caption(data)
+        if not data['text'].strip():data=None
     if data is not None:
         entities=[MessageEntity.model_validate(e) for e in data['entities'] if premium or e['type']!='custom_emoji']
         text=html_decoration.unparse(data['text'],entities).replace('emoji_id=', 'emoji-id=')
@@ -377,40 +380,45 @@ def add_help_button(specs):
     help_spec=next(b for b in default_buttons('welcome') if b['action']=='help')
     return [*specs,dict(help_spec,row=preferred)]
 
+def clean_dashboard_caption(data):
+    """Remove only the obsolete source line, remap surviving UTF-16 entities."""
+    old=data['text'];segments=[];start=0;new=''
+    obsolete='زمان و تغییرات بر اساس داده موجود هر منبع'
+    for line in old.splitlines(keepends=True):
+        size=len(line.encode('utf-16-le'))//2
+        if obsolete not in norm(line):
+            offset=len(new.encode('utf-16-le'))//2
+            segments.append((start,start+size,offset))
+            new+=line
+        start+=size
+    if new==old:return data
+    new=new.rstrip('\n');end=len(new.encode('utf-16-le'))//2
+    entities=[]
+    for e in data.get('entities',[]):
+        a=e['offset'];z=a+e['length']
+        for s,f,o in segments:
+            l=max(a,s);h=min(z,f)
+            if h<=l:continue
+            if e['type']=='custom_emoji' and (l!=a or h!=z):continue
+            no=o+l-s;length=min(h-l,end-no)
+            if length>0 and (e['type']!='custom_emoji' or length==e['length']):
+                entities.append(dict(e,offset=no,length=length))
+    return dict(text=new,entities=entities)
+
 def migrate_dashboard_caption():
-    # Remove the obsolete line once, preserving custom text and UTF-16
-    # entity positions for any remaining lines, including premium emoji.
-    if setting('dashboard_caption_v2')=='1':return
+    # Also clean old restored backups at rendering time in tmpl().
+    if setting('dashboard_caption_v3')=='1':return
     with db:
         raw=setting('text_dashboard_caption')
         if raw:
             try:
-                data=json.loads(raw);old=data['text'];segments=[];start=0;new=''
-                obsolete='زمان و تغییرات بر اساس داده موجود هر منبع.'
-                for line in old.splitlines(keepends=True):
-                    size=len(line.encode('utf-16-le'))//2
-                    if obsolete not in line:
-                        offset=len(new.encode('utf-16-le'))//2
-                        segments.append((start,start+size,offset))
-                        new+=line
-                    start+=size
-                if new!=old:
-                    new=new.rstrip('\n');end=len(new.encode('utf-16-le'))//2
-                    entities=[]
-                    for e in data.get('entities',[]):
-                        a=e['offset'];z=a+e['length']
-                        for s,f,o in segments:
-                            l=max(a,s);h=min(z,f)
-                            if h<=l:continue
-                            if e['type']=='custom_emoji' and (l!=a or h!=z):continue
-                            no=o+l-s;length=min(h-l,end-no)
-                            if length>0 and (e['type']!='custom_emoji' or length==e['length']):
-                                entities.append(dict(e,offset=no,length=length))
+                data=json.loads(raw);clean=clean_dashboard_caption(data)
+                if clean!=data:
                     db.execute('INSERT OR IGNORE INTO settings VALUES (?,?)',('dashboard_caption_v1_backup',raw))
-                    value=json.dumps(dict(text=new,entities=entities),ensure_ascii=False) if new.strip() else ''
+                    value=json.dumps(clean,ensure_ascii=False) if clean['text'].strip() else ''
                     db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('text_dashboard_caption',value))
             except (ValueError,TypeError,KeyError,UnicodeError):pass
-        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('dashboard_caption_v2','1'))
+        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('dashboard_caption_v3','1'))
 
 def migrate_help_button():
     if setting('welcome_help_v1')=='1':return
