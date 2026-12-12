@@ -337,6 +337,9 @@ class Bot(Session,panel.Panel):
         if text==panel.RETRY and len(hist)>=2:
             text=hist[-2]["content"]
             hist=hist[:-2]
+        if (not self.pictures and not s.get("doc") and not msg.get("reply_to_message")
+                and text.strip(" !.🙏") in ("مرسی","ممنون","سپاس","دمت گرم")):
+            return self.send("خواهش می‌کنم 🙏")
         if text.lower() in ("سلام","سلامم") and not self.pictures and not s.get("doc"):
             return self.send("سلام، چه کاری برات انجام بدم؟")
         if (not self.group and not self.pictures and not s.get("doc") and len(text)<=240
@@ -346,9 +349,10 @@ class Bot(Session,panel.Panel):
             return self.send("این نکته رو برای دفعات بعد نگه دارم؟\n"+text,[[ACCEPT,DECLINE],[BACK]])
         images,self.pictures=self.pictures,[]
         question=text[:5000]
-        if msg.get("reply_to_message",{}).get("text"):
-            question+="\nنقل قول: "+msg["reply_to_message"]["text"][:600]
         hist=panel.trim(s,hist)
+        quote=msg.get("reply_to_message",{}).get("text")
+        if quote and (not hist or quote!=hist[-1]["content"]):
+            question+="\nنقل قول: "+quote[:600]
         messages=hist+[dict(role="user",content=question)]
         context=dict(s,detail=detail)
         context["single_action"]=not self.group and not s.get("doc") and bool(
@@ -360,7 +364,7 @@ class Bot(Session,panel.Panel):
                 context["skill"]=rule
                 break
         work=Work(context)
-        invoke=self.inference(generate,p,profiles,question,images,detail)
+        invoke=self.inference(generate,p,profiles,question,images)
         reply=work.run(invoke,p,messages)
         self.check()
         for name,content in work.files.items():

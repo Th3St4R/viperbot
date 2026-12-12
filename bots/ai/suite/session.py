@@ -67,7 +67,7 @@ class Session:
         self.meter.set(key,count+1)
         self.preview("در حال پردازش رسانه…")
 
-    def inference(self,generate,p,profiles,question,images,detail=False,test=False):
+    def inference(self,generate,p,profiles,question,images,test=False):
         s=self.state
         model=s["model"]
         if s.get("auto"):
@@ -75,8 +75,6 @@ class Session:
                 model=s.get("vision",model)
             elif re.search("برنامه|کدنویسی|سورس|python|code|function",question,re.I):
                 model=s.get("code",model)
-        large=bool(re.search(r"فایل|گزارش|برنامه‌نویسی|سورس|\bکد\b|اکسل|\bورد\b|پاورپوینت|zip|pdf|csv|docx|xlsx|pptx|code|file",question,re.I))
-        cap=32 if test else (1800 if large else 800 if detail else 240)
         state={"active":p,"model":model,"retried":False,"step":0}
         def invoke(_,unused,messages,instruction=""):
             self.check()
@@ -86,7 +84,7 @@ class Session:
             while True:
                 active=state["active"]
                 try:
-                    reply=call(self.meter,generate,active,state["model"],messages,instruction,cap,
+                    reply=call(self.meter,generate,active,state["model"],messages,instruction,
                                images if state["step"]==1 else (),
                                self.preview if s.get("stream") and not test else None)
                     self.check()

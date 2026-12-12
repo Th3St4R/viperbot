@@ -51,10 +51,12 @@ class Runtime:
             if p["uid"]!=uid:
                 raise Error("سرویس عوض شده. زمان‌بندی را دوباره تنظیم کن.")
             reply=call(self.bot.meter,generate,p,model,[{"role":"user","content":text}],
-                       "Answer briefly in the user's language. No web, chat history or live data.",240)
+                       "Answer briefly in the user's language. No web, chat history or live data.")
         except Exception as exc:
             reply=str(exc) if isinstance(exc,Error) else "اجرای زمان‌بندی ممکن نشد."
-        request(self.bot.api+"sendMessage",{"chat_id":self.owner,"text":"⏰ "+reply[:1800]})
+        from bot import chunks
+        for part in chunks("⏰ "+reply):
+            request(self.bot.api+"sendMessage",{"chat_id":self.owner,"text":part})
 
     def dispatch(self,msg):
         if not msg or msg.get("sender_chat") or msg.get("from",{}).get("is_bot"):

@@ -68,33 +68,45 @@ class Workflows(unittest.TestCase):
             self.msg(text)
         self.generate.assert_not_called()
 
-    def test_zero_budget(self):
-        self.msg(panel.LIMIT)
-        self.msg("0 0")
-        with self.assertRaises(Error):
-            self.msg("hello")
-        self.generate.assert_not_called()
+    def test_legacy_limits_ignored(self):
+        self.b.meter.set("limits",[0,0])
+        self.msg("question")
+        self.generate.assert_called_once()
+        self.assertNotIn(" از ",self.b.meter.report())
 
-    def test_atomic_limit(self):
+    def test_concurrent_reporting(self):
         meter=self.b.meter
-        meter.set("limits",[1000,1000])
-        def reserve(i):
-            try:
-                meter.reserve("x",100,500)
-                return 1
-            except Error:
-                return 0
+        def record(i):
+            usage.call(meter,lambda *a:"ok",{"uid":"alpha"},"model",[],"hi")
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
-            self.assertEqual(sum(pool.map(reserve,range(8))),1)
+            list(pool.map(record,range(8)))
+        with meter.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM calls").fetchone()[0],8)
+
+    def test_skip_redundant_text(self):
+        self.msg("مرسی!")
+        self.generate.assert_not_called()
+        self.msg("question")
+        self.msg("ادامه",reply_to_message={"text":"جواب"})
+        self.assertEqual(str(self.generate.call_args.args[2]).count("جواب"),1)
+
+    def test_long_answer(self):
+        reply="متن " * 2200 + "پایان"
+        self.generate.return_value=reply
+        with patch("bot.time.sleep"):
+            self.msg("توضیح کامل بده")
+        self.assertEqual("".join(c.args[1]["text"] for c in self.send.call_args_list),reply)
+        self.assertTrue(self.b.state["history"][-1]["content"].endswith("پایان"))
+        self.assertLessEqual(sum(len(m["content"]) for m in self.b.state["history"]),3600)
 
     def test_short_default(self):
         self.msg("برام متن بنویس")
         p,_,messages,rules=self.generate.call_args.args
-        self.assertEqual(p["limit"],240)
+        self.assertNotIn("limit",p)
         self.assertNotIn("patch(path",rules)
         self.assertIn("short",rules)
         self.msg(panel.LONG)
-        self.assertEqual(self.generate.call_args.args[0]["limit"],800)
+        self.assertNotIn("limit",self.generate.call_args.args[0])
 
     def test_usage(self):
         def answer(p,*args):
@@ -202,7 +214,7 @@ class Formats(unittest.TestCase):
         for kind in ("gemini","claude","chat","responses"):
             body={"contents":[{"parts":[]}],"messages":[{"content":"hi"}]}
             wire.augment(kind,body,dict(base="https://example.com",limit=240,images=["fake"]))
-            self.assertIn("240",str(body))
+            self.assertNotIn("240",str(body))
             self.assertIn("fake",str(body))
 
 
@@ -231,12 +243,13 @@ class Integration(unittest.TestCase):
                 base=Path(self.enterContext(tempfile.TemporaryDirectory()))
                 meter=usage.Meter(base/"usage")
                 messages=[dict(role="user",content="hello")]
-                self.assertEqual(usage.call(meter,generate,profile,"example",messages,"brief",240),"ok")
+                self.assertEqual(usage.call(meter,generate,profile,"example",messages,"brief"),"ok")
                 self.assertIn("امروز 14 ",meter.report())
                 parts=[]
-                self.assertEqual(usage.call(meter,generate,profile,"example",messages,"brief",240,stream=parts.append),"hi")
+                self.assertEqual(usage.call(meter,generate,profile,"example",messages,"brief",stream=parts.append),"hi")
                 self.assertEqual(parts,["hi"])
-                self.assertEqual(received[0]["max_tokens"],240)
+                for payload in received:
+                    self.assertNotIn("max_tokens",payload)
             finally:
                 server.shutdown()
                 thread.join()

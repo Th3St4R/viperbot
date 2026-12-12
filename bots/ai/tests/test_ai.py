@@ -29,6 +29,10 @@ class Adapters(unittest.TestCase):
                                  [{"role": "user", "content": "hi"}], "brief"), "ok")
                 url, body, headers = req.call_args.args
                 self.assertEqual(url, api.DEFAULTS[kind] + path)
+                self.assertNotIn("max_output_tokens",body)
+                self.assertNotIn("max_completion_tokens",body)
+                self.assertNotIn("maxOutputTokens",body.get("generationConfig",{}))
+                self.assertEqual(body.get("max_tokens"),4096 if kind=="claude" else None)
                 self.assertIn(field, body)
                 self.assertIn(header, headers)
                 self.assertIn("brief", str(body))

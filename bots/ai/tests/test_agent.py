@@ -79,6 +79,12 @@ class Assistant(unittest.TestCase):
         self.generate.return_value = action("read")
         with self.assertRaises(Error):
             self.msg("loop")
+        self.assertEqual(self.generate.call_count, 2)
+
+    def test_distinct_action_limit(self):
+        self.generate.side_effect = [action("read", start=i) for i in range(6)]
+        with self.assertRaises(Error):
+            self.msg("loop")
         self.assertEqual(self.generate.call_count, 6)
 
     def test_no_execution_or_unsafe_names(self):
