@@ -27,14 +27,15 @@ done
 [[ -r /dev/tty ]] || fail 'An interactive terminal is required.'
 exec 3</dev/tty
 printf '\n=========================================\n  VIPER CLOUD MANAGER | Automatic setup\n=========================================\n'
+printf '%s\n' 'Tokens are visible while typing. Use a private terminal.'
 while :; do
-  read -r -s -p 'Telegram bot token (BotFather): ' TG <&3; printf '\n'
+  read -r -p 'Telegram bot token (BotFather): ' TG <&3
   [[ $TG =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] && break
   printf 'Invalid token format. Try again.\n'
 done
 if declare -F check_bot_identity >/dev/null; then check_bot_identity "$TG" "$CONF/bot.env" || exit 1; fi
 while :; do
-  read -r -s -p 'Cloudflare API token (Zone Read + DNS Edit): ' CF <&3; printf '\n'
+  read -r -p 'Cloudflare API token (Zone Read + DNS Edit): ' CF <&3
   [[ $CF =~ ^[A-Za-z0-9_-]+$ ]] && break
   printf 'Invalid token format. Try again.\n'
 done

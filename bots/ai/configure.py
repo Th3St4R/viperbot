@@ -1,5 +1,4 @@
 """Run by the manager as root. The service can only read this file."""
-import getpass
 import json
 import os
 import re
@@ -24,7 +23,7 @@ def write(path, content):
 
 
 def telegram():
-    token = getpass.getpass("Telegram bot token: ").strip()
+    token = input("Telegram bot token (visible): ").strip()
     admin = input("Admin numeric ID: ").strip()
     if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token) or not re.fullmatch("[1-9][0-9]*", admin):
         raise ValueError
@@ -70,7 +69,7 @@ def configure(initial=False):
     base = base_url(kind, input(f"API base URL [{DEFAULTS[kind]}]: ").strip())
     model = model_id(kind, input("Default model ID: ").strip())
     print("Requests will go to", base)
-    key = getpass.getpass("AI API key (hidden): ").strip()
+    key = input("AI API key (visible): ").strip()
     if not re.fullmatch(r"[!-~]{1,2048}", key) and not (not key and kind in ("chat", "responses")):
         raise ValueError
     profiles[name] = dict(kind=kind, base=base, model=model, key=key, uid=secrets.token_hex(8))

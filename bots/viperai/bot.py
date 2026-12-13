@@ -1,7 +1,7 @@
 import secrets
 import store as commerce
 import bsc
-import os, sys, json, time, urllib.request, urllib.error, getpass, re, sqlite3
+import os, sys, json, time, urllib.request, urllib.error, re, sqlite3
 from pathlib import Path
 from store import Store, Fernet
 
@@ -20,7 +20,7 @@ def api(token, method, **payload):
 
 
 def configure(path):
-    token = getpass.getpass("Telegram bot token: ").strip()
+    token = input("Telegram bot token (visible): ").strip()
     owner = input("Owner Telegram ID: ").strip()
     if not re.fullmatch("[1-9][0-9]{0,15}", owner) or not re.fullmatch(
         "[0-9]+:[a-zA-Z0-9_-]+", token
