@@ -384,7 +384,7 @@ ui_init(){
 ui_rule(){ printf '%s%s%s\n' "$UI_GOLD" '  ==========================================================' "$UI_RESET"; }
 ui_header(){
   printf '\n'; ui_rule
-  printf '  %sVIPERTOOL%s  /  %s%s%s\n' "$UI_GOLD$UI_BOLD" "$UI_RESET" "$UI_BOLD$UI_TEXT" "$1" "$UI_RESET"
+  printf '  %sVIPERTOOL%s - %s%s%s\n' "$UI_GOLD$UI_BOLD" "$UI_RESET" "$UI_BOLD$UI_TEXT" "$1" "$UI_RESET"
   printf '  %s%s%s\n' "$UI_DIM" "$2" "$UI_RESET"
   ui_rule
 }
@@ -440,7 +440,7 @@ render_main_menu(){
     width=15
     rule='--------------------------------------'
   fi
-  printf '\n  %sVIPERTOOL%s  /  %sCONTROL CENTER%s\n' "$UI_GOLD$UI_BOLD" "$UI_RESET" "$UI_TEXT$UI_BOLD" "$UI_RESET"
+  printf '\n  %sVIPERTOOL%s - %sCONTROL CENTER%s\n' "$UI_GOLD$UI_BOLD" "$UI_RESET" "$UI_TEXT$UI_BOLD" "$UI_RESET"
   printf '  %sRunning %s/%s   |   Extra instances %s%s\n' "$UI_DIM" "$running" "$total" "$extra" "$UI_RESET"
   printf '  %s%s%s\n' "$UI_GOLD" "$rule" "$UI_RESET"
   printf '       %s%-*s %s%s\n' "$UI_GOLD$UI_BOLD" "$width" SERVICE STATUS "$UI_RESET"
@@ -463,21 +463,21 @@ render_bot_menu(){
   raw=$(status_line)
   ui_header "$svc" "Service management"
   printf '  Status: %s\n' "$(ui_state "$raw")"
-  ui_section '01 / INSTALL & UPDATE'
-  ui_item 1 'Install / restore'
+  ui_section '01 - INSTALL & UPDATE'
+  ui_item 1 'Install - restore'
   ui_item 2 'Update bot'
-  ui_section '02 / SERVICE'
+  ui_section '02 - SERVICE'
   ui_item 3 'Start + enable auto-start'
   ui_item 4 'Stop'
   ui_item 5 'Restart'
   ui_item 6 'Detailed status'
   ui_item 7 'Recent logs'
-  ui_section '03 / SETTINGS & MAINTENANCE'
+  ui_section '03 - SETTINGS & MAINTENANCE'
   ui_item 8 'Change configuration'
   ui_item 9 'Backup data + configuration'
   ui_item 10 'Uninstall (keep data)'
-  ui_item 11 'Repair / recover service'
-  if [[ "$folder" == ai ]]; then ui_item 12 'AI providers / API keys'; fi
+  ui_item 11 'Repair - recover service'
+  if [[ "$folder" == ai ]]; then ui_item 12 'AI providers - API keys'; fi
   printf '\n'; ui_item 0 'Back to control center'; ui_rule
 }
 # END MANAGER UI
@@ -602,7 +602,7 @@ bot_menu(){
     render_bot_menu
     read -r -p '  Select option > ' action <&3 || return
     if [[ "$action" =~ ^([2-9]|10|11|12)$ ]] && ! installed; then
-      echo 'Install / restore this bot first (option 1).'; pause_menu; continue
+      echo 'Install - restore this bot first (option 1).'; pause_menu; continue
     fi
     case "$action" in
       1) install_bot || echo 'Install failed; inspect output.'; pause_menu;;
@@ -638,9 +638,9 @@ fi
 monitor_menu(){
   local action
   while true; do
-    ui_header 'VIPER MONITOR' 'Viper Ping  /  @viperping'
+    ui_header 'VIPER MONITOR' 'Viper Ping - @viperping'
     printf '  Status: %s\n' "$(ui_state "$(monitor_status)")"
-    ui_item 1 'Install / upgrade (HTTPS + Caddy)'
+    ui_item 1 'Install - upgrade (HTTPS + Caddy)'
     ui_item 2 'Open local monitor manager'
     ui_item 3 'Check dashboard and Telegram services'
     ui_item 4 'Dashboard URL'
