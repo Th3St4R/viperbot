@@ -58,7 +58,12 @@ class Tests(unittest.TestCase):
             self.act(2, "yes:2")
             with self.assertRaises(ValueError):
                 self.act(2, "card:1:150:1")
-            self.act(1, "yes:2")
+            self.act(
+                1,
+                self.act(1, "kyc:2")[0][1]["reply_markup"]["inline_keyboard"][0][0][
+                    "callback_data"
+                ],
+            )
             self.act(2, "card:1:150:1")
             oid = self.s.one("select id from orders")[0]
             self.act(2, photo="proof")

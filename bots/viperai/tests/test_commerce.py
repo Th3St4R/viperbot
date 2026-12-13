@@ -200,7 +200,12 @@ class Shop(unittest.TestCase):
         with patch.dict(os.environ, BANK_CARD="test", TOMAN_RATE="100"):
             self.act(2, "identity")
             self.act(2, photo="id")
-            self.act(1, "yes:2")
+            self.act(
+                1,
+                self.act(1, "kyc:2")[0][1]["reply_markup"]["inline_keyboard"][0][0][
+                    "callback_data"
+                ],
+            )
             self.act(2, "topup")
             self.act(2, pick(self.act(2, text="۱٫۵۰"), "pay:card:"))
             oid = self.s.one("select id from orders")[0]
