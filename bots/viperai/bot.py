@@ -48,6 +48,89 @@ def button(label, data, style="primary"):
     return dict(text=label, callback_data=data, style=style)
 
 
+def units(text):
+    """Telegram reports entity offsets in UTF-16 code units."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def rich_fields(msg, split=False):
+    raw = msg.get("text", "")
+    fields = []
+    pos = 0
+    for part in raw.split("|", 3) if split else [raw]:
+        value = part.strip()
+        start = pos + units(part) - units(part.lstrip())
+        pos += units(part) + 1
+        icons = []
+        for entity in msg.get("entities", []):
+            if entity.get("type") != "custom_emoji" or not entity.get("custom_emoji_id"):
+                continue
+            offset = entity["offset"] - start
+            if 0 <= offset < offset + entity["length"] <= units(value):
+                icons.append(dict(entity, offset=offset))
+        fields.append((value, icons))
+    return fields
+
+
+def shift_icons(icons, prefix):
+    start = units(prefix)
+    return [dict(e, offset=e["offset"] + start) for e in icons]
+
+
+def rich_button(label, data, icons):
+    if not icons:
+        return button(label, data)
+    icon = icons[0]
+    start = icon["offset"] * 2
+    end = start + icon["length"] * 2
+    raw = label.encode("utf-16-le")
+    plain = (raw[:start] + raw[end:]).decode("utf-16-le").strip()
+    return dict(button(plain or "•", data), icon_custom_emoji_id=icon["custom_emoji_id"])
+
+
+def emoji_key(field, value):
+    return "custom:" + field + ":" + str(value)
+
+
+def get_icons(db, field, value):
+    return json.loads(db.setting(emoji_key(field, value), "[]"))
+
+
+def set_icons(db, field, value, icons):
+    db.save(emoji_key(field, value), json.dumps(icons))
+
+
+def category_icons(db, path, separator=" › "):
+    result = []
+    for i, part in enumerate(path):
+        prefix = separator.join(path[:i]) + separator if i else ""
+        result.extend(shift_icons(get_icons(db, "category", "/".join(path[:i+1])), prefix))
+    return result
+
+
+def product_fields(db, product, prefix="", separator=" › ", details=False):
+    parts = product["category"].split("/")
+    title = separator.join(parts)
+    icons = shift_icons(category_icons(db, parts, separator), prefix)
+    before = prefix + title + " › "
+    icons.extend(shift_icons(get_icons(db, "name", product["id"]), before))
+    body = before + product["name"]
+    if details:
+        body += "\n\n"
+        icons.extend(shift_icons(get_icons(db, "details", product["id"]), body))
+        body += product["details"]
+    return body, icons
+
+
+def plain_fallback(payload):
+    changed = bool(payload.pop("entities", None))
+    for row in payload.get("reply_markup", {}).get("inline_keyboard", []):
+        for btn in row:
+            if btn.pop("icon_custom_emoji_id", None):
+                changed = True
+    return changed
+
+
 class Bot:
     def __init__(self, db, admin):
         self.s = db
@@ -108,13 +191,15 @@ class Bot:
         back = button(t("بازگشت", "Back"), "home")
         panel = button("⚙️ مدیریت", "admin")
 
-        def send(body, rows=None, target=uid, private=False):
+        def send(body, rows=None, target=uid, private=False, icons=None):
             data = dict(
                 chat_id=target,
                 text=body,
                 protect_content=private,
                 link_preview_options={"is_disabled": True},
             )
+            if icons:
+                data["entities"] = icons
             if rows is None:
                 rows = [[home]]
             if rows:
@@ -199,23 +284,66 @@ class Bot:
                     s.run("update tickets set reply=? where id=?", text[:2000], arg)
                     send(f"🎫 #{arg}\n" + text[:2000], target=ticket["uid"])
                     return send("پاسخ ثبت شد", [[panel]])
-                if task == "create":
-                    cat, name, price, details = map(str.strip, text.split("|", 3))
-                    if not (
-                        0 < len(cat) <= 30
-                        and 0 < len(name) <= 45
-                        and all(x.strip() for x in cat.split("/"))
-                        and 0 < int(price) <= 100000000
-                        and len(details) <= 1000
-                    ):
-                        raise ValueError
+                if task in ("create", "newcat", "newprice", "newdetails"):
+                    draft_key = f"product-draft:{uid}"
+                    if task == "create":
+                        fields = rich_fields(msg, split=True)
+                        if len(fields) < 2:
+                            return ask("create", "ایموجی یا دسته و نام را با | جدا کنید.\nمثال\n🤖 | ChatGPT Plus")
+                        cat, name = fields[:2]
+                        if not 0 < len(name[0]) <= 45:
+                            return ask("create", "نام محصول باید بین ۱ تا ۴۵ حرف باشد. دوباره بفرستید.")
+                        if len(fields) == 2 and cat[1] and sum(e["length"] for e in cat[1]) == units(cat[0]):
+                            # A standalone custom emoji in the two-field shortcut is the product icon.
+                            name = (cat[0] + " " + name[0], cat[1] + shift_icons(name[1], cat[0] + " "))
+                            if len(name[0]) > 45:
+                                return ask("create", "نام را همراه ایموجی حداکثر در ۴۵ حرف بفرستید.")
+                            s.save(draft_key, json.dumps({"name": name}))
+                            return ask("newcat", "نام دسته را بفرستید. مثال\nهوش مصنوعی/ChatGPT")
+                        draft = {"category": cat, "name": name}
+                        if len(fields) >= 3:
+                            draft["price"] = fields[2][0]
+                        if len(fields) == 4:
+                            draft["details"] = fields[3]
+                    else:
+                        draft = json.loads(s.setting(draft_key, "{}"))
+                        if "name" not in draft:
+                            return ask("create", "دسته | نام محصول")
+                        if task == "newcat":
+                            draft["category"] = rich_fields(msg)[0]
+                        elif task == "newprice":
+                            draft["price"] = text
+                        else:
+                            draft["details"] = rich_fields(msg)[0] if text != "-" else ("", [])
+                    cat, cat_icons = draft["category"]
+                    name, name_icons = draft["name"]
+                    if not 0 < len(cat) <= 30 or not all(v.strip() for v in cat.split("/")):
+                        return ask(step, "دسته باید بین ۱ تا ۳۰ حرف باشد. ورودی را دوباره بفرستید.")
+                    if s.one("select 1 from product where category=? and name=?", cat, name):
+                        return ask("create", "این محصول قبلاً ثبت شده. از انبار ویرایش کنید یا دسته | نام جدید بفرستید.")
+                    price = draft.get("price", "")
+                    if not price.isdecimal() or len(price) > 9 or not 1 <= int(price) <= 100000000:
+                        s.save(draft_key, json.dumps(draft))
+                        return ask("newprice", "قیمت را به سنت دلار بفرستید. مثلاً برای ۱۵ دلار عدد ۱۵۰۰ را بزنید.")
+                    if "details" not in draft or len(draft["details"][0]) > 1000:
+                        s.save(draft_key, json.dumps(draft))
+                        return ask("newdetails", "توضیحات و ضمانت را تا ۱۰۰۰ حرف بفرستید. برای رد کردن - بفرستید.")
+                    details, detail_icons = draft["details"]
                     pid = s.run(
                         "insert into product(category,name,price,details) values(?,?,?,?)",
-                        cat,
-                        name,
-                        int(price),
-                        details,
+                        cat, name, int(price), details,
                     ).lastrowid
+                    parts = cat.split("/")
+                    start = 0
+                    for i, part in enumerate(parts):
+                        icons = [dict(e, offset=e["offset"]-start) for e in cat_icons
+                                 if start <= e["offset"] < start + units(part)]
+                        if icons:
+                            set_icons(s, "category", "/".join(parts[:i+1]), icons)
+                        start += units(part) + 1
+                    set_icons(s, "name", pid, name_icons)
+                    set_icons(s, "details", pid, detail_icons)
+                    s.run("delete from settings where k=?", draft_key)
                     action = f"manage:{pid}"
                 elif task in ("load", "price"):
                     p = s.one("select * from product where id=?", int(arg))
@@ -241,18 +369,22 @@ class Bot:
                             if task == "load"
                             else f"🏷 کاهش قیمت! ${p['price']/100:.2f} → (−{(1-nowprice/p['price'])*100:.1f}%)"
                         )
+                        heading, icons = product_fields(s, p, note + "\n")
                         for w in s.run(
                             "select uid from watch where pid=? union select uid from members where news=1",
                             arg,
                         ):
                             send(
-                                f"{note}\n{p['category']} › {p['name']} · ${nowprice/100:.2f} · 📦 {s.available(arg)}",
+                                f"{heading} · ${nowprice/100:.2f} · 📦 {s.available(arg)}",
                                 [[button("🛍 خرید", f"p:{arg}")]],
-                                w[0],
+                                w[0], icons=icons,
                             )
                     action = "manage:" + arg
                 elif task == "welcome":
-                    s.save("welcome", text[:2000])
+                    if len(text) > 2000:
+                        return ask(step, "متن شروع حداکثر ۲۰۰۰ حرف است.")
+                    s.save("welcome", text)
+                    set_icons(s, "welcome", "fa", rich_fields(msg)[0][1])
                     action = "home"
         key, _, arg = action.partition(":")
 
@@ -519,6 +651,7 @@ class Bot:
             return send(
                 body,
                 rows + [[button(t("بازگشت", "Back"), f"p:{pid}" if pid else "wallet")]],
+                icons=shift_icons(get_icons(s, "name", pid), t("روش پرداخت را انتخاب کنید", "Select payment") + "\n📦 ") if pid else None,
             )
 
         if key == "qty":
@@ -837,6 +970,10 @@ class Bot:
                     if not r:
                         raise ValueError
                     current = r[int(key == "details")]
+                    icons = get_icons(s, "name" if key == "rename" else "details", arg)
+                    s.run("update users set step=? where uid=?", action, uid)
+                    return send("فعلی · " + current + "\n" + prompts[key] + " (با ایموجی دلخواه)",
+                                [[back]], icons=shift_icons(icons, "فعلی · "))
                 return ask(
                     action,
                     ("فعلی · " + current + "\n" if current else "") + prompts[key],
@@ -889,6 +1026,10 @@ class Bot:
                         raise ValueError
                     s.save(step, json.dumps(sorted(pairs)))
                 elif k in ("rename", "details"):
+                    limit = 45 if k == "rename" else 1000
+                    if len(text) > limit:
+                        return ask(step, f"حداکثر {limit} حرف مجاز است.")
+                    set_icons(s, "name" if k == "rename" else "details", a, rich_fields(msg)[0][1])
                     s.run(
                         (
                             "update product set name=? where id=?"
@@ -901,15 +1042,11 @@ class Bot:
                 elif k == "label":
                     if a not in labels:
                         raise ValueError
-                    s.save(step, labels[a] if text == "-" else text[:45])
-                    icon = next(
-                        (
-                            x.get("custom_emoji_id", "")
-                            for x in msg.get("entities", [])
-                            if x["type"] == "custom_emoji"
-                        ),
-                        "",
-                    )
+                    if len(text) > 45:
+                        return ask(step, "عنوان دکمه حداکثر ۴۵ حرف است.")
+                    label = rich_button(text, a, rich_fields(msg)[0][1])
+                    s.save(step, labels[a] if text == "-" else label["text"])
+                    icon = label.get("icon_custom_emoji_id", "")
                     s.save("icon:" + a, icon)
                 elif k in ("lookup", "replace"):
                     oid = text.lstrip("#")
@@ -1033,11 +1170,13 @@ class Bot:
             if key == "create":
                 return ask(
                     key,
-                    "دسته | نام محصول | قیمت به سنت دلار | توضیحات\nمثال\nGemini | Plus | 150 | اشتراک شش‌ماهه",
+                    "ایموجی پرمیوم را از کیبورد تلگرام انتخاب کنید.\nایموجی | نام محصول\nیا دسته | نام محصول\n\nثبت یک‌جا\nدسته | نام محصول | قیمت به سنت دلار | توضیحات\nمثال\nهوش مصنوعی | 🤖 ChatGPT Plus | 1500 | ضمانت یک ماهه",
                 )
             if key == "inventory":
                 rows = [
-                    [button(f"{p['category']} · {p['name']}", f"manage:{p['id']}")]
+                    [rich_button(f"{p['category']} · {p['name']}", f"manage:{p['id']}",
+                                 shift_icons(get_icons(s, "name", p["id"]), p["category"]+" · ")
+                                 or category_icons(s, p["category"].split("/"), "/"))]
                     for p in s.run("select * from product order by id desc")
                 ]
                 return send("📦 انبار", page(rows, "inventory", arg, [[panel]]))
@@ -1087,8 +1226,9 @@ class Bot:
                 p = s.one("select * from product where id=?", arg)
                 if not p:
                     raise ValueError
+                preview, icons = product_fields(s, p, f"#{arg} · ", details=True)
                 return send(
-                    f"#{arg} · {p['category']} › {p['name']} · ${p['price']/100:.2f} · موجودی {s.available(arg)}",
+                    preview + f"\n💵 ${p['price']/100:.2f} · موجودی {s.available(arg)}",
                     [
                         [
                             button("افزودن موجودی", "load:" + arg),
@@ -1114,6 +1254,7 @@ class Bot:
                         ],
                         [panel],
                     ],
+                    icons=icons,
                 )
 
         if key in ("shop", "cat", "browse"):
@@ -1140,9 +1281,10 @@ class Bot:
                     label = f"{p['name']} — ${p['price']/100:.2f}"
                     if not s.available(p["id"]):
                         label += t(" | ناموجود", " | Sold out")
-                    rows.append([button(label, f"p:{p['id']}")])
+                    rows.append([rich_button(label, f"p:{p['id']}", get_icons(s, "name", p["id"]))])
             buttons = [
-                button(name, f"browse:{i}:{len(path)+1}:0") for name, i in nodes.items()
+                rich_button(name, f"browse:{i}:{len(path)+1}:0",
+                            get_icons(s, "category", "/".join(path + [name]))) for name, i in nodes.items()
             ]
             rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)] + rows
             route = f"browse:{anchor}:{len(path)}" if path else "shop"
@@ -1165,12 +1307,13 @@ class Bot:
                         ],
                     ],
                 ),
+                icons=category_icons(s, path),
             )
         if key == "search":
             return ask(key, t("نام محصول را بنویسید", "Product name"))
         if not action and step == "search":
             rows = [
-                [button(p["name"], f"p:{p['id']}")]
+                [rich_button(p["name"], f"p:{p['id']}", get_icons(s, "name", p["id"]))]
                 for p in s.run("select * from product where active")
                 if text.casefold() in (p["category"] + " " + p["name"]).casefold()
             ]
@@ -1196,8 +1339,9 @@ class Bot:
                 f"\n🛍 {n}+ · {money(c)}"
                 for n, c in json.loads(s.setting("tiers:" + arg, "[]"))
             )
+            title, icons = product_fields(s, p, details=True)
             body = (
-                f"{p['category'].replace('/',' › ')} › {p['name']}\n\n{p['details']}\n\n🔥 "
+                title + "\n\n🔥 "
                 + t("تعداد فروش", "Sold")
                 + f" · {sold}\n📦 "
                 + t("موجودی", "Stock")
@@ -1230,7 +1374,7 @@ class Bot:
                 ],
                 [button(t("بازگشت", "Back"), "cat:" + arg), home],
             ]
-            return send(body, rows)
+            return send(body, rows, icons=icons)
         if key == "support":
             s.run("update users set step='ticket' where uid=?", uid)
             return send(
@@ -1458,6 +1602,7 @@ class Bot:
                 "🛍 viperai\nChoose an option below 👇\n@viperping",
             ),
             rows,
+            icons=None if en else get_icons(s, "welcome", "fa"),
         )
 
 
@@ -1542,14 +1687,7 @@ def main():
                     print("Telegram rejected message", error.code)
                     if error.code == 400 and job["method"] == "sendMessage":
                         payload = json.loads(db.box.decrypt(job["payload"]))
-                        changed = False
-                        for row in payload.get("reply_markup", {}).get(
-                            "inline_keyboard", []
-                        ):
-                            for btn in row:
-                                if btn.pop("icon_custom_emoji_id", None):
-                                    changed = True
-                        if changed:
+                        if plain_fallback(payload):
                             with db.db:
                                 db.run(
                                     "update queue set payload=? where id=?",
