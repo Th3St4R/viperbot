@@ -23,7 +23,7 @@ for expected in '4  Viper AI Store' 'CONTROL CENTER' 'Running 1/2' 'Cloud Manage
   [[ "$output" == *"$expected"* ]] || { printf 'Missing %s\n' "$expected"; exit 1; }
 done
 [[ "$output" != *$'\033'* ]]
-for removed in 'YOUR BOTS' 'QUICK ACTIONS' '03 / MANAGER' 'Install Cloud Manager + Exchange'; do
+for removed in 'YOUR BOTS' 'QUICK ACTIONS' '03 - MANAGER' 'Install Cloud Manager + Exchange'; do
   [[ "$output" != *"$removed"* ]] || { printf 'Obsolete menu entry: %s\n' "$removed"; exit 1; }
 done
 # Verify all five service rows align, including on narrow terminals.
@@ -48,13 +48,15 @@ grep -Fq '9) if source_tree' install.sh
 grep -Fq 'bash "$TMP/repo/viper-monitor/install.sh"' install.sh
 choose 3
 output=$(render_bot_menu)
-[[ "$output" == *'12  AI providers / API keys'* ]]
+[[ "$output" == *'12  AI providers - API keys'* ]]
 choose 2
 output=$(render_bot_menu)
-[[ "$output" == *' 2  Update bot'* && "$output" != *'AI providers / API keys'* ]]
+[[ "$output" == *' 2  Update bot'* && "$output" != *'AI providers - API keys'* ]]
+[[ "$output" != *" / "* ]]
+[[ "$output" == *"1  Install - restore"*'11  Repair - recover service'* ]]
 # Verify visible numbers are sequential without changing action IDs.
 [[ $(printf '%s\n' "$output" | awk '/^ +[0-9]+ +[A-Za-z]/{print $1}' | paste -sd, -) == '1,2,3,4,5,6,7,8,9,10,11,0' ]]
-[[ "$output" == *'01 / INSTALL & UPDATE'*'02 / SERVICE'*'03 / SETTINGS & MAINTENANCE'* ]]
+[[ "$output" == *'01 - INSTALL & UPDATE'*'02 - SERVICE'*'03 - SETTINGS & MAINTENANCE'* ]]
 [[ "$output" != *$'\033'* ]]
 grep -Fq '10) uninstall_bot' install.sh
 grep -Fq '11) repair_bot' install.sh

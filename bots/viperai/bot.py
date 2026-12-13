@@ -12,7 +12,12 @@ def api(token, method, **payload):
         json.dumps(payload).encode(),
         {"Content-Type": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=45) as r:
+    timeout = (
+        45
+        if method == "getUpdates"
+        else 4 if method in ("answerPreCheckoutQuery", "answerCallbackQuery") else 8
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         result = json.load(r)
         if not result.get("ok"):
             raise ValueError
@@ -45,17 +50,35 @@ def configure(path):
 
 
 def button(label, data, style="primary"):
-    return dict(text=label, callback_data=data, style=style)
+    icons = getattr(label, "icons", [])
+    result = (
+        rich_button(str(label), data, icons)
+        if icons
+        else dict(text=str(label), callback_data=data)
+    )
+    chosen = getattr(label, "style", "") or style
+    if chosen == "default":
+        result.pop("style", None)
+    else:
+        result["style"] = chosen
+    return result
 
 
 PRICE_HINT = "قیمت را به دلار وارد کنید. مثال: 15، 15.1 یا 15.01"
-COLORS = {"primary": "🔵 آبی", "success": "🟢 سبز", "danger": "🔴 قرمز",
-          "default": "پیش‌فرض تلگرام", "reset": "بازنشانی"}
+COLORS = {
+    "primary": "🔵 آبی",
+    "success": "🟢 سبز",
+    "danger": "🔴 قرمز",
+    "default": "پیش‌فرض تلگرام",
+    "reset": "بازنشانی",
+}
 
 
 def dollars(value, allow_zero=False):
     """Parse USD at the input boundary only. Ledger amounts remain integers."""
-    match = re.fullmatch(r"\s*\$?\s*(\d{1,7})(?:[.٫](\d{1,2}))?\s*(?:دلار|USD)?\s*", value, re.I)
+    match = re.fullmatch(
+        r"\s*\$?\s*(\d{1,7})(?:[.٫](\d{1,2}))?\s*(?:دلار|USD)?\s*", value, re.I
+    )
     if not match:
         raise ValueError
     cents = int(match[1]) * 100 + int((match[2] or "").ljust(2, "0"))
@@ -101,7 +124,9 @@ def rich_fields(msg, split=False):
         pos += units(part) + 1
         icons = []
         for entity in msg.get("entities", []):
-            if entity.get("type") != "custom_emoji" or not entity.get("custom_emoji_id"):
+            if entity.get("type") != "custom_emoji" or not entity.get(
+                "custom_emoji_id"
+            ):
                 continue
             offset = entity["offset"] - start
             if 0 <= offset < offset + entity["length"] <= units(value):
@@ -123,7 +148,9 @@ def rich_button(label, data, icons):
     end = start + icon["length"] * 2
     raw = label.encode("utf-16-le")
     plain = (raw[:start] + raw[end:]).decode("utf-16-le").strip()
-    return dict(button(plain or "•", data), icon_custom_emoji_id=icon["custom_emoji_id"])
+    return dict(
+        button(plain or "•", data), icon_custom_emoji_id=icon["custom_emoji_id"]
+    )
 
 
 def emoji_key(field, value):
@@ -142,7 +169,9 @@ def category_icons(db, path, separator=" › "):
     result = []
     for i, part in enumerate(path):
         prefix = separator.join(path[:i]) + separator if i else ""
-        result.extend(shift_icons(get_icons(db, "category", "/".join(path[:i+1])), prefix))
+        result.extend(
+            shift_icons(get_icons(db, "category", "/".join(path[: i + 1])), prefix)
+        )
     return result
 
 
@@ -167,6 +196,486 @@ def plain_fallback(payload):
             if btn.pop("icon_custom_emoji_id", None):
                 changed = True
     return changed
+
+
+# Keep Telegram entity offsets when a translated caption is joined to dynamic text.
+class Caption(str):
+    def __new__(cls, text, icons=(), style=""):
+        obj = super().__new__(cls, text)
+        obj.icons, obj.style = list(icons), style
+        return obj
+
+    def __add__(self, other):
+        return Caption(
+            str(self) + str(other),
+            self.icons + shift_icons(getattr(other, "icons", []), self),
+            self.style or getattr(other, "style", ""),
+        )
+
+    def __radd__(self, other):
+        return Caption(other) + self
+
+
+GROUPS = {
+    "main": "خانه و زبان",
+    "shop": "فروشگاه و جستجو",
+    "pay": "خرید و پرداخت",
+    "wallet": "کیف پول و پروفایل",
+    "orders": "سفارش و تحویل",
+    "help": "پشتیبانی",
+    "alerts": "اعلان‌ها",
+    "bank": "بررسی پرداخت",
+    "admin": "پنل مدیریت",
+    "stock": "مدیریت محصول",
+    "nav": "مسیریابی و خطاها",
+}
+HOME_IDS = {"shop", "wallet", "profile", "orders", "support", "lang"}
+
+
+def variables(body):
+    return sorted(re.findall(r"\{[a-z_]+\}", body))
+
+
+def interpolate(template, fields):
+    # No eval, attribute access or recursive substitution of customer input.
+    out = Caption("")
+    index = offset = 0
+    for match in re.finditer(r"\{([a-z_]+)\}", template):
+        part = template[index : match.start()]
+        end = offset + units(part)
+        out += Caption(
+            part,
+            [
+                dict(e, offset=e["offset"] - offset)
+                for e in template.icons
+                if offset <= e["offset"] < end
+            ],
+        )
+        out += fields[match[1]]
+        index = match.end()
+        offset = end + units(match[0])
+    out += Caption(
+        template[index:],
+        [
+            dict(e, offset=e["offset"] - offset)
+            for e in template.icons
+            if e["offset"] >= offset
+        ],
+    )
+    out.style = template.style
+    return out
+
+
+class StoreUI:
+    def __init__(self, db, en=False):
+        self.db = db
+        self.lang = "en" if en else "fa"
+
+    def key(self, item):
+        return "ui:" + self.lang + ":" + item
+
+    def current(self, item):
+        group, kind, fa, en, style = commerce.UI_ITEMS[item]
+        value = en if self.lang == "en" else fa
+        icons = []
+        if item == "welcome" and self.lang == "fa":
+            value = self.db.setting("welcome", fa)
+            icons = get_icons(self.db, "welcome", "fa")
+        if item in HOME_IDS:
+            style = self.db.setting("color:" + item) or style
+            if self.lang == "fa":
+                value = self.db.setting("label:" + item, fa)
+        data = json.loads(self.db.setting(self.key(item), "{}"))
+        if item in HOME_IDS and self.lang == "fa" and "text" not in data:
+            icon = self.db.setting("icon:" + item)
+            if icon:
+                value = "⭐ " + value
+                icons = [
+                    dict(type="custom_emoji", offset=0, length=1, custom_emoji_id=icon)
+                ]
+        return Caption(
+            data.get("text", value), data.get("icons", icons), data.get("style", style)
+        )
+
+    def __call__(self, item, **fields):
+        value = self.current(item)
+        if fields:
+            return interpolate(value, fields)
+        return value
+
+    def save(self, item, text=None, icons=None, style=None):
+        data = json.loads(self.db.setting(self.key(item), "{}"))
+        if text is not None:
+            data.update(text=text, icons=icons)
+        if style:
+            data["style"] = style
+        self.db.save(self.key(item), json.dumps(data))
+
+    def reset(self, item):
+        self.db.run("delete from settings where k=?", self.key(item))
+        if item in HOME_IDS and self.lang == "en":
+            self.save(item, style=commerce.UI_ITEMS[item][4])
+        if self.lang == "fa":
+            if item == "welcome":
+                self.db.run(
+                    "delete from settings where k in ('welcome','custom:welcome:fa')"
+                )
+            if item in HOME_IDS:
+                for prefix in ("label:", "icon:", "color:"):
+                    self.db.run("delete from settings where k=?", prefix + item)
+
+
+def emoji_ranges(current):
+    # Custom emoji entities are authoritative; also list standard emoji clusters.
+    raw = current.encode("utf-16-le")
+    spans = []
+    for e in current.icons:
+        start = len(raw[: 2 * e["offset"]].decode("utf-16-le"))
+        end = len(raw[: 2 * (e["offset"] + e["length"])].decode("utf-16-le"))
+        spans.append((start, end))
+    emoji = r"[\U0001F000-\U0001FAFF\u2600-\u27bf\u2300-\u23ff\u2b00-\u2bff]\ufe0f?[\U0001F3FB-\U0001F3FF]?"
+    for m in re.finditer(
+        r"[\U0001F1E6-\U0001F1FF]{2}|[0-9#*]\ufe0f?\u20e3|"
+        + emoji
+        + "(?:\u200d"
+        + emoji
+        + ")*",
+        current,
+    ):
+        if not any(a < m.end() and b > m.start() for a, b in spans):
+            spans.append(m.span())
+    return sorted(spans)
+
+
+class ProductUI:
+    def __init__(self, db, field, pid):
+        self.db, self.field, self.pid = db, field, pid
+        self.original_key = "original:" + field + ":" + pid
+        if not db.setting(self.original_key):
+            value = self.current(None)
+            db.save(self.original_key, json.dumps([str(value), value.icons]))
+
+    def original(self):
+        return Caption(*json.loads(self.db.setting(self.original_key)))
+
+    def current(self, item):
+        row = self.db.one("select name,details from product where id=?", self.pid)
+        if not row:
+            raise ValueError
+        return Caption(row[self.field], get_icons(self.db, self.field, self.pid))
+
+    def save(self, item, text, icons):
+        sql = (
+            "update product set name=? where id=?"
+            if self.field == "name"
+            else "update product set details=? where id=?"
+        )
+        self.db.run(sql, text, self.pid)
+        set_icons(self.db, self.field, self.pid, icons)
+
+    def reset(self, item):
+        original = self.original()
+        self.save(item, str(original), original.icons)
+
+
+def editor(s, uid, action, step, msg, send, panel):
+    # Only called from the owner's private conversation.
+    key, _, arg = action.partition(":")
+    if not action and step.startswith("design"):
+        key, _, arg = step.partition(":")
+        if key == "designwrite":
+            key = "designinput"
+    if key == "design":
+        return send(
+            "🎨 شخصی‌سازی\nزبان متن و دکمه را انتخاب کنید.",
+            [
+                [button("فارسی", "designlang:fa"), button("English", "designlang:en")],
+                [button("📁 دسته‌ها و محصولات", "tree:0")],
+                [panel],
+            ],
+        )
+    lang, _, name = arg.partition(":")
+    if lang not in ("fa", "en"):
+        raise ValueError
+    ui = StoreUI(s, lang == "en")
+    root = button("بازگشت", "design")
+    if key == "designlang":
+        entries = [
+            button(label, f"designgroup:{lang}:{g}")
+            for g, label in GROUPS.items()
+            if any(v[0] == g for v in commerce.UI_ITEMS.values())
+        ]
+        return send(
+            "بخش موردنظر را انتخاب کنید · " + lang.upper(),
+            [entries[i : i + 2] for i in range(0, len(entries), 2)] + [[root]],
+        )
+    if key == "designgroup":
+        group, _, page = name.partition(":")
+        if group not in GROUPS:
+            raise ValueError
+        items = [(k, v) for k, v in commerce.UI_ITEMS.items() if v[0] == group]
+        n = max(0, int(page or 0))
+        rows = []
+        for item, (_, kind, fa, en, _) in items[n * 10 : n * 10 + 10]:
+            original = (en if lang == "en" else fa).strip().split("\n")[0]
+            title = commerce.UI_TITLES.get(item, original)
+            marker = "🔘" if kind == "b" else "📝"
+            rows.append([button(f"{marker} {title[:43]}", f"designitem:{lang}:{item}")])
+        nav = []
+        for i, caption in [(n - 1, "◀"), (n + 1, "▶")]:
+            if 0 <= i * 10 < len(items):
+                nav.append(button(caption, f"designgroup:{lang}:{group}:{i}"))
+        if nav:
+            rows.append(nav)
+        return send(
+            GROUPS[group] + " · " + lang.upper() + "\n📝 متن    🔘 دکمه و رنگ",
+            rows + [[button("بازگشت", "designlang:" + lang)]],
+        )
+    item, _, option = name.partition(":")
+    product = re.fullmatch(r"(name|details)([1-9][0-9]*)", item)
+    if product:
+        field, pid = product.groups()
+        ui = ProductUI(s, field, pid)
+        fa = en = ui.original()
+        group, kind = "stock", "t"
+        fields = []
+        back = button("بازگشت", "manage:" + pid)
+    else:
+        if item not in commerce.UI_ITEMS:
+            raise ValueError
+        group, kind, fa, en, _ = commerce.UI_ITEMS[item]
+        fields = variables(fa)
+        items = [k for k, v in commerce.UI_ITEMS.items() if v[0] == group]
+        back = button("بازگشت", f"designgroup:{lang}:{group}:{items.index(item)//10}")
+    current = ui.current(item)
+    ref = lang + ":" + item
+    cancel = button("انصراف", "designitem:" + ref)
+    draft_key = f"ui-draft:{uid}"
+    if key != "designsave":
+        s.run("delete from settings where k=?", draft_key)
+
+    def preview(value):
+        if kind == "b":
+            return send("پیش‌نمایش دکمه", [[button(value, "designitem:" + ref)]])
+        sample = {
+            "price": "$15.01",
+            "balance": "$30.00",
+            "total": "$30.02",
+            "title": "ChatGPT Plus",
+            "product": "هوش مصنوعی › ChatGPT Plus\n\nاشتراک یک ماهه",
+            "stock": "12",
+            "sold": "25",
+            "tiers": "",
+            "uid": "123456",
+            "count": "2",
+            "spent": "$30.02",
+            "discount": "10%",
+            "id": "A123",
+            "status": "تأیید شده",
+            "date": "2026/12/13",
+            "qty": "2",
+            "savings": "",
+            "stars": "120",
+            "name": "Viper",
+            "old": "$18.00",
+            "percent": "16.6%",
+        }
+        return send(interpolate(value, sample) if fields else value, [])
+
+    def prompt(reason=""):
+        s.run("update users set step=? where uid=?", "designwrite:" + ref, uid)
+        note = (
+            "عنوان جدید دکمه را بفرستید. حداکثر یک ایموجی سفارشی."
+            if kind == "b"
+            else "متن جدید را بفرستید."
+        )
+        if fields:
+            note += "\nاین متغیرها را هر کدام یک بار نگه دارید.\n" + "  ".join(fields)
+        return send(reason + note, [[cancel]])
+
+    def originals():
+        send("📄 متن پیش‌فرض", [])
+        send((en if lang == "en" else fa) or "بدون متن", [])
+        send("✏️ متن فعلی", [])
+        send(current or "بدون متن", [])
+
+    if key == "designpick":
+        spans = emoji_ranges(current)
+        if option == "add":
+            start = end = 0
+        else:
+            start, end = spans[int(option)]
+        s.save("slice:" + str(uid), json.dumps([ref, str(current), start, end]))
+        s.run("update users set step=? where uid=?", "designpatch:" + ref, uid)
+        return send("ایموجی جدید را بفرستید. برای حذف فقط - بفرستید.", [[cancel]])
+    if key in ("designedit", "designfind", "designemoji"):
+        originals()
+        if key == "designedit":
+            return prompt()
+        if key == "designemoji":
+            spans = emoji_ranges(current)
+            n = max(0, int(option or "0"))
+            choices = []
+            for index, (a, b) in enumerate(spans[n * 12 : n * 12 + 12], n * 12):
+                val = current[a:b]
+                icons = [
+                    dict(e, offset=0)
+                    for e in current.icons
+                    if e["offset"] == units(current[:a])
+                ]
+                choices.append(
+                    rich_button(
+                        val + f" · {index+1}", f"designpick:{ref}:{index}", icons
+                    )
+                )
+            rows = [choices[i : i + 3] for i in range(0, len(choices), 3)]
+            nav = [
+                button(label, f"designemoji:{ref}:{i}")
+                for i, label in [(n - 1, "◀"), (n + 1, "▶")]
+                if 0 <= i * 12 < len(spans)
+            ]
+            if nav:
+                rows.append(nav)
+            return send(
+                "کدام ایموجی را تغییر می‌دهید؟ شماره‌ها به ترتیب متن هستند.",
+                rows
+                + [[button("افزودن به ابتدا", "designpick:" + ref + ":add")], [cancel]],
+            )
+        s.run("update users set step=? where uid=?", "designpart:" + ref, uid)
+        return send("قسمتی که می‌خواهید عوض کنید را از متن فعلی کپی کنید.", [[cancel]])
+    if key == "designpart":
+        needle, entities = rich_fields(msg)[0]
+        if not needle:
+            return send("لطفاً متن بفرستید.", [[cancel]])
+        positions = [m.start() for m in re.finditer(re.escape(needle), current)]
+        if entities:
+            positions = [
+                i
+                for i in positions
+                if any(
+                    e["offset"] == units(current[:i]) + entities[0]["offset"]
+                    and e["custom_emoji_id"] == entities[0]["custom_emoji_id"]
+                    for e in current.icons
+                )
+            ]
+        if len(positions) != 1:
+            s.run("update users set step=? where uid=?", step, uid)
+            return send(
+                "این عبارت تکراری است یا پیدا نشد. همراه چند حرف قبل یا بعدش بفرستید.",
+                [[cancel]],
+            )
+        start = positions[0]
+        end = start + len(needle)
+        s.save("slice:" + str(uid), json.dumps([ref, str(current), start, end]))
+        s.run("update users set step=? where uid=?", "designpatch:" + ref, uid)
+        return send("جایگزین را بفرستید. برای حذف فقط - بفرستید.", [[cancel]])
+    if key in ("designinput", "designpatch"):
+        value, icons = rich_fields(msg)[0]
+        if key == "designpatch":
+            previous, body, start, end = json.loads(s.setting("slice:" + str(uid)))
+            if previous != ref or body != current or not value:
+                return send("ویرایش را دوباره شروع کنید.", [[cancel]])
+            if value == "-":
+                value, icons = "", []
+            left, right = units(body[:start]), units(body[:end])
+            if any(
+                e["offset"] < n < e["offset"] + e["length"]
+                for n in (left, right)
+                for e in current.icons
+            ):
+                return send("ایموجی را کامل انتخاب کنید.", [[cancel]])
+            head = Caption(
+                body[:start],
+                [e for e in current.icons if e["offset"] + e["length"] <= left],
+            )
+            tail = Caption(
+                body[end:],
+                [
+                    dict(e, offset=e["offset"] - right)
+                    for e in current.icons
+                    if e["offset"] >= right
+                ],
+            )
+            edited = (
+                head
+                + Caption(value, icons)
+                + (" " if start == end and value else "")
+                + tail
+            )
+            value, icons = str(edited), edited.icons
+        limit = 48 if kind == "b" else 2000 if item == "welcome" else 600
+        if product:
+            limit = 45 if field == "name" else 1000
+        if (
+            not value
+            or not value.strip()
+            or len(value) > limit
+            or len(icons) > 80
+            or (kind == "b" and ("\n" in value or len(icons) > 1))
+        ):
+            return prompt(f"ورودی نامعتبر است. حداکثر {limit} حرف.\n")
+        if fields and (
+            variables(value) != fields
+            or re.search(r"[{}]", re.sub(r"\{[a-z_]+\}", "", value))
+        ):
+            return prompt("متغیرها با متن اصلی مطابقت ندارند.\n")
+        nonce = secrets.token_hex(4)
+        s.save(draft_key, json.dumps([ref, nonce, value, icons]))
+        preview(Caption(value, icons, current.style))
+        return send(
+            "این پیش‌نمایش را ذخیره کنم؟",
+            [[button("ذخیره", "designsave:" + ref + ":" + nonce, "success"), cancel]],
+        )
+    if key == "designsave":
+        draft = json.loads(s.setting(draft_key, "[]"))
+        if draft[:2] != [ref, option]:
+            return send("پیش‌نمایش قدیمی است.", [[cancel]])
+        ui.save(item, draft[2], draft[3])
+        s.run("delete from settings where k=?", draft_key)
+    elif key == "designcolor" and kind == "b":
+        if not option:
+            rows = []
+            for code, title in COLORS.items():
+                if code == "reset":
+                    continue
+                rows.append(
+                    [
+                        button(
+                            Caption(title, style=code),
+                            "designcolor:" + ref + ":" + code,
+                        )
+                    ]
+                )
+            return send("رنگ جدید را انتخاب کنید.", rows + [[cancel]])
+        if option not in ("primary", "success", "danger", "default"):
+            raise ValueError
+        ui.save(item, style=option)
+    elif key == "designreset":
+        if option != "yes":
+            return send(
+                "متن و رنگ این مورد به حالت اولیه برگردد؟",
+                [[button("بازنشانی", "designreset:" + ref + ":yes", "danger"), cancel]],
+            )
+        ui.reset(item)
+    elif key != "designitem":
+        raise ValueError
+    current = ui.current(item)
+    originals()
+    if fields or kind == "b":
+        preview(current)
+    rows = [[button("✏️ ویرایش", "designedit:" + ref)]]
+    if kind == "b":
+        rows[0].append(button("🎨 رنگ", "designcolor:" + ref))
+    rows.append(
+        [
+            button("جایگزینی بخشی از متن", "designfind:" + ref),
+            button("فقط ایموجی", "designemoji:" + ref),
+        ]
+    )
+    return send(
+        GROUPS[group] + " · " + lang.upper() + " · ویرایش",
+        rows + [[button("بازنشانی", "designreset:" + ref, "danger"), back]],
+    )
 
 
 class Bot:
@@ -216,6 +725,7 @@ class Bot:
         def t(f, e):
             return e if en else f
 
+        ui = StoreUI(s, en)
         labels = dict(
             shop="🏪 فروشگاه",
             wallet="💳 کیف پول",
@@ -225,9 +735,9 @@ class Bot:
             lang="🌐 زبان",
         )
         results = []
-        home = button(t("🏠 منوی اصلی", "🏠 Home"), "home")
-        back = button(t("بازگشت", "Back"), "home")
-        panel = button("⚙️ مدیریت", "admin")
+        home = button(ui("b_home_cd3de"), "home")
+        back = button(ui("b_back_4cbfa"), "home")
+        panel = button(ui("b_nav_11978"), "admin")
 
         def send(body, rows=None, target=uid, private=False, icons=None):
             data = dict(
@@ -236,8 +746,9 @@ class Bot:
                 protect_content=private,
                 link_preview_options={"is_disabled": True},
             )
-            if icons:
-                data["entities"] = icons
+            combined = (icons or []) + getattr(body, "icons", [])
+            if combined:
+                data["entities"] = sorted(combined, key=lambda e: e["offset"])[:100]
             if rows is None:
                 rows = [[home]]
             if rows:
@@ -255,7 +766,7 @@ class Bot:
                         [
                             [
                                 button(
-                                    t("✅ بررسی پرداخت", "Check payment"),
+                                    ui("b_check_payment_53652"),
                                     "retry:" + oid,
                                 )
                             ]
@@ -263,7 +774,7 @@ class Bot:
                         if s.setting("hash:" + oid)
                         else []
                     ),
-                    [button(t("لغو", "Cancel"), "cancel:" + oid), home],
+                    [button(ui("b_cancel_ca764"), "cancel:" + oid), home],
                 ]
             return send(prompt, rows)
 
@@ -274,21 +785,20 @@ class Bot:
                 uid,
             )
             title = (
-                f"📦 {info[0]} × {info[1]}"
-                if info[0]
-                else t("💳 شارژ کیف پول", "💳 Wallet credit")
+                f"📦 {info[0]} × {info[1]}" if info[0] else ui("t_wallet_credit_d83cc")
             )
             return (
                 f"🧾 {title}\n#{oid} · USDT · BEP20 (BSC)\n{amount//1000000}.{amount%1000000:06d} USDT\n{address}\n"
-                + t(
-                    "مهلت از صدور فاکتور ۲۰ دقیقه است. مبلغ دقیق باید بعد از کسر کارمزد برسد. لینک تراکنش BscScan یا هش را بفرستید.",
-                    "20 minutes from issue. Send the exact amount after fees, then paste the BscScan link or hash.",
-                )
+                + ui("t_20_minutes_from_22f36")
             )
 
         s.expire()
         step = user["step"]
         s.run("update users set step='' where uid=?", uid)
+        if owner and (
+            action.startswith("design") or (not action and step.startswith("design"))
+        ):
+            return editor(s, uid, action, step, msg, send, panel)
         if owner and step.startswith("load:") and not action and "document" in msg:
             imported = commerce.read_stock(msg["document"], os.environ["BOT_TOKEN"])
             if len(imported) > 10000:
@@ -308,10 +818,10 @@ class Bot:
                 ).lastrowid
                 send(
                     f"🎫 #{tid} · {uid}\n" + text[:1500],
-                    [[button("پاسخ", f"reply:{tid}")]],
+                    [[button(ui("b_help_cb0d4"), f"reply:{tid}")]],
                     self.admin,
                 )
-                return send(t("تیکت ثبت شد", "Ticket submitted") + f" #{tid}")
+                return send(ui("t_ticket_submitte_8e75c") + f" #{tid}")
             if owner:
                 if task == "reply":
                     ticket = s.one(
@@ -321,7 +831,7 @@ class Bot:
                         raise ValueError
                     s.run("update tickets set reply=? where id=?", text[:2000], arg)
                     send(f"🎫 #{arg}\n" + text[:2000], target=ticket["uid"])
-                    return send("پاسخ ثبت شد", [[panel]])
+                    return send(ui("t_help_2274d"), [[panel]])
                 if task == "addcat":
                     parent = int(arg)
                     node = s.one("select path from categories where id=?", parent)
@@ -329,10 +839,17 @@ class Bot:
                         raise ValueError
                     name, icons = rich_fields(msg)[0]
                     path = (node[0] + "/" if node else "") + name
-                    if not 1 <= len(name) <= 45 or "/" in name or "|" in name or len(path) > 250:
-                        return ask(step, "نام دسته باید ۱ تا ۴۵ حرف و بدون / و | باشد. حداکثر طول مسیر ۲۵۰ حرف است.")
-                    if s.one("select 1 from categories where path=? collate nocase", path):
-                        return ask(step, "این دسته از قبل وجود دارد. نام دیگری بفرستید.")
+                    if (
+                        not 1 <= len(name) <= 45
+                        or "/" in name
+                        or "|" in name
+                        or len(path) > 250
+                    ):
+                        return ask(step, ui("t_stock_56176"))
+                    if s.one(
+                        "select 1 from categories where path=? collate nocase", path
+                    ):
+                        return ask(step, ui("t_stock_89cd7"))
                     cid = s.category_id(path)
                     set_icons(s, "category", path, icons)
                     action = f"tree:{cid}"
@@ -343,22 +860,33 @@ class Bot:
                         if not node:
                             raise ValueError
                         if len(text) > 45:
-                            return ask(step, "نام محصول حداکثر ۴۵ حرف باشد.")
-                        draft = {"category": [node[0], []], "name": rich_fields(msg)[0], "node": arg}
+                            return ask(step, ui("t_stock_aa95c"))
+                        draft = {
+                            "category": [node[0], []],
+                            "name": rich_fields(msg)[0],
+                            "node": arg,
+                        }
                     elif task == "create":
                         fields = rich_fields(msg, split=True)
                         if len(fields) < 2:
-                            return ask("create", "ایموجی یا دسته و نام را با | جدا کنید.\nمثال\n🤖 | ChatGPT Plus")
+                            return ask("create", ui("t_stock_a64b5"))
                         cat, name = fields[:2]
                         if not 0 < len(name[0]) <= 45:
-                            return ask("create", "نام محصول باید بین ۱ تا ۴۵ حرف باشد. دوباره بفرستید.")
-                        if len(fields) == 2 and cat[1] and sum(e["length"] for e in cat[1]) == units(cat[0]):
+                            return ask("create", ui("t_stock_f03e0"))
+                        if (
+                            len(fields) == 2
+                            and cat[1]
+                            and sum(e["length"] for e in cat[1]) == units(cat[0])
+                        ):
                             # A standalone custom emoji in the two-field shortcut is the product icon.
-                            name = (cat[0] + " " + name[0], cat[1] + shift_icons(name[1], cat[0] + " "))
+                            name = (
+                                cat[0] + " " + name[0],
+                                cat[1] + shift_icons(name[1], cat[0] + " "),
+                            )
                             if len(name[0]) > 45:
-                                return ask("create", "نام را همراه ایموجی حداکثر در ۴۵ حرف بفرستید.")
+                                return ask("create", ui("t_stock_e7c14"))
                             s.save(draft_key, json.dumps({"name": name}))
-                            return ask("newcat", "نام دسته را بفرستید. مثال\nهوش مصنوعی/ChatGPT")
+                            return ask("newcat", ui("t_stock_206e1"))
                         draft = {"category": cat, "name": name}
                         if len(fields) >= 3:
                             draft["price"] = fields[2][0]
@@ -367,21 +895,29 @@ class Bot:
                     else:
                         draft = json.loads(s.setting(draft_key, "{}"))
                         if "name" not in draft:
-                            return ask("create", "دسته | نام محصول")
+                            return ask("create", ui("t_stock_ca26a"))
                         if task == "newcat":
                             draft["category"] = rich_fields(msg)[0]
                         elif task == "newprice":
                             draft["price"] = text
                         else:
-                            draft["details"] = rich_fields(msg)[0] if text != "-" else ("", [])
+                            draft["details"] = (
+                                rich_fields(msg)[0] if text != "-" else ("", [])
+                            )
                     cat, cat_icons = draft["category"]
                     name, name_icons = draft["name"]
-                    if not 0 < len(cat) <= 250 or not all(0 < len(v.strip()) <= 45 for v in cat.split("/")):
-                        return ask(step, "هر سطح دسته باید ۱ تا ۴۵ حرف باشد. ورودی را دوباره بفرستید.")
-                    if s.one("select 1 from product where category=? and name=?", cat, name):
+                    if not 0 < len(cat) <= 250 or not all(
+                        0 < len(v.strip()) <= 45 for v in cat.split("/")
+                    ):
+                        return ask(step, ui("t_stock_7053c"))
+                    if s.one(
+                        "select 1 from product where category=? and name=?", cat, name
+                    ):
                         if draft.get("node"):
-                            return ask("inproduct:" + draft["node"], "نام تکراری است. نام دیگری بفرستید.")
-                        return ask("create", "این محصول قبلاً ثبت شده. از انبار ویرایش کنید یا دسته | نام جدید بفرستید.")
+                            return ask(
+                                "inproduct:" + draft["node"], ui("t_stock_e21a4")
+                            )
+                        return ask("create", ui("t_stock_2f4e6"))
                     try:
                         price = dollars(draft.get("price", ""))
                     except ValueError:
@@ -389,20 +925,29 @@ class Bot:
                         return ask("newprice", PRICE_HINT)
                     if "details" not in draft or len(draft["details"][0]) > 1000:
                         s.save(draft_key, json.dumps(draft))
-                        return ask("newdetails", f"💵 ${price/100:.2f}\nتوضیحات و ضمانت را تا ۱۰۰۰ حرف بفرستید. برای رد کردن - بفرستید.")
+                        return ask(
+                            "newdetails",
+                            f"💵 ${price/100:.2f}\nتوضیحات و ضمانت را تا ۱۰۰۰ حرف بفرستید. برای رد کردن - بفرستید.",
+                        )
                     details, detail_icons = draft["details"]
                     pid = s.run(
                         "insert into product(category,name,price,details) values(?,?,?,?)",
-                        cat, name, int(price), details,
+                        cat,
+                        name,
+                        int(price),
+                        details,
                     ).lastrowid
                     s.category_id(cat)
                     parts = cat.split("/")
                     start = 0
                     for i, part in enumerate(parts):
-                        icons = [dict(e, offset=e["offset"]-start) for e in cat_icons
-                                 if start <= e["offset"] < start + units(part)]
+                        icons = [
+                            dict(e, offset=e["offset"] - start)
+                            for e in cat_icons
+                            if start <= e["offset"] < start + units(part)
+                        ]
                         if icons:
-                            set_icons(s, "category", "/".join(parts[:i+1]), icons)
+                            set_icons(s, "category", "/".join(parts[: i + 1]), icons)
                         start += units(part) + 1
                     set_icons(s, "name", pid, name_icons)
                     set_icons(s, "details", pid, detail_icons)
@@ -429,25 +974,31 @@ class Bot:
                         alert = price < p["price"]
                     if alert and p["active"]:
                         nowprice = s.one("select price from product where id=?", arg)[0]
-                        note = (
-                            "🔔 موجود شد!"
-                            if task == "load"
-                            else f"🏷 کاهش قیمت! ${p['price']/100:.2f} → (−{(1-nowprice/p['price'])*100:.1f}%)"
-                        )
-                        heading, icons = product_fields(s, p, note + "\n")
+                        heading, icons = product_fields(s, p)
+                        stock = str(s.available(arg))
                         for w in s.run(
                             "select uid from watch where pid=? union select uid from members where news=1",
                             arg,
                         ):
+                            recipient = for_user(s, w[0])
+                            notice = recipient(
+                                "available" if task == "load" else "drop",
+                                product=Caption(heading, icons),
+                                price=f"${nowprice/100:.2f}",
+                                stock=stock,
+                                old=f"${p['price']/100:.2f}",
+                                percent=f"{(1-nowprice/p['price'])*100:.1f}%",
+                            )
                             send(
-                                f"{heading} · ${nowprice/100:.2f} · 📦 {s.available(arg)}",
-                                [[button("🛍 خرید", f"p:{arg}")]],
-                                w[0], icons=icons,
+                                notice,
+                                [[button(recipient("alertbuy"), f"p:{arg}")]],
+                                w[0],
                             )
                     action = "manage:" + arg
                 elif task == "welcome":
                     if len(text) > 2000:
-                        return ask(step, "متن شروع حداکثر ۲۰۰۰ حرف است.")
+                        return ask(step, ui("t_alerts_4d830"))
+                    s.run("delete from settings where k='ui:fa:welcome'")
                     s.save("welcome", text)
                     set_icons(s, "welcome", "fa", rich_fields(msg)[0][1])
                     action = "home"
@@ -456,14 +1007,19 @@ class Bot:
         def deliver(customer, oid):
             order = s.one("select * from orders where id=?", oid)
             fa = s.one("select lang from users where uid=?", customer)[0] == "fa"
-            title = (
-                ("✅ خرید موفق" if fa else "✅ Purchased")
-                if order["pid"]
-                else ("✅ کیف پول شارژ شد" if fa else "✅ Wallet credited")
-            )
+            recipient = StoreUI(s, not fa)
             send(
-                title + f" · #{oid} · ${order['total']/100:.2f}",
-                [[button("📦", "order:" + oid), button("🏠", "home")]],
+                recipient(
+                    "buy_ok" if order["pid"] else "credit_ok",
+                    id=oid,
+                    total=f"${order['total']/100:.2f}",
+                ),
+                [
+                    [
+                        button(recipient("delivered"), "order:" + oid),
+                        button(recipient("returnhome"), "home"),
+                    ]
+                ],
                 customer,
             )
             for code in s.delivery(customer, oid):
@@ -476,7 +1032,7 @@ class Bot:
                 )
                 send(
                     f"✅ #{oid} · {customer} · ${order['total']/100:.2f}" + remaining,
-                    [[button("جزئیات", "inspect:" + oid)]],
+                    [[button(ui("inspectbtn"), "inspect:" + oid)]],
                     self.admin,
                 )
             return results
@@ -501,24 +1057,19 @@ class Bot:
                     self.admin,
                     True,
                 )
-                return send(
-                    t(
-                        "پرداخت نیاز به بررسی دارد، دوباره پرداخت نکنید.",
-                        "Payment under review. Do not pay again.",
-                    )
-                )
+                return send(ui("t_payment_under_r_26c52"))
             return deliver(uid, oid)
         if key == "identity":
             r = s.one("select state from identity where uid=?", uid)
             if r and r[0] == "review":
-                return send(t("در انتظار بررسی مدیر", "Under review"))
+                return send(ui("t_under_review_7c5fe"))
             if r and r[0] == "verified":
-                return send(t("قبلاً تأیید شده است", "Already verified"))
+                return send(ui("t_already_verifie_a8d73"))
             if not os.getenv("BANK_CARD") or not os.getenv("TOMAN_RATE"):
                 raise ValueError
             return ask(
                 "proof",
-                "برای بررسی دستی، تصویر تأیید مالکیت کارت با نام و فقط چهار رقم آخر را بفرستید. اطلاعات دیگر را بپوشانید. عکس برای مدیر ارسال می‌شود. در صورت عدم موافقت بازگشت را بزنید.",
+                ui("t_bank_09eb7"),
             )
         if not action and (step == "proof" or step.startswith("receipt:")):
             if not msg.get("photo"):
@@ -526,8 +1077,12 @@ class Bot:
             img = msg["photo"][-1]
             if step == "proof":
                 s.identify(uid, img["file_id"])
-                send("درخواست احراز جدید", [[button("صف بررسی", "review")]], self.admin)
-                return send("درخواست بررسی هویت ثبت شد.")
+                send(
+                    ui("t_bank_ec6a6"),
+                    [[button(ui("b_bank_d381c"), "review")]],
+                    self.admin,
+                )
+                return send(ui("t_bank_daba9"))
             oid = step.split(":")[1]
             order = s.one("select total from orders where uid=? and id=?", uid, oid)
             if not order:
@@ -539,8 +1094,12 @@ class Bot:
                 img["file_unique_id"],
                 int(s.setting("rate:" + oid)) * order[0] // 100,
             )
-            send("رسید جدید #" + oid, [[button("صف بررسی", "review")]], self.admin)
-            return send("رسید برای بررسی واریز ثبت شد.")
+            send(
+                "رسید جدید #" + oid,
+                [[button(ui("b_bank_d381c"), "review")]],
+                self.admin,
+            )
+            return send(ui("t_bank_2cc1e"))
         if owner and key == "review":
             rows = [
                 [button("احراز " + str(r[0]), "kyc:" + str(r[0]))]
@@ -552,7 +1111,7 @@ class Bot:
                     "select oid from receipts where proof is not null limit 40"
                 )
             ]
-            return send("صف بررسی", rows + [[panel]])
+            return send(ui("t_bank_5136c"), rows + [[panel]])
         if owner and key in ("kyc", "see"):
             if key == "kyc":
                 r = s.one(
@@ -560,8 +1119,8 @@ class Bot:
                 )
                 caption = "بررسی مالکیت کارت · " + arg
                 choices = [
-                    button("تأیید", "yes:" + arg),
-                    button("رد", "no:" + arg, "danger"),
+                    button(ui("b_bank_3dd87"), "yes:" + arg),
+                    button(ui("b_bank_a7196"), "no:" + arg, "danger"),
                 ]
             else:
                 r = s.one(
@@ -572,8 +1131,8 @@ class Bot:
                     raise ValueError
                 caption = f"#{arg} · {r[2]} · {r[1]} تومان\nواریز و نام صاحب کارت را با گردش حساب تطبیق دهید."
                 choices = [
-                    button("ثبت شناسه بانکی", "bank:" + arg),
-                    button("رد", "reject:" + arg, "danger"),
+                    button(ui("b_bank_92148"), "bank:" + arg),
+                    button(ui("b_bank_a7196"), "reject:" + arg, "danger"),
                 ]
             if not r:
                 raise ValueError
@@ -596,22 +1155,22 @@ class Bot:
                 "هویت تأیید شد." if key == "yes" else "درخواست احراز رد شد.",
                 target=int(arg),
             )
-            return send("ثبت شد.", [[panel]])
+            return send(ui("t_bank_ca486"), [[panel]])
         if owner and key == "reject":
             customer = s.reconcile(arg)
             send("رسید رد شد. #" + arg, target=customer)
-            return send("رد شد.", [[panel]])
+            return send(ui("t_bank_80ac1"), [[panel]])
         if owner and key == "bank":
             return ask(
                 action,
-                "فقط پس از مشاهده واریز قطعی، شناسه یکتای گردش حساب بانکی را وارد کنید.",
+                ui("t_bank_1746c"),
             )
         if owner and not action and step.startswith("bank:"):
             if not re.fullmatch("[0-9]{6,40}", text):
                 raise ValueError
             oid = step.split(":")[1]
             customer = s.reconcile(oid, text)
-            send("تأیید شد.", [[panel]])
+            send(ui("t_bank_de08f"), [[panel]])
             return deliver(customer, oid)
 
         def page(rows, route, number, last):
@@ -620,9 +1179,9 @@ class Bot:
                 raise ValueError
             nav = []
             if number:
-                nav.append(button("◀", f"{route}:{number-1}"))
+                nav.append(button(ui("prev"), f"{route}:{number-1}"))
             if len(rows) > (number + 1) * 16:
-                nav.append(button("▶", f"{route}:{number+1}"))
+                nav.append(button(ui("next"), f"{route}:{number+1}"))
             return rows[number * 16 : number * 16 + 16] + ([nav] if nav else []) + last
 
         def money(c):
@@ -650,26 +1209,28 @@ class Bot:
             if pid:
                 p = s.one("select * from product where id=?", pid)
                 stock = s.available(pid)
-                body = (
-                    t("روش پرداخت را انتخاب کنید", "Select payment")
-                    + f"\n📦 {p['name']}\n✅ {stock} · "
-                    + t("تحویل فوری", "Instant delivery")
-                    + f"\n{qty} × ${p['price']/100:.2f}"
+                saving = qty * p["price"] - total
+                body = ui(
+                    "checkout",
+                    title=Caption(p["name"], get_icons(s, "name", pid)),
+                    stock=str(stock),
+                    qty=str(qty),
+                    price=f"${p['price']/100:.2f}",
+                    savings=f"\n🏷 −{money(saving)}" if saving else "",
+                    total=money(total),
                 )
-                if total < qty * p["price"]:
-                    body += f"\n🏷 −{money(qty*p['price']-total)}"
                 rows.append(
                     [
-                        button("−", f"change:{token}:{max(1,qty-1)}"),
+                        button(ui("b_pay_f5ae7"), f"change:{token}:{max(1,qty-1)}"),
                         button(str(qty), f"custom:{token}"),
-                        button("+", f"change:{token}:{min(stock,qty+1)}"),
+                        button(ui("b_pay_f9073"), f"change:{token}:{min(stock,qty+1)}"),
                     ]
                 )
                 rows.append(
                     [
-                        button(t("تعداد دلخواه", "Custom quantity"), "custom:" + token),
+                        button(ui("b_custom_quantity_d1494"), "custom:" + token),
                         button(
-                            t("🛒 خرید همه", "Buy all") + f" ({stock})",
+                            ui("b_buy_all_5b865") + f" ({stock})",
                             f"change:{token}:{stock}",
                         ),
                     ]
@@ -677,24 +1238,27 @@ class Bot:
                 rows.append(
                     [
                         button(
-                            t("💳 پرداخت از کیف پول", "Pay from wallet")
+                            ui("b_pay_from_wallet_7a265")
                             + f" (${user['balance']/100:.2f})",
                             "pay:wallet:" + token,
                         )
                     ]
                 )
-                rows.append(
-                    [button(t("کد تخفیف دارم", "Promo code"), "promo:" + token)]
-                )
+                rows.append([button(ui("b_promo_code_cdd24"), "promo:" + token)])
             else:
-                body = t("💳 شارژ کیف پول", "💳 Wallet top-up")
-            body += "\n🧮 " + t("جمع کل", "Total") + " · " + money(total)
+                body = ui("charge_quote", total=money(total))
             if stars:
                 rows.append(
-                    [button(f"⭐ {stars} Stars", "pay:star:" + token, "success")]
+                    [
+                        button(
+                            ui("stars_btn", stars=str(stars)),
+                            "pay:star:" + token,
+                            "success",
+                        )
+                    ]
                 )
             if os.getenv("BSC_ADDRESS"):
-                rows.append([button("USDT · BEP20", "pay:bsc:" + token)])
+                rows.append([button(ui("b_pay_78fe6"), "pay:bsc:" + token)])
             if os.getenv("BANK_CARD") and os.getenv("TOMAN_RATE"):
                 ok = s.one(
                     "select 1 from identity where uid=? and state='verified'", uid
@@ -703,20 +1267,19 @@ class Bot:
                     [
                         button(
                             (
-                                t("کارت به کارت", "Bank transfer")
+                                ui("b_bank_transfer_385df")
                                 if ok
-                                else t("🪪 احراز هویت برای پرداخت ریالی", "Verify card")
+                                else ui("b_verify_card_67be9")
                             ),
                             "pay:card:" + token if ok else "identity",
                         )
                     ]
                 )
             if not pid and not rows:
-                body += t("\nشارژ هنوز فعال نشده.", "\nTop-up is unavailable.")
+                body += ui("t_top_up_is_unava_b54e5")
             return send(
                 body,
-                rows + [[button(t("بازگشت", "Back"), f"p:{pid}" if pid else "wallet")]],
-                icons=shift_icons(get_icons(s, "name", pid), t("روش پرداخت را انتخاب کنید", "Select payment") + "\n📦 ") if pid else None,
+                rows + [[button(ui("b_back_4cbfa"), f"p:{pid}" if pid else "wallet")]],
             )
 
         if key == "qty":
@@ -727,7 +1290,7 @@ class Bot:
         if key == "topup":
             return ask(
                 key,
-                t("💵 مبلغ شارژ به دلار، حداقل ۱ دلار", "Amount in USD, minimum $1"),
+                ui("t_amount_in_usd_m_84ea3"),
             )
         if not action and step == "topup":
             if not re.fullmatch(r"\d{1,6}([.٫]\d{1,2})?", text):
@@ -739,9 +1302,9 @@ class Bot:
             return ask(
                 action,
                 (
-                    t("تعداد را بنویسید", "Enter quantity")
+                    ui("t_enter_quantity_8ecc5")
                     if key == "custom"
-                    else t("کد تخفیف را بفرستید", "Enter promo code")
+                    else ui("t_enter_promo_cod_b892e")
                 ),
             )
         if not action and step.startswith(("custom:", "promo:")):
@@ -763,12 +1326,7 @@ class Bot:
                     time.time(),
                 )
                 if not draft:
-                    return send(
-                        t(
-                            "فاکتور منقضی شده یا استفاده شده است.",
-                            "Quote expired or used.",
-                        )
-                    )
+                    return send(ui("t_quote_expired_o_2e094"))
                 pid, qty, total, code, stars = json.loads(draft[0])
                 if key == "promo":
                     try:
@@ -776,10 +1334,7 @@ class Bot:
                     except ValueError:
                         return ask(
                             step,
-                            t(
-                                "کد نامعتبر، مصرف‌شده یا منقضی است.",
-                                "Invalid or expired code.",
-                            ),
+                            ui("t_invalid_or_expi_78c50"),
                         )
                 if key == "change":
                     return quote(pid, int(arg.split(":")[1]), code)
@@ -789,8 +1344,8 @@ class Bot:
                 s.run("delete from drafts where token=?", token)
             if method == "wallet" and (not pid or user["balance"] < total):
                 return send(
-                    t("موجودی کافی نیست.", "Insufficient credit."),
-                    [[button(t("افزایش موجودی", "Top up"), "topup")], [home]],
+                    ui("t_insufficient_cr_fa50a"),
+                    [[button(ui("b_top_up_c506e"), "topup")], [home]],
                 )
             if method == "card" and not (
                 os.getenv("BANK_CARD")
@@ -808,7 +1363,7 @@ class Bot:
             )
             if current:
                 return send(
-                    t("یک فاکتور باز دارید.", "You have an open invoice."),
+                    ui("t_you_have_an_ope_49693"),
                     [[button("#" + current[0], "order:" + current[0])], [home]],
                 )
             oid = commerce.reserve(s, uid, pid, qty, total, code)
@@ -844,8 +1399,8 @@ class Bot:
                     )
                 )
                 return send(
-                    t("مهلت پرداخت ۲۰ دقیقه", "Pay within 20 minutes"),
-                    [[button(t("لغو", "Cancel"), "cancel:" + oid)], [home]],
+                    ui("t_pay_within_20_m_aefa0"),
+                    [[button(ui("b_cancel_ca764"), "cancel:" + oid)], [home]],
                 )
             if method == "bsc":
                 address = os.environ["BSC_ADDRESS"]
@@ -870,12 +1425,7 @@ class Bot:
                 raise ValueError
             s.run("insert or ignore into notices values(?)", arg)
             s.expire()
-            return send(
-                t(
-                    "لغو شد. اگر پرداخت کرده‌اید به پشتیبانی پیام دهید.",
-                    "Cancelled. Contact support if already paid.",
-                )
-            )
+            return send(ui("t_cancelled_conta_c737e"))
         if key == "retry":
             if not s.one("select 1 from orders where uid=? and id=?", uid, arg):
                 raise ValueError
@@ -887,79 +1437,69 @@ class Bot:
             try:
                 s.save("hash:" + oid, bsc.parse_hash(text))
                 if not s.verify(uid, oid, text):
-                    return send(t("این سفارش قبلاً تحویل شده.", "Already delivered."))
+                    return send(ui("t_already_deliver_b025f"))
             except bsc.PaymentError as err:
                 messages = {
-                    "format": t(
-                        "لینک تراکنش BscScan یا هش ۶۴ رقمی را بفرستید.",
-                        "Send a BscScan transaction link or 64-digit hash.",
-                    ),
-                    "offline": t(
-                        "ارتباط با شبکه برقرار نشد. کمی بعد دوباره بررسی کنید.",
-                        "Network unavailable. Retry later.",
-                    ),
-                    "pending": t(
-                        "تراکنش پیدا نشد یا هنوز نهایی نشده. کمی بعد دوباره هش را بفرستید.",
-                        "Not found or awaiting finality. Retry later.",
-                    ),
-                    "failed": t("تراکنش موفق نیست.", "Transaction failed."),
-                    "destination": t(
-                        "انتقال یکتای USDT روی BEP20 به آدرس فاکتور پیدا نشد.",
-                        "No unique BEP20 USDT transfer to this address.",
-                    ),
-                    "time": t(
-                        "زمان تراکنش با مهلت فاکتور تطابق ندارد.",
-                        "Transfer outside invoice window.",
-                    ),
-                    "amount": t(
-                        "مبلغ دریافتی با مبلغ دقیق فاکتور تطابق ندارد.",
-                        "Amount mismatch.",
-                    ),
-                    "used": t("این تراکنش قبلاً ثبت شده.", "Transaction already used."),
-                    "expired": t(
-                        "مهلت فاکتور تمام شده. با پشتیبانی تماس بگیرید.",
-                        "Invoice closed. Contact support.",
-                    ),
-                    "address": t(
-                        "این فاکتور مربوط به شبکه فعلی نیست.",
-                        "Incompatible invoice network.",
-                    ),
+                    "format": ui("t_send_a_bscscan__3ff12"),
+                    "offline": ui("t_network_unavail_74740"),
+                    "pending": ui("t_not_found_or_aw_cb97e"),
+                    "failed": ui("t_transaction_fai_6ff79"),
+                    "destination": ui("t_no_unique_bep20_a4bb9"),
+                    "time": ui("t_transfer_outsid_a7b6a"),
+                    "amount": ui("t_amount_mismatch_d4b73"),
+                    "used": ui("t_transaction_alr_2b777"),
+                    "expired": ui("t_invoice_closed__4d8de"),
+                    "address": ui("t_incompatible_in_6e114"),
                 }
-                why = (
-                    messages[str(err)]
-                    + "\n"
-                    + t("دوباره پرداخت نکنید.", "Do not pay twice.")
-                )
+                why = messages[str(err)] + "\n" + ui("t_do_not_pay_twic_b74b4")
                 if str(err) in ("address", "expired"):
                     return send(
-                        why, [[button(t("پشتیبانی", "Support"), "support")], [home]]
+                        why, [[button(ui("b_support_7c56b"), "support")], [home]]
                     )
                 return ask(step, why)
             except sqlite3.IntegrityError:
-                return send(t("این تراکنش قبلاً ثبت شده.", "Transaction already used."))
+                return send(ui("t_transaction_alr_2b777"))
             return deliver(uid, oid)
         if owner:
             prompts = {
-                "ratio": "تعداد Stars برای یک دلار. صفر برای توقف صدور فاکتور جدید",
-                "toman": "نرخ نمایشی تومان برای هر دلار",
-                "dealer": "شناسه عددی مشتری | درصد نمایندگی (صفر برای حذف)",
-                "voucher": "کد | درصد | اعتبار به روز | ظرفیت کل",
-                "broadcast": "متن خبرنامه برای اعضایی که رضایت داده‌اند",
-                "rename": "نام جدید محصول",
-                "details": "متن جدید توضیحات و ضمانت",
-                "cost": "هزینه تأمین هر واحد به دلار، مثلاً 12.50",
-                "tiers": "حداقل تعداد و قیمت واحد به دلار، مثال 10=14.5,20=13.99 یا 0 برای حذف",
-                "lookup": "شماره سفارش را بفرستید",
-                "label": "نام جدید دکمه را بفرستید. برای بازنشانی - بفرستید.",
-                "replace": "شماره سفارش برای جایگزینی یک کد از انبار",
+                "ratio": ui("t_admin_db9ec"),
+                "toman": ui("t_admin_bb14f"),
+                "dealer": ui("t_admin_4aa2b"),
+                "voucher": ui("t_admin_34742"),
+                "broadcast": ui("t_admin_f3945"),
+                "rename": ui("t_admin_e97a6"),
+                "details": ui("t_admin_71d0e"),
+                "cost": ui("t_admin_b1a0d"),
+                "tiers": ui("t_admin_96524"),
+                "lookup": ui("t_admin_2d55e"),
+                "label": ui("t_admin_87d99"),
+                "replace": ui("t_admin_06614"),
             }
             if key in ("colors", "paint", "shade"):
                 if key == "colors":
-                    return send("رنگ کدام دکمه را تغییر می‌دهید؟", [
-                        [styled(s, button(s.setting("label:" + a, title), "paint:" + a,
-                                          {"lang": "success", "support": "danger"}.get(a, "primary")), a)]
-                        for a, title in labels.items()
-                    ] + [[button("رنگ دسته‌ها و محصولات", "tree:0")], [button("بازگشت", "options")]])
+                    return send(
+                        "رنگ کدام دکمه را تغییر می‌دهید؟",
+                        [
+                            [
+                                styled(
+                                    s,
+                                    button(
+                                        s.setting("label:" + a, title),
+                                        "paint:" + a,
+                                        {"lang": "success", "support": "danger"}.get(
+                                            a, "primary"
+                                        ),
+                                    ),
+                                    a,
+                                )
+                            ]
+                            for a, title in labels.items()
+                        ]
+                        + [
+                            [button("رنگ دسته‌ها و محصولات", "tree:0")],
+                            [button("بازگشت", "options")],
+                        ],
+                    )
                 target, _, style = arg.partition(":")
                 if target in labels:
                     back_to = "colors"
@@ -971,54 +1511,103 @@ class Bot:
                     if style not in COLORS:
                         raise ValueError
                     s.save("color:" + target, "" if style == "reset" else style)
+                    if target in HOME_IDS:
+                        for lang in ("fa", "en"):
+                            old = json.loads(
+                                s.setting("ui:" + lang + ":" + target, "{}")
+                            )
+                            old.pop("style", None)
+                            s.save("ui:" + lang + ":" + target, json.dumps(old))
                 rows = []
                 for code, name in COLORS.items():
                     choice = button(name, f"shade:{target}:{code}", code)
                     if code in ("default", "reset"):
-                        choice.pop("style")
+                        choice.pop("style", None)
                     rows.append([choice])
                 current = s.setting("color:" + target)
-                return send("🎨 رنگ دکمه · " + COLORS.get(current, "رنگ اولیه") +
-                            "\nتغییر در نمایش بعدی دکمه اعمال می‌شود.",
-                            rows + [[button("بازگشت", back_to)]])
+                return send(
+                    "🎨 رنگ دکمه · "
+                    + COLORS.get(current, "رنگ اولیه")
+                    + "\nتغییر در نمایش بعدی دکمه اعمال می‌شود.",
+                    rows + [[button("بازگشت", back_to)]],
+                )
             if key in ("tree", "addcat", "inproduct"):
                 route, _, number = arg.partition(":")
                 cid = int(route)
-                node = s.one("select * from categories where id=?", cid) if cid else None
+                node = (
+                    s.one("select * from categories where id=?", cid) if cid else None
+                )
                 if cid and not node:
                     raise ValueError
                 path = node["path"] if node else ""
                 if key == "addcat":
-                    return ask(action, "نام زیر‌دسته را بفرستید." if cid else "نام دسته اصلی را بفرستید.")
+                    return ask(
+                        action,
+                        (
+                            "نام زیر‌دسته را بفرستید."
+                            if cid
+                            else "نام دسته اصلی را بفرستید."
+                        ),
+                    )
                 if key == "inproduct":
                     if not cid:
                         raise ValueError
-                    return ask(action, "📁 " + path.replace("/", " › ") +
-                               "\nنام محصول را با ایموجی دلخواه بفرستید.")
+                    return ask(
+                        action,
+                        "📁 "
+                        + path.replace("/", " › ")
+                        + "\nنام محصول را با ایموجی دلخواه بفرستید.",
+                    )
                 rows = []
-                for child in s.run("select id,path from categories where parent=? order by path collate nocase", cid):
+                for child in s.run(
+                    "select id,path from categories where parent=? order by path collate nocase",
+                    cid,
+                ):
                     name = child["path"].split("/")[-1]
-                    btn = rich_button(name, f"tree:{child['id']}", get_icons(s, "category", child["path"]))
+                    btn = rich_button(
+                        name,
+                        f"tree:{child['id']}",
+                        get_icons(s, "category", child["path"]),
+                    )
                     rows.append([styled(s, btn, f"c{child['id']}")])
                 if cid:
-                    for item in s.run("select id,name,price,active from product where category=? order by id", path):
-                        title = item["name"] + f" · ${item['price']/100:.2f}" + ("" if item["active"] else " · مخفی")
-                        btn = rich_button(title, f"manage:{item['id']}", get_icons(s, "name", item["id"]))
+                    for item in s.run(
+                        "select id,name,price,active from product where category=? order by id",
+                        path,
+                    ):
+                        title = (
+                            item["name"]
+                            + f" · ${item['price']/100:.2f}"
+                            + ("" if item["active"] else " · مخفی")
+                        )
+                        btn = rich_button(
+                            title,
+                            f"manage:{item['id']}",
+                            get_icons(s, "name", item["id"]),
+                        )
                         rows.append([styled(s, btn, f"p{item['id']}")])
-                actions = [[button("➕ زیردسته" if cid else "➕ دسته اصلی", f"addcat:{cid}")]]
+                actions = [
+                    [button(ui("subcategory" if cid else "rootcat"), f"addcat:{cid}")]
+                ]
                 if cid:
-                    actions[0].append(button("➕ محصول", f"inproduct:{cid}", "success"))
-                    actions.append([button("🎨 رنگ دسته", f"paint:c{cid}")])
-                    actions.append([button("بازگشت", f"tree:{node['parent']}"), panel])
+                    actions[0].append(
+                        button(ui("b_admin_74538"), f"inproduct:{cid}", "success")
+                    )
+                    actions.append([button(ui("b_admin_a1737"), f"paint:c{cid}")])
+                    actions.append(
+                        [button(ui("b_admin_23e99"), f"tree:{node['parent']}"), panel]
+                    )
                 else:
                     actions.append([panel])
-                return send(path.replace("/", " › ") or "📁 مدیریت دسته‌ها",
-                            page(rows, f"tree:{cid}", number, actions),
-                            icons=category_icons(s, path.split("/")) if path else None)
+                return send(
+                    path.replace("/", " › ") or "📁 مدیریت دسته‌ها",
+                    page(rows, f"tree:{cid}", number, actions),
+                    icons=category_icons(s, path.split("/")) if path else None,
+                )
             if key == "catalog":
                 return send(
-                    "الگوها به‌صورت مخفی و بدون موجودی ساخته می‌شوند. قیمت اولیه ۰٫۰۱ دلار فقط جای‌نگهدار است. قبل از نمایش، قیمت و شرایط واقعی را ثبت کنید.",
-                    [[button("ساخت الگوهای فروشگاه", "seed")], [panel]],
+                    ui("t_admin_d5a21"),
+                    [[button(ui("b_admin_e03eb"), "seed")], [panel]],
                 )
             if key == "seed":
                 for category, names in [
@@ -1048,7 +1637,8 @@ class Bot:
                         if r.rowcount:
                             s.save("template:" + str(r.lastrowid), "1")
                 return send(
-                    "الگوها در انبار هستند.", [[button("انبار", "inventory")], [panel]]
+                    ui("t_admin_a54b0"),
+                    [[button(ui("b_admin_eef86"), "inventory")], [panel]],
                 )
             if key == "allorders":
                 rows = [
@@ -1058,7 +1648,7 @@ class Bot:
                     )
                 ]
                 return send(
-                    "سفارش‌های فروشگاه", page(rows, "allorders", arg, [[panel]])
+                    ui("t_admin_359d0"), page(rows, "allorders", arg, [[panel]])
                 )
             if key == "inspect":
                 step = "lookup"
@@ -1066,26 +1656,29 @@ class Bot:
                 action = ""
             if key == "options":
                 return send(
-                    "تنظیمات فروشگاه",
+                    ui("t_admin_a8287"),
                     [
-                        [button("⭐ نرخ Stars", "ratio"), button("نرخ تومان", "toman")],
-                        [button("نماینده", "dealer"), button("کد تخفیف", "voucher")],
                         [
-                            button("خبرنامه", "broadcast"),
-                            button("نام دکمه‌ها", "labels"),
+                            button(ui("b_admin_6b0cd"), "ratio"),
+                            button(ui("b_admin_10c14"), "toman"),
                         ],
-                        [button("🎨 رنگ دکمه‌ها", "colors")],
-                        [button("بکاپ رمزدار روی سرور", "snapshot")],
+                        [
+                            button(ui("b_admin_7bf6a"), "dealer"),
+                            button(ui("b_admin_f13a7"), "voucher"),
+                        ],
+                        [
+                            button(ui("b_admin_5444e"), "broadcast"),
+                            button(ui("b_admin_d6cca"), "labels"),
+                        ],
+                        [button(ui("b_admin_a7d64"), "colors")],
+                        [button(ui("b_admin_1fd9e"), "snapshot")],
                         [panel],
                     ],
                 )
             if key == "labels":
                 return send(
-                    "دکمه را انتخاب کنید",
-                    [
-                        [button(s.setting("label:" + a, n), "label:" + a)]
-                        for a, n in labels.items()
-                    ]
+                    ui("t_admin_6560e"),
+                    [[button(StoreUI(s)(a), "label:" + a)] for a, n in labels.items()]
                     + [[panel]],
                 )
             if key == "snapshot":
@@ -1094,19 +1687,51 @@ class Bot:
                 )
             if key in prompts:
                 current = s.setting(key + (":" + arg if arg else ""))
+                if key == "label" and arg in labels:
+                    send("📄 متن پیش‌فرض", [])
+                    send(labels[arg], [])
+                    send("✏️ متن فعلی", [])
+                    send(StoreUI(s)(arg), [])
+                    s.run("update users set step=? where uid=?", action, uid)
+                    return send(
+                        prompts[key],
+                        [
+                            [
+                                button("جایگزینی بخشی از متن", "designfind:fa:" + arg),
+                                button("فقط ایموجی", "designemoji:fa:" + arg),
+                            ],
+                            [panel],
+                        ],
+                    )
                 if key == "cost" and current:
                     current = f"${int(current)/100:.2f}"
                 if key == "tiers" and current:
-                    current = ", ".join(f"{n}={c/100:.2f}" for n, c in json.loads(current))
+                    current = ", ".join(
+                        f"{n}={c/100:.2f}" for n, c in json.loads(current)
+                    )
                 if key in ("details", "rename"):
                     r = s.one("select name,details from product where id=?", arg)
                     if not r:
                         raise ValueError
-                    current = r[int(key == "details")]
-                    icons = get_icons(s, "name" if key == "rename" else "details", arg)
+                    field = "details" if key == "details" else "name"
+                    product = ProductUI(s, field, arg)
+                    send("📄 متن پیش‌فرض", [])
+                    send(product.original() or "بدون متن", [])
+                    send("✏️ متن فعلی در پیام بعدی است. " + prompts[key], [])
                     s.run("update users set step=? where uid=?", action, uid)
-                    return send("فعلی · " + current + "\n" + prompts[key] + " (با ایموجی دلخواه)",
-                                [[back]], icons=shift_icons(icons, "فعلی · "))
+                    return send(
+                        product.current(None) or "بدون متن",
+                        [
+                            [
+                                button(
+                                    "جایگزینی بخشی از متن",
+                                    f"designfind:fa:{field}{arg}",
+                                ),
+                                button("فقط ایموجی", f"designemoji:fa:{field}{arg}"),
+                            ],
+                            [button("بازگشت", "manage:" + arg)],
+                        ],
+                    )
                 return ask(
                     action,
                     ("فعلی · " + current + "\n" if current else "") + prompts[key],
@@ -1147,7 +1772,7 @@ class Bot:
                 elif k == "broadcast":
                     s.save("draftnews", text[:3500])
                     return send(
-                        text[:3500], [[button("تأیید ارسال", "publish")], [panel]]
+                        text[:3500], [[button(ui("b_stock_a81d8"), "publish")], [panel]]
                     )
                 elif k == "tiers":
                     try:
@@ -1158,7 +1783,12 @@ class Bot:
                     limit = 45 if k == "rename" else 1000
                     if len(text) > limit:
                         return ask(step, f"حداکثر {limit} حرف مجاز است.")
-                    set_icons(s, "name" if k == "rename" else "details", a, rich_fields(msg)[0][1])
+                    set_icons(
+                        s,
+                        "name" if k == "rename" else "details",
+                        a,
+                        rich_fields(msg)[0][1],
+                    )
                     s.run(
                         (
                             "update product set name=? where id=?"
@@ -1172,8 +1802,12 @@ class Bot:
                     if a not in labels:
                         raise ValueError
                     if len(text) > 45:
-                        return ask(step, "عنوان دکمه حداکثر ۴۵ حرف است.")
+                        return ask(step, ui("t_stock_c5809"))
                     label = rich_button(text, a, rich_fields(msg)[0][1])
+                    old = json.loads(s.setting("ui:fa:" + a, "{}"))
+                    old.pop("text", None)
+                    old.pop("icons", None)
+                    s.save("ui:fa:" + a, json.dumps(old))
                     s.save(step, labels[a] if text == "-" else label["text"])
                     icon = label.get("icon_custom_emoji_id", "")
                     s.save("icon:" + a, icon)
@@ -1188,7 +1822,7 @@ class Bot:
                         rows.append(
                             [
                                 button(
-                                    "فقط پس از بررسی عدم وصول Stars، آزادسازی",
+                                    ui("b_stock_13e72"),
                                     "unlock:" + s.setting("unlock"),
                                     "danger",
                                 )
@@ -1199,7 +1833,7 @@ class Bot:
                         rows.append(
                             [
                                 button(
-                                    "ارسال یک کد جایگزین از انبار",
+                                    ui("b_stock_6faf4"),
                                     "swap:" + s.setting("replace_token"),
                                     "danger",
                                 )
@@ -1210,10 +1844,10 @@ class Bot:
                         rows + [[panel]],
                     )
                 return send(
-                    "ثبت شد ✅",
+                    ui("t_stock_bac8d"),
                     [
                         (
-                            [button("محصول", "manage:" + a)]
+                            [button(ui("b_stock_a5a7e"), "manage:" + a)]
                             if k in ("cost", "details", "rename", "tiers")
                             else [panel]
                         )
@@ -1227,7 +1861,7 @@ class Bot:
                     o["pid"],
                 )
                 if not r:
-                    return send("موجودی کافی نیست")
+                    return send(ui("t_stock_56567"))
                 s.run("update stock set oid=? where id=?", oid, r[0])
                 s.run(
                     "insert into replacements values(?,?,?)",
@@ -1247,12 +1881,16 @@ class Bot:
                     o["uid"],
                     True,
                 )
-                return send("کد جایگزین ثبت شد.", [[panel]])
+                return send(ui("t_stock_d0a5a"), [[panel]])
             if key == "publish" and s.setting("draftnews"):
                 for r in s.run("select uid from members where news=1"):
-                    send(s.setting("draftnews"), [[button("🛍", "shop")]], r[0])
+                    send(
+                        s.setting("draftnews"),
+                        [[button(for_user(s, r[0])("noticebtn"), "shop")]],
+                        r[0],
+                    )
                 s.save("draftnews", "")
-                return send("در صف ارسال", [[panel]])
+                return send(ui("t_stock_bec60"), [[panel]])
             if key == "stats":
                 n, rev, cost = s.one(
                     "select count(*),coalesce(sum(total),0),coalesce(sum(cost),0) from orders left join sales on id=oid where status='paid' and pid is not null"
@@ -1263,19 +1901,29 @@ class Bot:
                 )
             if key == "admin":
                 return send(
-                    "⚙️ مدیریت viperai",
+                    ui("t_admin_9db85"),
                     [
-                        [button("📁 دسته‌ها و محصولات", "tree:0")],
-                        [button("➕ ثبت سریع", "create"), button("📦 انبار", "inventory")],
+                        [button("🎨 شخصی‌سازی متن و دکمه‌ها", "design", "success")],
+                        [button(ui("b_admin_8b8ce"), "tree:0")],
                         [
-                            button("الگوهای محصولات", "catalog"),
-                            button("همه سفارش‌ها", "allorders"),
+                            button(ui("b_admin_c893d"), "create"),
+                            button(ui("b_admin_40eec"), "inventory"),
                         ],
-                        [button("🎫 تیکت‌ها", "inbox"), button("متن شروع", "welcome")],
-                        [button("📊 آمار", "stats"), button("صف بررسی", "review")],
                         [
-                            button("سفارش و جایگزینی", "lookup"),
-                            button("تنظیمات", "options"),
+                            button(ui("b_admin_5ce91"), "catalog"),
+                            button(ui("b_admin_0a1ef"), "allorders"),
+                        ],
+                        [
+                            button(ui("b_admin_599c3"), "inbox"),
+                            button(ui("b_admin_1b4ab"), "welcome"),
+                        ],
+                        [
+                            button(ui("b_admin_d4cc1"), "stats"),
+                            button(ui("b_admin_d381c"), "review"),
+                        ],
+                        [
+                            button(ui("b_admin_cd867"), "lookup"),
+                            button(ui("b_admin_c9d49"), "options"),
                         ],
                         [home],
                     ],
@@ -1290,12 +1938,22 @@ class Bot:
                     raise ValueError
                 s.save("unlock", "")
                 s.expire()
-                return send("رزرو آزاد شد", [[panel]])
+                return send(ui("t_admin_4c1cd"), [[panel]])
             if key == "welcome":
-                return ask(
-                    key,
-                    s.setting("welcome", "متن پیش‌فرض")
-                    + "\nمتن شروع فارسی را بفرستید.",
+                send("📄 متن پیش‌فرض", [])
+                send(commerce.UI_ITEMS["welcome"][2], [])
+                send("✏️ متن فعلی", [])
+                send(StoreUI(s)("welcome"), [])
+                s.run("update users set step='welcome' where uid=?", uid)
+                return send(
+                    "متن جدید را بفرستید یا بخش موردنظر را انتخاب کنید.",
+                    [
+                        [
+                            button("جایگزینی بخشی از متن", "designfind:fa:welcome"),
+                            button("فقط ایموجی", "designemoji:fa:welcome"),
+                        ],
+                        [panel],
+                    ],
                 )
             if key == "create":
                 return ask(
@@ -1304,15 +1962,24 @@ class Bot:
                 )
             if key == "inventory":
                 rows = [
-                    [rich_button(f"{p['category']} · {p['name']}", f"manage:{p['id']}",
-                                 shift_icons(get_icons(s, "name", p["id"]), p["category"]+" · ")
-                                 or category_icons(s, p["category"].split("/"), "/"))]
+                    [
+                        rich_button(
+                            f"{p['category']} · {p['name']}",
+                            f"manage:{p['id']}",
+                            shift_icons(
+                                get_icons(s, "name", p["id"]), p["category"] + " · "
+                            )
+                            or category_icons(s, p["category"].split("/"), "/"),
+                        )
+                    ]
                     for p in s.run("select * from product order by id desc")
                 ]
-                return send("📦 انبار", page(rows, "inventory", arg, [[panel]]))
+                return send(
+                    ui("t_stock_32d56"), page(rows, "inventory", arg, [[panel]])
+                )
             if key == "inbox":
                 return send(
-                    "تیکت‌های باز",
+                    ui("t_stock_8b193"),
                     [
                         [button(f"#{r[0]} {r[1][:32]}", f"reply:{r[0]}")]
                         for r in s.run(
@@ -1349,8 +2016,8 @@ class Bot:
                 if key == "toggle":
                     if s.setting("template:" + arg) == "1":
                         return send(
-                            "ابتدا قیمت واقعی و توضیحات را ثبت کنید.",
-                            [[button("محصول", "manage:" + arg)]],
+                            ui("t_stock_c56fa"),
+                            [[button(ui("b_stock_a5a7e"), "manage:" + arg)]],
                         )
                     s.run("update product set active=1-active where id=?", arg)
                 p = s.one("select * from product where id=?", arg)
@@ -1362,28 +2029,31 @@ class Bot:
                     preview + f"\n💵 ${p['price']/100:.2f} · موجودی {s.available(arg)}",
                     [
                         [
-                            button("افزودن موجودی", "load:" + arg),
-                            button("قیمت", "price:" + arg),
+                            button(ui("b_stock_1da5d"), "load:" + arg),
+                            button(ui("b_stock_bbc37"), "price:" + arg),
                         ],
                         [
-                            button("نام", "rename:" + arg),
-                            button("توضیحات", "details:" + arg),
+                            button(ui("b_stock_4d27e"), "rename:" + arg),
+                            button(ui("b_stock_bd271"), "details:" + arg),
                         ],
                         [
-                            button("قیمت پلکانی", "tiers:" + arg),
-                            button("هزینه تأمین", "cost:" + arg),
+                            button(ui("b_stock_5732a"), "tiers:" + arg),
+                            button(ui("b_stock_cb93b"), "cost:" + arg),
                         ],
-                        [button("➕ محصول دیگر در همین دسته", f"inproduct:{cid}")],
-                        [button("🎨 رنگ محصول", "paint:p" + arg),
-                         button("📁 دسته محصول", f"tree:{cid}")],
+                        [button(ui("b_stock_bdeec"), f"inproduct:{cid}")],
+                        [
+                            button(ui("b_stock_eb4cb"), "paint:p" + arg),
+                            button(ui("b_stock_60cd3"), f"tree:{cid}"),
+                        ],
                         *(
-                            [[button("دریافت از تأمین‌کننده", "pull:" + arg)]]
+                            [[button(ui("b_stock_dd6ff"), "pull:" + arg)]]
                             if os.getenv("SUPPLIER_URL")
                             else []
                         ),
                         [
                             button(
-                                "مخفی کردن" if p["active"] else "نمایش", "toggle:" + arg
+                                ui("hide_product" if p["active"] else "show_product"),
+                                "toggle:" + arg,
                             )
                         ],
                         [panel],
@@ -1415,44 +2085,65 @@ class Bot:
                     label = f"{p['name']} — ${p['price']/100:.2f}"
                     if not s.available(p["id"]):
                         label += t(" | ناموجود", " | Sold out")
-                    rows.append([styled(s, rich_button(label, f"p:{p['id']}", get_icons(s, "name", p["id"])), f"p{p['id']}")])
+                    rows.append(
+                        [
+                            styled(
+                                s,
+                                rich_button(
+                                    label, f"p:{p['id']}", get_icons(s, "name", p["id"])
+                                ),
+                                f"p{p['id']}",
+                            )
+                        ]
+                    )
             buttons = []
             for name, i in nodes.items():
                 target = "/".join(path + [name])
-                btn = rich_button(name, f"browse:{i}:{len(path)+1}:0", get_icons(s, "category", target))
+                btn = rich_button(
+                    name,
+                    f"browse:{i}:{len(path)+1}:0",
+                    get_icons(s, "category", target),
+                )
                 buttons.append(styled(s, btn, f"c{s.category_id(target)}"))
             rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)] + rows
             route = f"browse:{anchor}:{len(path)}" if path else "shop"
             parent = f"browse:{anchor}:{len(path)-1}:0" if path else "home"
             return send(
-                " › ".join(path)
-                or t("📁 دسته‌ها را انتخاب کنید", "📁 Choose a category"),
+                " › ".join(path) or ui("t_choose_a_catego_598ae"),
                 page(
                     rows,
                     route,
                     number,
                     [
                         [
-                            button(t("🔎 جستجو", "Search"), "search"),
-                            button(t("درخواست محصول", "Request product"), "request"),
+                            button(ui("b_search_039c3"), "search"),
+                            button(ui("b_request_product_8cd58"), "request"),
                         ],
                         [
-                            button(t("به‌روزرسانی", "Refresh"), action),
-                            button(t("بازگشت", "Back"), parent),
+                            button(ui("b_refresh_ce0ee"), action),
+                            button(ui("b_back_4cbfa"), parent),
                         ],
                     ],
                 ),
                 icons=category_icons(s, path),
             )
         if key == "search":
-            return ask(key, t("نام محصول را بنویسید", "Product name"))
+            return ask(key, ui("t_product_name_00b46"))
         if not action and step == "search":
             rows = [
-                [styled(s, rich_button(p["name"], f"p:{p['id']}", get_icons(s, "name", p["id"])), f"p{p['id']}")]
+                [
+                    styled(
+                        s,
+                        rich_button(
+                            p["name"], f"p:{p['id']}", get_icons(s, "name", p["id"])
+                        ),
+                        f"p{p['id']}",
+                    )
+                ]
                 for p in s.run("select * from product where active")
                 if text.casefold() in (p["category"] + " " + p["name"]).casefold()
             ]
-            return send(t("نتایج", "Results") + f" · {len(rows)}", rows[:90] + [[home]])
+            return send(ui("t_results_62914") + f" · {len(rows)}", rows[:90] + [[home]])
         if key in ("p", "watch"):
             p = s.one("select * from product where active and id=?", arg)
             if not p:
@@ -1475,13 +2166,13 @@ class Bot:
                 for n, c in json.loads(s.setting("tiers:" + arg, "[]"))
             )
             title, icons = product_fields(s, p, details=True)
-            body = (
-                title + "\n\n🔥 "
-                + t("تعداد فروش", "Sold")
-                + f" · {sold}\n📦 "
-                + t("موجودی", "Stock")
-                + f" · {stock}\n💵 {money(p['price'])}"
-                + tiers
+            body = ui(
+                "product",
+                product=Caption(title, icons),
+                sold=str(sold),
+                stock=str(stock),
+                price=money(p["price"]),
+                tiers=tiers,
             )
             rows = []
             if stock and (
@@ -1491,66 +2182,57 @@ class Bot:
                 or (os.getenv("BANK_CARD") and os.getenv("TOMAN_RATE"))
             ):
                 rows.append(
-                    [button(t("خرید", "Buy"), f"qty:{arg}:{p['price']}:1", "success")]
+                    [button(ui("b_buy_1b6d2"), f"qty:{arg}:{p['price']}:1", "success")]
                 )
             rows += [
                 [
                     button(
                         (
-                            t("🔕 لغو اعلان", "Unsubscribe")
+                            ui("b_unsubscribe_47429")
                             if watched
-                            else t(
-                                "🔔 خبرم کن وقتی موجود شد یا قیمت کم شد",
-                                "Stock and price alerts",
-                            )
+                            else ui("b_stock_and_price_c31bf")
                         ),
                         "watch:" + arg,
                     )
                 ],
-                [button(t("بازگشت", "Back"), "cat:" + arg), home],
+                [button(ui("b_back_4cbfa"), "cat:" + arg), home],
             ]
-            return send(body, rows, icons=icons)
+            return send(body, rows)
         if key == "support":
             s.run("update users set step='ticket' where uid=?", uid)
             return send(
-                t(
-                    "🎧 بخش پشتیبانی · @vipersupp\nپیام خود را بنویسید یا انتخاب کنید.",
-                    "🎧 Support · @vipersupp\nWrite a message or choose below.",
-                ),
+                ui("t_support_vipersu_363ee"),
                 [
                     [
-                        button(t("تیکت جدید", "New ticket"), "subject"),
-                        button(t("تیکت‌های من", "My tickets"), "mine"),
+                        button(ui("b_new_ticket_a2d5b"), "subject"),
+                        button(ui("b_my_tickets_7c89d"), "mine"),
                     ],
-                    [button(t("مشکل سفارش", "Order issue"), "orders")],
+                    [button(ui("b_order_issue_bd583"), "orders")],
                     [home],
                 ],
             )
         if key == "subject":
-            return ask(key, t("موضوع تیکت را بنویسید", "Subject"))
+            return ask(key, ui("t_subject_8d7e1"))
         if not action and step == "subject":
             return ask(
                 "ticket:" + text[:100],
-                t(
-                    "پیام خود را بنویسید. رمز یا کد ورود نفرستید.",
-                    "Message. Never send passwords or login codes.",
-                ),
+                ui("t_message_never_s_3f8f1"),
             )
         if key == "request":
             return ask(
                 "ticket:📦 درخواست محصول",
-                t("چه محصولی نیاز دارید؟", "Which product do you need?"),
+                ui("t_which_product_d_81200"),
             )
         if key == "issue":
             if not s.one("select 1 from orders where uid=? and id=?", uid, arg):
                 raise ValueError
             return ask(
                 "ticket:#" + arg,
-                t("مشکل این سفارش را توضیح دهید.", "Describe the issue."),
+                ui("t_describe_the_is_ff612"),
             )
         if key == "mine":
             return send(
-                t("تیکت‌های من", "My tickets"),
+                ui("t_my_tickets_4055c"),
                 page(
                     [
                         [
@@ -1574,14 +2256,14 @@ class Bot:
             if not r:
                 raise ValueError
             return send(
-                r[0] + "\n\n💬 " + (r[1] or t("در انتظار پاسخ", "Waiting")),
-                [[button(t("پیگیری", "Follow up"), "follow:" + arg)], [home]],
+                r[0] + "\n\n💬 " + (r[1] or ui("t_waiting_08b23")),
+                [[button(ui("b_follow_up_bc790"), "follow:" + arg)], [home]],
                 private=True,
             )
         if key == "follow":
             if not s.one("select 1 from tickets where uid=? and id=?", uid, arg):
                 raise ValueError
-            return ask("ticket:↩ #" + arg, t("پیام خود را بنویسید", "Your message"))
+            return ask("ticket:↩ #" + arg, ui("t_your_message_0190d"))
         if key == "orders":
             rows = [
                 [button(f"#{o[0]} · {o[1]} · {o[2]}", "order:" + o[0])]
@@ -1591,7 +2273,7 @@ class Bot:
                 )
             ]
             return send(
-                t("📦 سفارش‌ها", "Orders") + f" · {len(rows)}",
+                ui("t_orders_a8c43") + f" · {len(rows)}",
                 page(rows, "orders", arg, [[home]]),
             )
         if key == "order":
@@ -1613,50 +2295,48 @@ class Bot:
                     )
             rows = []
             if o["status"] == "pending":
-                rows.append([button(t("لغو", "Cancel"), "cancel:" + arg)])
+                rows.append([button(ui("b_cancel_ca764"), "cancel:" + arg)])
             if o["status"] == "paid" and o["pid"]:
                 rows.append(
                     [
-                        button(
-                            t("📁 اطلاعات تحویل‌شده", "Show delivery"), "codes:" + arg
-                        ),
-                        button(t("خرید مجدد", "Buy again"), f"p:{o['pid']}"),
+                        button(ui("b_show_delivery_7cf21"), "codes:" + arg),
+                        button(ui("b_buy_again_92752"), f"p:{o['pid']}"),
                     ]
                 )
             rows += [
                 [
-                    button(t("پشتیبانی", "Report issue"), "issue:" + arg),
-                    button(t("لیست سفارش‌ها", "Orders"), "orders"),
+                    button(ui("b_report_issue_f1f31"), "issue:" + arg),
+                    button(ui("b_orders_72cf9"), "orders"),
                 ],
                 [home],
             ]
-            status = t(
-                dict(
-                    paid="تأیید شده",
-                    pending="در انتظار پرداخت",
-                    authorized="در حال پردازش",
-                    review="در حال بررسی",
-                    expired="بسته شده",
-                ).get(o["status"], o["status"]),
-                o["status"],
+            status = (
+                ui("state_" + o["status"])
+                if "state_" + o["status"] in commerce.UI_ITEMS
+                else o["status"]
             )
             return send(
-                f"🧾 #{arg}\n📌 {o['title']} × {o['qty'] or 1}\n{status}\n💵 {money(o['total'])}\n⏱ "
-                + time.strftime("%Y/%m/%d %H:%M UTC", time.gmtime(o["created"])),
+                ui(
+                    "order_card",
+                    id=arg,
+                    title=o["title"],
+                    qty=str(o["qty"] or 1),
+                    status=status,
+                    total=money(o["total"]),
+                    date=time.strftime("%Y/%m/%d %H:%M UTC", time.gmtime(o["created"])),
+                ),
                 rows,
             )
         if key == "codes":
             for line in s.delivery(uid, arg):
                 send(line, [], private=True)
-            return send("#" + arg, [[button(t("بازگشت", "Back"), "order:" + arg)]])
+            return send("#" + arg, [[button(ui("b_back_4cbfa"), "order:" + arg)]])
         if key == "wallet":
             return send(
-                t("💳 موجودی کیف پول", "Wallet balance")
-                + "\n"
-                + money(user["balance"]),
+                ui("wallet_text", balance=money(user["balance"])),
                 [
-                    [button(t("افزایش موجودی", "Top up"), "topup", "success")],
-                    [button(t("گردش حساب", "Transactions"), "history")],
+                    [button(ui("b_top_up_cb09d"), "topup", "success")],
+                    [button(ui("b_transactions_1dcf1"), "history")],
                     [home],
                 ],
             )
@@ -1668,7 +2348,7 @@ class Bot:
                     uid,
                 )
             ]
-            return send("💳\n" + "\n".join(lines))
+            return send(ui("historytitle") + "\n" + "\n".join(lines))
         if key in ("profile", "news"):
             if key == "news":
                 s.run("update members set news=1-news where uid=?", uid)
@@ -1678,20 +2358,25 @@ class Bot:
                 uid,
             )
             return send(
-                f"👤 {uid}\n💳 {money(user['balance'])}\n📦 {n} · {money(spent)}\n"
-                + t("تخفیف نمایندگی", "Reseller discount")
-                + f" · {s.setting('dealer:'+str(uid),'0')}%",
+                ui(
+                    "profile_text",
+                    uid=str(uid),
+                    balance=money(user["balance"]),
+                    count=str(n),
+                    spent=money(spent),
+                    discount=s.setting("dealer:" + str(uid), "0") + "%",
+                ),
                 [
                     [
-                        button(t("سفارش‌ها", "Orders"), "orders"),
-                        button(t("کیف پول", "Wallet"), "wallet"),
+                        button(ui("b_orders_40424"), "orders"),
+                        button(ui("b_wallet_a8503"), "wallet"),
                     ],
                     [
                         button(
                             (
-                                t("🔕 لغو خبرنامه", "Mute news")
+                                ui("b_mute_news_fadcd")
                                 if news
-                                else t("🔔 عضویت در خبرنامه", "Subscribe to news")
+                                else ui("b_subscribe_to_ne_b1346")
                             ),
                             "news",
                         )
@@ -1701,45 +2386,44 @@ class Bot:
             )
         if key == "lang":
             return send(
-                "🌐 زبان / Language",
-                [[button("فارسی", "fa"), button("English", "en")], [home]],
+                ui("t_main_bd2fa"),
+                [
+                    [
+                        button(ui("b_main_d56a1"), "fa"),
+                        button(ui("b_main_333d3"), "en"),
+                    ],
+                    [home],
+                ],
             )
         if key in ("fa", "en"):
             s.run("update users set lang=? where uid=?", key, uid)
         rows = [
-            [button(t("🏪 فروشگاه", "🏪 Shop"), "shop")],
+            [button(ui("shop"), "shop")],
             [
-                button(t("💳 کیف پول", "💳 Wallet"), "wallet"),
-                button(t("👤 پروفایل", "👤 Profile"), "profile"),
+                button(ui("wallet"), "wallet"),
+                button(ui("profile"), "profile"),
             ],
             [
-                button(t("🎧 پشتیبانی", "🎧 Support"), "support", "danger"),
-                button(t("📦 سفارش‌ها", "📦 Orders"), "orders"),
+                button(ui("support"), "support", "danger"),
+                button(ui("orders"), "orders"),
             ],
-            [button(t("🌐 زبان", "🌐 Language"), "lang", "success")],
+            [button(ui("lang"), "lang", "success")],
         ]
         for row in rows:
             for btn in row:
                 a = btn["callback_data"]
-                styled(s, btn, a)
-                if not en:
-                    btn["text"] = s.setting("label:" + a, btn["text"])
-                icon = s.setting("icon:" + a)
-                if icon:
-                    btn["icon_custom_emoji_id"] = icon
+                if not en and "text" not in json.loads(s.setting(ui.key(a), "{}")):
+                    icon = s.setting("icon:" + a)
+                    if icon:
+                        btn["icon_custom_emoji_id"] = icon
         if owner:
             rows.append([panel])
-        return send(
-            t(
-                s.setting(
-                    "welcome",
-                    "🛍 فروشگاه viperai\nهر چیزی که نیاز داری اینجا هست\n\n🏪 فروشگاه — موجودی لحظه‌ای و خرید سریع\n\n💳 کیف پول — افزایش موجودی\n\n👤 پروفایل — اطلاعات کاربر\n\n📦 سفارش‌ها — مشاهده‌ی لیست سفارش‌ها\n\n🎧 پشتیبانی — راهنمایی و مشکلات سفارش\n\nیکی از گزینه‌های زیر را انتخاب کنید 👇\n\n@viperping",
-                ),
-                "🛍 viperai\nChoose an option below 👇\n@viperping",
-            ),
-            rows,
-            icons=None if en else get_icons(s, "welcome", "fa"),
-        )
+        return send(ui("welcome"), rows)
+
+
+def for_user(s, uid):
+    row = s.one("select lang from users where uid=?", uid)
+    return StoreUI(s, bool(row and row[0] == "en"))
 
 
 def maintenance(s):
@@ -1752,8 +2436,12 @@ def maintenance(s):
         payload = dict(
             chat_id=uid,
             text=text,
-            reply_markup={"inline_keyboard": [[button("🛍", action)]]},
+            reply_markup={
+                "inline_keyboard": [[button(for_user(s, uid)("noticebtn"), action)]]
+            },
         )
+        if getattr(text, "icons", None):
+            payload["entities"] = text.icons
         s.run(
             "insert into queue(method,payload) values('sendMessage',?)",
             s.box.encrypt(json.dumps(payload).encode()),
@@ -1774,9 +2462,7 @@ def maintenance(s):
         s.run("insert into notices values(?)", r[1])
         notify(
             r[0],
-            "⌛️ #"
-            + r[1]
-            + " · مهلت پرداخت تمام شد. اگر پرداخت کرده‌اید با پشتیبانی تماس بگیرید. / Expired",
+            for_user(s, r[0])("timeout", id=r[1]),
             "issue:" + r[1],
         )
     for r in s.run(
@@ -1786,9 +2472,92 @@ def maintenance(s):
         s.run("update members set reminded=1 where uid=?", r[0])
         notify(
             r[0],
-            "👋 سری به محصولات جدید viperai بزنید. / Discover new products",
+            for_user(s, r[0])("reminder"),
             "shop",
         )
+
+
+def enqueue(db, method, payload):
+    return db.run(
+        "insert into queue(method,payload) values(?,?)",
+        method,
+        db.box.encrypt(json.dumps(payload).encode()),
+    ).lastrowid
+
+
+def dispatch(token, db, job):
+    method = job["method"]
+    payload = json.loads(db.box.decrypt(job["payload"]))
+    notice = payload.pop("_after_invoice", None)
+    if method == "sendInvoice":
+        order = db.one(
+            "select status,expires from orders where id=? and uid=?",
+            payload["payload"],
+            payload["chat_id"],
+        )
+        if not order or order["status"] != "pending" or order["expires"] <= time.time():
+            with db.db:
+                db.run("delete from queue where id=?", job["id"])
+            return True
+    try:
+        api(token, method, **payload)
+    except urllib.error.HTTPError as error:
+        if error.code == 429:
+            return False
+        if error.code not in (400, 403):
+            raise
+        if method == "sendMessage" and error.code == 400 and plain_fallback(payload):
+            with db.db:
+                db.run(
+                    "update queue set payload=? where id=?",
+                    db.box.encrypt(json.dumps(payload).encode()),
+                    job["id"],
+                )
+            return True
+        print("Telegram rejected", method, error.code)
+        with db.db:
+            if method == "sendInvoice":
+                oid, buyer = payload["payload"], payload["chat_id"]
+                if db.run(
+                    "update orders set status='expired' where id=? and uid=? and status='pending'",
+                    oid,
+                    buyer,
+                ).rowcount:
+                    db.run("insert or ignore into notices values(?)", oid)
+                    db.expire()
+                    caption = for_user(db, buyer)("invoice_error", id=oid)
+                    enqueue(
+                        db,
+                        "sendMessage",
+                        dict(chat_id=buyer, text=caption, entities=caption.icons),
+                    )
+                    enqueue(
+                        db,
+                        "sendMessage",
+                        dict(
+                            chat_id=int(os.environ["ADMIN_ID"]),
+                            text=f"⚠️ فاکتور Stars ارسال نشد · #{oid} · HTTP {error.code}",
+                        ),
+                    )
+            db.run("delete from queue where id=?", job["id"])
+        return True
+    with db.db:
+        if notice:
+            enqueue(db, "sendMessage", notice)
+        db.run("delete from queue where id=?", job["id"])
+    return True
+
+
+def queue_results(db, jobs):
+    # Send the payment countdown only after Telegram accepts the invoice.
+    if len(jobs) == 2 and jobs[0][0] == "sendInvoice" and jobs[1][0] == "sendMessage":
+        jobs = [("sendInvoice", dict(jobs[0][1], _after_invoice=jobs[1][1]))]
+    urgent = None
+    for method, payload in jobs:
+        job_id = enqueue(db, method, payload)
+        if method == "answerPreCheckoutQuery":
+            urgent = job_id
+    return urgent
 
 
 def main():
@@ -1805,34 +2574,15 @@ def main():
         try:
             with db.db:
                 maintenance(db)
+            started = time.monotonic()
             for job in db.run(
                 "select * from queue order by (method='answerPreCheckoutQuery') desc,id limit 8"
             ).fetchall():
-                try:
-                    api(
-                        token,
-                        job["method"],
-                        **json.loads(db.box.decrypt(job["payload"])),
-                    )
-                except urllib.error.HTTPError as error:
-                    if error.code == 429:
-                        time.sleep(3)
-                        break
-                    if error.code not in (400, 403):
-                        raise
-                    print("Telegram rejected message", error.code)
-                    if error.code == 400 and job["method"] == "sendMessage":
-                        payload = json.loads(db.box.decrypt(job["payload"]))
-                        if plain_fallback(payload):
-                            with db.db:
-                                db.run(
-                                    "update queue set payload=? where id=?",
-                                    db.box.encrypt(json.dumps(payload).encode()),
-                                    job["id"],
-                                )
-                            continue
-                with db.db:
-                    db.run("delete from queue where id=?", job["id"])
+                if not dispatch(token, db, job):
+                    time.sleep(1)
+                    break
+                if time.monotonic() - started > 1:
+                    break
             pending = db.one("select 1 from queue")
             updates = api(
                 token,
@@ -1849,7 +2599,7 @@ def main():
                             "answerCallbackQuery",
                             callback_query_id=u["callback_query"]["id"],
                         )
-                    except urllib.error.HTTPError:
+                    except OSError:
                         pass
                 with db.db:
                     db.run("savepoint incoming")
@@ -1871,20 +2621,19 @@ def main():
                                     "sendMessage",
                                     dict(
                                         chat_id=m["chat"]["id"],
-                                        text="ورودی نامعتبر یا تکراری است. دوباره تلاش کنید. / Invalid or duplicate input.",
+                                        text=for_user(db, m["chat"]["id"])("invalid"),
                                     ),
                                 )
                             ]
                             if "chat" in m
                             else []
                         )
-                    for method, payload in jobs:
-                        db.run(
-                            "insert into queue(method,payload) values(?,?)",
-                            method,
-                            db.box.encrypt(json.dumps(payload).encode()),
-                        )
+                    urgent = queue_results(db, jobs)
                     db.save("offset", str(u["update_id"] + 1))
+                if urgent is not None:
+                    dispatch(
+                        token, db, db.one("select * from queue where id=?", urgent)
+                    )
         except Exception as error:
             print("Retrying:", type(error).__name__)
             time.sleep(4)
