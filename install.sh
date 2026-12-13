@@ -47,7 +47,8 @@ choose(){
   case "$1" in
     1) svc=viper-cloud-manager; folder=cloud-manager; admin=ADMIN_IDS; token=TELEGRAM_BOT_TOKEN;;
     2) svc=viper-exchange; folder=exchange; admin=ADMIN_ID; token=BOT_TOKEN;;
-    5) svc=viper-ai; folder=ai; admin=ADMIN_ID; token=BOT_TOKEN;;
+    4) svc=viper-store; folder=viperai; admin=ADMIN_ID; token=BOT_TOKEN;;
+    3) svc=viper-ai; folder=ai; admin=ADMIN_ID; token=BOT_TOKEN;;
     *) return 1;;
   esac
   base_id="$1"; instance_name="$instance"
@@ -60,7 +61,7 @@ installed(){ [[ -f "$unit" ]]; }
 # Enumerate only safe managed names, including retained/partial installations.
 instance_names(){
   local id="$1" prefix p name
-  case "$id" in 1) prefix=viper-cloud-manager;; 2) prefix=viper-exchange;; 5) prefix=viper-ai;; *) return 1;; esac
+  case "$id" in 1) prefix=viper-cloud-manager;; 2) prefix=viper-exchange;; 3) prefix=viper-ai;; 4) prefix=viper-store;; *) return 1;; esac
   for p in /etc/"$prefix"--* /opt/"$prefix"--* /var/lib/"$prefix"--* /etc/systemd/system/"$prefix"--*.service; do
     [[ -e "$p" ]] || continue
     name="${p##*/}"; name="${name#"$prefix"--}"; name="${name%.service}"
@@ -166,6 +167,7 @@ update_bot(){
   local stage="$TMP/repo/bots/$folder" save="$TMP/old-$svc" testenv="$TMP/test-$svc" active=0 f ok=1
   local -a items
   if [[ "$folder" == cloud-manager ]]; then items=(app requirements.txt README.md)
+  elif [[ "$folder" == viperai ]]; then items=(bot.py store.py bsc.py requirements.txt README.md tests)
   elif [[ "$folder" == ai ]]; then items=(suite bot.py agent.py documents.py providers.py configure.py requirements.txt README.md tests)
   else items=(bot.py engine.py renderer.py requirements.txt README.md tests manage.sh assets); fi
   rm -rf -- "$testenv" "$save"
@@ -244,6 +246,8 @@ if folder == 'cloud-manager':
               ('READ_ONLY_IDS','Read-only IDs (subset of admins; blank clears)',False),
               ('MONITOR_SECONDS','DNS monitoring interval (0 or >=300 seconds)',False),
               ('BACKUP_SECONDS','Backup interval (0 or >=3600 seconds)',False)]
+elif folder == 'viperai':
+    fields = [('BOT_TOKEN','Telegram bot token',True), ('ADMIN_ID','Store owner numeric ID',False)]
 elif folder == 'ai':
     fields = [('BOT_TOKEN','Telegram bot token',True),
               ('ADMIN_ID','Owner Telegram numeric ID (exclusive access)',False),
@@ -409,16 +413,17 @@ monitor_status(){
   else echo 'not installed'; fi
 }
 render_main_menu(){
-  local cloud exchange ai running=0 total=0 raw
+  local cloud exchange ai shop running=0 total=0 raw
   choose 1; cloud=$(status_line)
   choose 2; exchange=$(status_line)
-  choose 5; ai=$(status_line)
-  for raw in "$cloud" "$exchange" "$ai"; do
+  choose 3; ai=$(status_line)
+  choose 4; shop=$(status_line)
+  for raw in "$cloud" "$exchange" "$ai" "$shop"; do
     case "$raw" in active|inactive|failed|activating|deactivating|reloading|maintenance) total=$((total+1));; esac
     if [[ "$raw" == active ]]; then running=$((running+1)); fi
   done
   local id name extra=0
-  for id in 1 2 5; do
+  for id in 1 2 3 4; do
     while IFS= read -r name; do
       [[ -n "$name" ]] || continue
       choose "$id" "$name"; extra=$((extra+1))
@@ -431,11 +436,14 @@ render_main_menu(){
   ui_bot_row 1 'Cloud Manager' "$cloud"
   ui_bot_row 2 'Viper Exchange' "$exchange"
   ui_bot_row 3 'Viper AI' "$ai"
-  ui_bot_row 4 'Viper Monitor' "$(monitor_status)"
-  ui_item 5 'Manage bot instances'
-  ui_item 6 'Service overview'
-  ui_item 7 'Update all bots'
-  ui_item 8 'Update manager'
+  ui_bot_row 4 'viperai Store' "$shop"
+  printf '\n'
+  ui_bot_row 5 'Viper Monitor' "$(monitor_status)"
+  printf '\n'
+  ui_item 6 'Manage bot instances'
+  ui_item 7 'Service overview'
+  ui_item 8 'Update all bots'
+  ui_item 9 'Update manager'
   ui_item 0 'Exit'
   printf '\n'; ui_rule
 }
@@ -465,8 +473,8 @@ render_bot_menu(){
 
 show_overview(){
   local id raw enabled pid memory name entry
-  local -a entries=(1 2 5)
-  for id in 1 2 5; do while IFS= read -r name; do [[ -z "$name" ]] || entries+=("$id:$name"); done < <(instance_names "$id"); done
+  local -a entries=(1 2 3 4)
+  for id in 1 2 3 4; do while IFS= read -r name; do [[ -z "$name" ]] || entries+=("$id:$name"); done < <(instance_names "$id"); done
   ui_header 'SERVICE OVERVIEW' 'Read-only systemd information'
   for entry in "${entries[@]}"; do
     id=${entry%%:*}; name=''; [[ "$entry" != *:* ]] || name=${entry#*:}
@@ -486,8 +494,8 @@ show_overview(){
 }
 update_all(){
   local id yes done_count=0 failed_count=0 name entry
-  local -a selected=() entries=(1 2 5)
-  for id in 1 2 5; do while IFS= read -r name; do [[ -z "$name" ]] || entries+=("$id:$name"); done < <(instance_names "$id"); done
+  local -a selected=() entries=(1 2 3 4)
+  for id in 1 2 3 4; do while IFS= read -r name; do [[ -z "$name" ]] || entries+=("$id:$name"); done < <(instance_names "$id"); done
   ui_header 'BATCH UPDATE' 'Each bot is tested and backed up before replacement'
   for entry in "${entries[@]}"; do
     id=${entry%%:*}; name=''; [[ "$entry" != *:* ]] || name=${entry#*:}
@@ -513,7 +521,7 @@ instances_menu(){
   while true; do
     ui_header 'BOT INSTANCES' 'Separate tokens, data, settings and service processes'
     entries=()
-    for type in 1 2 5; do
+    for type in 1 2 3 4; do
       while IFS= read -r name; do
         [[ -n "$name" ]] || continue
         choose "$type" "$name"; entries+=("$type:$name")
@@ -527,9 +535,9 @@ instances_menu(){
     case "$selection" in
       0) return;;
       n|N)
-        ui_item 1 'Cloud Manager'; ui_item 2 'Viper Exchange'; ui_item 5 'Viper AI'
+        ui_item 1 'Cloud Manager'; ui_item 2 'Viper Exchange'; ui_item 3 'Viper AI'; ui_item 4 'viperai Store'
         read -r -p '  Bot type > ' type <&3 || continue
-        [[ "$type" =~ ^(1|2|5)$ ]] || { echo 'Invalid type.'; pause_menu; continue; }
+        [[ "$type" =~ ^(1|2|3|4)$ ]] || { echo 'Invalid type.'; pause_menu; continue; }
         read -r -p '  Unique name (lowercase, e.g. shop) > ' name <&3 || continue
         choose "$type" "$name" || { echo 'Invalid name (1-16 lowercase letters/digits/hyphens, starts with a letter, no trailing hyphen).'; pause_menu; continue; }
         [[ -n "$name" ]] || { echo 'A name is required.'; pause_menu; continue; }
@@ -567,6 +575,8 @@ repair_bot(){
     chmod -R a+rX "$root/app" || return 1
   elif [[ "$folder" == ai ]]; then
     chmod -R a+rX "$root/suite" && chmod a+r "$root/"*.py || return 1
+  elif [[ "$folder" == viperai ]]; then
+    chmod a+r "$root/bot.py" "$root/store.py" "$root/bsc.py" || return 1
   else
     chmod a+r "$root/bot.py" "$root/engine.py" "$root/renderer.py" || return 1
   fi
@@ -648,18 +658,19 @@ while true; do
   read -r -p '  Select option > ' n <&3 || break
   case "$n" in
     1|2) choose "$n"; bot_menu;;
-    3) choose 5; bot_menu;;
-    8) if source_tree && bash -n "$TMP/repo/install.sh" && replace_manager; then
+    3) choose 3; bot_menu;;
+    4) choose 4; bot_menu;;
+    9) if source_tree && bash -n "$TMP/repo/install.sh" && replace_manager; then
          echo 'Manager updated. Reopening control center...'
          restart_manager
          echo 'Automatic restart failed. Run viperbot again.'
          break
        fi
        echo 'Manager update failed.'; pause_menu;;
-    5) instances_menu;;
-    4|9) monitor_menu;;
-    6) show_overview;;
-    7) update_all;;
+    6) instances_menu;;
+    5) monitor_menu;;
+    7) show_overview;;
+    8) update_all;;
     0) break;;
     *) echo 'Invalid option'; pause_menu;;
   esac

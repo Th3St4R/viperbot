@@ -7,17 +7,18 @@ choose(){
   case "$1" in
     1) svc=viper-cloud-manager;folder=cloud-manager;;
     2) svc=viper-exchange;folder=exchange;;
-    5) svc=viper-ai;folder=ai;;
+    4) svc=viper-store;folder=viperai;;
+    3) svc=viper-ai;folder=ai;;
   esac
 }
 instance_names(){ :; }
 installed(){ [[ "$folder" != ai ]]; }
 status_line(){
-  case "$folder" in cloud-manager) echo active;; exchange) echo failed;; ai) echo 'not installed';; esac
+  case "$folder" in cloud-manager) echo active;; exchange) echo failed;; ai|viperai) echo 'not installed';; esac
 }
 NO_COLOR=1 ui_init
 output=$(render_main_menu)
-for expected in 'CONTROL CENTER' '1 / 2 installed' 'Cloud Manager' '[RUNNING]' 'Viper Exchange' '[FAILED]' 'Viper AI' '[NOT INSTALLED]' 'Update all bots' ' 3  Viper AI' ' 8  Update manager' ' 5  Manage bot instances' ' 6  Service overview' ' 7  Update all bots' ' 4  Viper Monitor'; do
+for expected in '4  viperai Store' 'CONTROL CENTER' '1 / 2 installed' 'Cloud Manager' '[RUNNING]' 'Viper Exchange' '[FAILED]' 'Viper AI' '[NOT INSTALLED]' 'Update all bots' ' 3  Viper AI' ' 9  Update manager' ' 6  Manage bot instances' ' 7  Service overview' ' 8  Update all bots' ' 5  Viper Monitor'; do
   [[ "$output" == *"$expected"* ]] || { printf 'Missing %s\n' "$expected"; exit 1; }
 done
 [[ "$output" != *$'\033'* ]]
@@ -25,13 +26,14 @@ for removed in 'YOUR BOTS' 'QUICK ACTIONS' '03 / MANAGER' 'Install Cloud Manager
   [[ "$output" != *"$removed"* ]] || { printf 'Obsolete menu entry: %s\n' "$removed"; exit 1; }
 done
 # Ensure the visible menu maps to the real dispatcher, without running systemd.
-grep -Fq '3) choose 5; bot_menu;;' install.sh
-grep -Fq '5) instances_menu;;' install.sh
-grep -Fq '4|9) monitor_menu;;' install.sh
-grep -Fq '8) if source_tree' install.sh
-[[ "$output" == *'Cloud Manager'*'Viper Exchange'*'Viper AI'*'Viper Monitor'*'Manage bot instances'*'Service overview'*'Update all bots'*'Update manager'* ]]
+grep -Fq '3) choose 3; bot_menu;;' install.sh
+grep -Fq '4) choose 4; bot_menu;;' install.sh
+grep -Fq '6) instances_menu;;' install.sh
+grep -Fq '5) monitor_menu;;' install.sh
+grep -Fq '9) if source_tree' install.sh
+[[ "$output" == *'Cloud Manager'*'Viper Exchange'*'Viper AI'*'viperai Store'*'Viper Monitor'*'Manage bot instances'*'Service overview'*'Update all bots'*'Update manager'* ]]
 grep -Fq 'bash "$TMP/repo/viper-monitor/install.sh"' install.sh
-choose 5
+choose 3
 output=$(render_bot_menu)
 [[ "$output" == *'12  AI providers / API keys'* ]]
 choose 2
@@ -48,7 +50,9 @@ choose 2 shop
 [[ "$svc" == viper-exchange--shop && "$state" == /var/lib/viper-exchange--shop && "$conf" == /etc/viper-exchange--shop/bot.env ]]
 choose 1 test
 [[ "$svc" == viper-cloud-manager--test && "$unit" == /etc/systemd/system/viper-cloud-manager--test.service ]]
-choose 5 work
+choose 4 shop
+[[ "$folder" == viperai && "$svc" == viper-store--shop ]]
+choose 3 work
 [[ "$folder" == ai && "$svc" == viper-ai--work ]]
 choose 2
 [[ "$svc" == viper-exchange && -z "$instance_name" ]]
