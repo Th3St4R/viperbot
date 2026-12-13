@@ -91,3 +91,15 @@ SCRIPT
   [[ ! -e "$TMP" ]]
 )
 printf 'Manager self-update restart smoke test passed.\n'
+
+# Check the same isolated file set copied by the store updater.
+(
+  stage=$(mktemp -d)
+  trap 'rm -rf -- "$stage"' EXIT
+  grep -Fq 'VIPER_INSTANCE="$instance_name" VIPER_MINIAPP_PORT=' install.sh
+  grep -Fq 'items=(bot.py store.py bsc.py requirements.txt README.md tests)' install.sh
+  cp -R bots/viperai/{bot.py,store.py,bsc.py,requirements.txt,README.md,tests} "$stage/"
+  python3 -m compileall -q "$stage"
+  grep -Fq "if [[ ! -v VIPER_INSTANCE ]]; then" bots/viperai/install.sh
+)
+echo 'Store manager entry and update layout passed.'

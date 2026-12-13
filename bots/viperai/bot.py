@@ -1,3 +1,5 @@
+import secrets
+import store as commerce
 import bsc
 import os, sys, json, time, urllib.request, urllib.error, getpass, re, sqlite3
 from pathlib import Path
@@ -53,6 +55,15 @@ class Bot:
 
     def handle(self, update):
         s = self.s
+        if "pre_checkout_query" in update:
+            q = update["pre_checkout_query"]
+            ok = commerce.review_stars(s, q, q["from"]["id"])
+            data = dict(pre_checkout_query_id=q["id"], ok=ok)
+            if not ok:
+                data["error_message"] = (
+                    "Invoice expired or invalid · فاکتور نامعتبر است"
+                )
+            return [("answerPreCheckoutQuery", data)]
         cb = update.get("callback_query", {})
         msg = cb.get("message") or update.get("message", {})
         if msg.get("chat", {}).get("type") != "private":
@@ -65,15 +76,33 @@ class Bot:
         user = s.one("select * from users where uid=?", uid)
         action = cb.get("data", "")
         text = msg.get("text", "").strip()
-        if text == "/start":
+        first = not s.one("select 1 from members where uid=?", uid)
+        s.run(
+            "insert into members(uid,seen) values(?,?) on conflict(uid) do update set seen=excluded.seen,reminded=0",
+            uid,
+            int(time.time()),
+        )
+        if not cb and text == "/start" and first:
+            action = "lang"
+        elif not cb and text.startswith("/start p_") and text[9:].isdigit():
+            action = "p:" + text[9:]
+        elif not cb and text == "/start":
             action = "home"
-        if text == "/paysupport":
+        if not cb and text == "/paysupport":
             action = "support"
         en = action == "en" if action in ("fa", "en") else user["lang"] == "en"
 
         def t(f, e):
             return e if en else f
 
+        labels = dict(
+            shop="🏪 فروشگاه",
+            wallet="💳 کیف پول",
+            profile="👤 پروفایل",
+            orders="📦 سفارش‌ها",
+            support="🎧 پشتیبانی",
+            lang="🌐 زبان",
+        )
         results = []
         home = button(t("🏠 منوی اصلی", "🏠 Home"), "home")
         back = button(t("بازگشت", "Back"), "home")
@@ -95,11 +124,39 @@ class Bot:
 
         def ask(step, prompt):
             s.run("update users set step=? where uid=?", step, uid)
-            return send(prompt, [[back]])
+            rows = [[back]]
+            if step.startswith(("tx:", "receipt:")):
+                oid = step.split(":")[1]
+                rows = [
+                    *(
+                        [
+                            [
+                                button(
+                                    t("✅ بررسی پرداخت", "Check payment"),
+                                    "retry:" + oid,
+                                )
+                            ]
+                        ]
+                        if s.setting("hash:" + oid)
+                        else []
+                    ),
+                    [button(t("لغو", "Cancel"), "cancel:" + oid), home],
+                ]
+            return send(prompt, rows)
 
         def invoice(oid, amount, address):
+            info = s.one(
+                "select name,qty from orders o left join product p on p.id=o.pid where o.id=? and uid=?",
+                oid,
+                uid,
+            )
+            title = (
+                f"📦 {info[0]} × {info[1]}"
+                if info[0]
+                else t("💳 شارژ کیف پول", "💳 Wallet credit")
+            )
             return (
-                f"#{oid} · USDT · BEP20 (BSC)\n{amount//1000000}.{amount%1000000:06d} USDT\n{address}\n"
+                f"🧾 {title}\n#{oid} · USDT · BEP20 (BSC)\n{amount//1000000}.{amount%1000000:06d} USDT\n{address}\n"
                 + t(
                     "مهلت از صدور فاکتور ۲۰ دقیقه است. مبلغ دقیق باید بعد از کسر کارمزد برسد. لینک تراکنش BscScan یا هش را بفرستید.",
                     "20 minutes from issue. Send the exact amount after fees, then paste the BscScan link or hash.",
@@ -109,9 +166,20 @@ class Bot:
         s.expire()
         step = user["step"]
         s.run("update users set step='' where uid=?", uid)
+        if owner and step.startswith("load:") and not action and "document" in msg:
+            imported = commerce.read_stock(msg["document"], os.environ["BOT_TOKEN"])
+            if len(imported) > 10000:
+                raise ValueError
+            text = "\n".join(imported)
+        if owner and action.startswith("pull:"):
+            step = "load:" + action.split(":")[1]
+            text = "\n".join(commerce.pull(step.split(":")[1]))
+            action = ""
         if not action and step and text:
             task, _, arg = step.partition(":")
             if task == "ticket":
+                if arg:
+                    text = arg + "\n" + text
                 tid = s.run(
                     "insert into tickets(uid,body) values(?,?)", uid, text[:1500]
                 ).lastrowid
@@ -136,6 +204,7 @@ class Bot:
                     if not (
                         0 < len(cat) <= 30
                         and 0 < len(name) <= 45
+                        and all(x.strip() for x in cat.split("/"))
                         and 0 < int(price) <= 100000000
                         and len(details) <= 1000
                     ):
@@ -162,15 +231,23 @@ class Bot:
                         if not 0 < int(text) <= 100000000:
                             raise ValueError
                         s.run("update product set price=? where id=?", int(text), arg)
+                        if s.setting("template:" + arg) == "1":
+                            s.save("priced:" + arg, "1")
                         alert = int(text) < p["price"]
                     if alert and p["active"]:
-                        for w in s.run("select uid from watch where pid=?", arg):
+                        nowprice = s.one("select price from product where id=?", arg)[0]
+                        note = (
+                            "🔔 موجود شد!"
+                            if task == "load"
+                            else f"🏷 کاهش قیمت! ${p['price']/100:.2f} → (−{(1-nowprice/p['price'])*100:.1f}%)"
+                        )
+                        for w in s.run(
+                            "select uid from watch where pid=? union select uid from members where news=1",
+                            arg,
+                        ):
                             send(
-                                "🔔 "
-                                + p["name"]
-                                + " · "
-                                + ("موجود شد" if task == "load" else "کاهش قیمت"),
-                                [[button("🛍", f"p:{arg}")]],
+                                f"{note}\n{p['category']} › {p['name']} · ${nowprice/100:.2f} · 📦 {s.available(arg)}",
+                                [[button("🛍 خرید", f"p:{arg}")]],
                                 w[0],
                             )
                     action = "manage:" + arg
@@ -180,12 +257,66 @@ class Bot:
         key, _, arg = action.partition(":")
 
         def deliver(customer, oid):
-            send("✅ #" + oid, [[button("📦", "order:" + oid)]], customer)
+            order = s.one("select * from orders where id=?", oid)
+            fa = s.one("select lang from users where uid=?", customer)[0] == "fa"
+            title = (
+                ("✅ خرید موفق" if fa else "✅ Purchased")
+                if order["pid"]
+                else ("✅ کیف پول شارژ شد" if fa else "✅ Wallet credited")
+            )
+            send(
+                title + f" · #{oid} · ${order['total']/100:.2f}",
+                [[button("📦", "order:" + oid), button("🏠", "home")]],
+                customer,
+            )
             for code in s.delivery(customer, oid):
                 send(code, [], customer, True)
+            if customer != self.admin:
+                remaining = (
+                    f" · انبار {s.available(order['pid'])}"
+                    if order["pid"]
+                    else " · شارژ کیف پول"
+                )
+                send(
+                    f"✅ #{oid} · {customer} · ${order['total']/100:.2f}" + remaining,
+                    [[button("جزئیات", "inspect:" + oid)]],
+                    self.admin,
+                )
             return results
 
+        if "successful_payment" in msg:
+            q = msg["successful_payment"]
+            oid = q["invoice_payload"]
+            charge = q["telegram_payment_charge_id"]
+            if s.one("select 1 from orders where ref=?", "stars:" + charge):
+                return []
+            if not commerce.review_stars(s, q, uid, True):
+                s.run(
+                    "insert or ignore into issues values(?,?,?,?)",
+                    charge,
+                    uid,
+                    oid,
+                    q["total_amount"],
+                )
+                send(
+                    f"⚠️ پرداخت نیازمند تطبیق دستی #{oid} · {uid} · {q['total_amount']} XTR\n{charge}",
+                    [[panel]],
+                    self.admin,
+                    True,
+                )
+                return send(
+                    t(
+                        "پرداخت نیاز به بررسی دارد، دوباره پرداخت نکنید.",
+                        "Payment under review. Do not pay again.",
+                    )
+                )
+            return deliver(uid, oid)
         if key == "identity":
+            r = s.one("select state from identity where uid=?", uid)
+            if r and r[0] == "review":
+                return send(t("در انتظار بررسی مدیر", "Under review"))
+            if r and r[0] == "verified":
+                return send(t("قبلاً تأیید شده است", "Already verified"))
             if not os.getenv("BANK_CARD") or not os.getenv("TOMAN_RATE"):
                 raise ValueError
             return ask(
@@ -285,71 +416,278 @@ class Bot:
             customer = s.reconcile(oid, text)
             send("تأیید شد.", [[panel]])
             return deliver(customer, oid)
-        if key == "qty":
-            pid, price, qty = map(int, arg.split(":"))
-            if not 1 <= qty <= 10 or qty > s.available(pid):
+
+        def page(rows, route, number, last):
+            number = int(number or 0)
+            if number < 0:
                 raise ValueError
+            nav = []
+            if number:
+                nav.append(button("◀", f"{route}:{number-1}"))
+            if len(rows) > (number + 1) * 16:
+                nav.append(button("▶", f"{route}:{number+1}"))
+            return rows[number * 16 : number * 16 + 16] + ([nav] if nav else []) + last
+
+        def money(c):
+            rate = int(s.setting("toman", os.getenv("TOMAN_RATE") or "0"))
+            return f"${c/100:.2f}" + (
+                f" (≈ {c*rate//100:,} " + t("تومان", "IRT") + ")" if rate else ""
+            )
+
+        def quote(pid, qty, code=""):
+            total = commerce.price(s, uid, pid, qty, code) if pid else qty
+            if not pid and not 100 <= total <= 10000000:
+                raise ValueError
+            token = secrets.token_hex(7)
+            ratio = int(s.setting("ratio", "0"))
+            stars = (total * ratio + 99) // 100
+            s.run("delete from drafts where until<=?", time.time())
+            s.run(
+                "insert into drafts values(?,?,?,?)",
+                token,
+                uid,
+                json.dumps([pid, qty, total, code, stars]),
+                int(time.time()) + 1200,
+            )
             rows = []
+            if pid:
+                p = s.one("select * from product where id=?", pid)
+                stock = s.available(pid)
+                body = (
+                    t("روش پرداخت را انتخاب کنید", "Select payment")
+                    + f"\n📦 {p['name']}\n✅ {stock} · "
+                    + t("تحویل فوری", "Instant delivery")
+                    + f"\n{qty} × ${p['price']/100:.2f}"
+                )
+                if total < qty * p["price"]:
+                    body += f"\n🏷 −{money(qty*p['price']-total)}"
+                rows.append(
+                    [
+                        button("−", f"change:{token}:{max(1,qty-1)}"),
+                        button(str(qty), f"custom:{token}"),
+                        button("+", f"change:{token}:{min(stock,qty+1)}"),
+                    ]
+                )
+                rows.append(
+                    [
+                        button(t("تعداد دلخواه", "Custom quantity"), "custom:" + token),
+                        button(
+                            t("🛒 خرید همه", "Buy all") + f" ({stock})",
+                            f"change:{token}:{stock}",
+                        ),
+                    ]
+                )
+                rows.append(
+                    [
+                        button(
+                            t("💳 پرداخت از کیف پول", "Pay from wallet")
+                            + f" (${user['balance']/100:.2f})",
+                            "pay:wallet:" + token,
+                        )
+                    ]
+                )
+                rows.append(
+                    [button(t("کد تخفیف دارم", "Promo code"), "promo:" + token)]
+                )
+            else:
+                body = t("💳 شارژ کیف پول", "💳 Wallet top-up")
+            body += "\n🧮 " + t("جمع کل", "Total") + " · " + money(total)
+            if stars:
+                rows.append(
+                    [button(f"⭐ {stars} Stars", "pay:star:" + token, "success")]
+                )
             if os.getenv("BSC_ADDRESS"):
-                rows.append([button("USDT · BEP20", "bsc:" + arg)])
+                rows.append([button("USDT · BEP20", "pay:bsc:" + token)])
             if os.getenv("BANK_CARD") and os.getenv("TOMAN_RATE"):
-                verified = s.one(
+                ok = s.one(
                     "select 1 from identity where uid=? and state='verified'", uid
                 )
                 rows.append(
                     [
                         button(
                             (
-                                "کارت به کارت"
-                                if verified
-                                else "احراز هویت برای پرداخت ریالی"
+                                t("کارت به کارت", "Bank transfer")
+                                if ok
+                                else t("🪪 احراز هویت برای پرداخت ریالی", "Verify card")
                             ),
-                            "card:" + arg if verified else "identity",
+                            "pay:card:" + token if ok else "identity",
                         )
                     ]
                 )
-            controls = [
-                button(str(n), f"qty:{pid}:{price}:{n}")
-                for n in range(1, min(10, s.available(pid)) + 1)
-            ]
+            if not pid and not rows:
+                body += t("\nشارژ هنوز فعال نشده.", "\nTop-up is unavailable.")
             return send(
-                f"{qty} × ${price/100:.2f} = ${price*qty/100:.2f}",
-                [controls[:5]]
-                + ([controls[5:]] if len(controls) > 5 else [])
-                + rows
-                + [[home]],
+                body,
+                rows + [[button(t("بازگشت", "Back"), f"p:{pid}" if pid else "wallet")]],
             )
-        if key in ("bsc", "card"):
+
+        if key == "qty":
             pid, price, qty = map(int, arg.split(":"))
-            if key == "card" and (
-                not os.getenv("BANK_CARD")
-                or not os.getenv("TOMAN_RATE")
-                or not s.one(
+            if s.one("select 1 from product where id=? and price=?", pid, price):
+                return quote(pid, qty)
+            raise ValueError
+        if key == "topup":
+            return ask(
+                key,
+                t("💵 مبلغ شارژ به دلار، حداقل ۱ دلار", "Amount in USD, minimum $1"),
+            )
+        if not action and step == "topup":
+            if not re.fullmatch(r"\d{1,6}([.٫]\d{1,2})?", text):
+                raise ValueError
+            from decimal import Decimal
+
+            return quote(None, int(Decimal(text.replace("٫", ".")) * 100))
+        if key in ("custom", "promo"):
+            return ask(
+                action,
+                (
+                    t("تعداد را بنویسید", "Enter quantity")
+                    if key == "custom"
+                    else t("کد تخفیف را بفرستید", "Enter promo code")
+                ),
+            )
+        if not action and step.startswith(("custom:", "promo:")):
+            key, arg = step.split(":")
+        if key in ("change", "custom", "promo", "pay", "bsc", "card"):
+            if key in ("card", "bsc"):
+                method = key
+                pid, price, qty = map(int, arg.split(":"))
+                total = price * qty
+                code = ""
+                if not pid:
+                    raise ValueError
+            else:
+                token = arg.split(":")[-1] if key == "pay" else arg.split(":")[0]
+                draft = s.one(
+                    "select data from drafts where token=? and uid=? and until>?",
+                    token,
+                    uid,
+                    time.time(),
+                )
+                if not draft:
+                    return send(
+                        t(
+                            "فاکتور منقضی شده یا استفاده شده است.",
+                            "Quote expired or used.",
+                        )
+                    )
+                pid, qty, total, code, stars = json.loads(draft[0])
+                if key == "promo":
+                    try:
+                        return quote(pid, qty, text.upper())
+                    except ValueError:
+                        return ask(
+                            step,
+                            t(
+                                "کد نامعتبر، مصرف‌شده یا منقضی است.",
+                                "Invalid or expired code.",
+                            ),
+                        )
+                if key == "change":
+                    return quote(pid, int(arg.split(":")[1]), code)
+                if key == "custom":
+                    return quote(pid, int(text), code)
+                method = arg.split(":")[0]
+                s.run("delete from drafts where token=?", token)
+            if method == "wallet" and (not pid or user["balance"] < total):
+                return send(
+                    t("موجودی کافی نیست.", "Insufficient credit."),
+                    [[button(t("افزایش موجودی", "Top up"), "topup")], [home]],
+                )
+            if method == "card" and not (
+                os.getenv("BANK_CARD")
+                and os.getenv("TOMAN_RATE")
+                and s.one(
                     "select 1 from identity where uid=? and state='verified'", uid
                 )
             ):
                 raise ValueError
-            if key == "bsc" and not os.getenv("BSC_ADDRESS"):
+            if method == "bsc" and not os.getenv("BSC_ADDRESS"):
                 raise ValueError
-            oid = s.reserve(uid, pid, qty, price)
-            if key == "bsc":
+            current = s.one(
+                "select id from orders where uid=? and status in ('pending','authorized','review')",
+                uid,
+            )
+            if current:
+                return send(
+                    t("یک فاکتور باز دارید.", "You have an open invoice."),
+                    [[button("#" + current[0], "order:" + current[0])], [home]],
+                )
+            oid = commerce.reserve(s, uid, pid, qty, total, code)
+            if method == "wallet":
+                commerce.move(s, uid, -total, "-" + oid)
+                s.settle(uid, oid, total, "wallet:" + oid)
+                return deliver(uid, oid)
+            if (
+                method == "star"
+                and (total * int(s.setting("ratio", "0")) + 99) // 100 != stars
+            ):
+                raise ValueError
+            if method == "star" and stars > 0:
+                s.run("insert into stars values(?,?,null)", oid, stars)
+                title = (
+                    s.one("select name from product where id=?", pid)[0]
+                    if pid
+                    else t("شارژ کیف پول", "Wallet credit")
+                )
+                results.append(
+                    (
+                        "sendInvoice",
+                        dict(
+                            chat_id=uid,
+                            title=title[:32],
+                            description=f"viperai · #{oid} · {money(total)}",
+                            payload=oid,
+                            provider_token="",
+                            currency="XTR",
+                            prices=[dict(label=title, amount=stars)],
+                            start_parameter="invoice-" + oid,
+                        ),
+                    )
+                )
+                return send(
+                    t("مهلت پرداخت ۲۰ دقیقه", "Pay within 20 minutes"),
+                    [[button(t("لغو", "Cancel"), "cancel:" + oid)], [home]],
+                )
+            if method == "bsc":
                 address = os.environ["BSC_ADDRESS"]
                 amount = s.quote(uid, oid, address)
-                return ask(
-                    "tx:" + oid,
-                    invoice(oid, amount, address),
-                )
+                return ask("tx:" + oid, invoice(oid, amount, address))
+            if method != "card":
+                raise ValueError
             rate = int(os.environ["TOMAN_RATE"])
-            if rate * price * qty < 100:
+            if rate * total < 100:
                 raise ValueError
             s.save("rate:" + oid, str(rate))
             return ask(
                 "receipt:" + oid,
-                f"#{oid} · مهلت ۲۰ دقیقه\n{rate*price*qty//100} تومان\n{os.environ['BANK_CARD']}\nعکس رسید را بفرستید.",
+                f"#{oid} · مهلت ۲۰ دقیقه\n{rate*total//100:,} تومان\n{os.environ['BANK_CARD']}\nعکس رسید را بفرستید.",
             )
+        if key == "cancel":
+            if not s.run(
+                "update orders set status='expired' where uid=? and id=? and status='pending'",
+                uid,
+                arg,
+            ).rowcount:
+                raise ValueError
+            s.run("insert or ignore into notices values(?)", arg)
+            s.expire()
+            return send(
+                t(
+                    "لغو شد. اگر پرداخت کرده‌اید به پشتیبانی پیام دهید.",
+                    "Cancelled. Contact support if already paid.",
+                )
+            )
+        if key == "retry":
+            if not s.one("select 1 from orders where uid=? and id=?", uid, arg):
+                raise ValueError
+            step = "tx:" + arg
+            text = s.setting("hash:" + arg)
+            action = ""
         if not action and step.startswith("tx:"):
             oid = step.split(":")[1]
             try:
+                s.save("hash:" + oid, bsc.parse_hash(text))
                 if not s.verify(uid, oid, text):
                     return send(t("این سفارش قبلاً تحویل شده.", "Already delivered."))
             except bsc.PaymentError as err:
@@ -403,24 +741,294 @@ class Bot:
                 return send(t("این تراکنش قبلاً ثبت شده.", "Transaction already used."))
             return deliver(uid, oid)
         if owner:
+            prompts = {
+                "ratio": "تعداد Stars برای یک دلار. صفر برای توقف صدور فاکتور جدید",
+                "toman": "نرخ نمایشی تومان برای هر دلار",
+                "dealer": "شناسه عددی مشتری | درصد نمایندگی (صفر برای حذف)",
+                "voucher": "کد | درصد | اعتبار به روز | ظرفیت کل",
+                "broadcast": "متن خبرنامه برای اعضایی که رضایت داده‌اند",
+                "rename": "نام جدید محصول",
+                "details": "متن جدید توضیحات و ضمانت",
+                "cost": "هزینه تأمین هر واحد به سنت دلار",
+                "tiers": "حداقل تعداد و قیمت واحد به سنت، مثال 10=120,20=110 یا 0 برای حذف",
+                "lookup": "شماره سفارش را بفرستید",
+                "label": "نام جدید دکمه را بفرستید. برای بازنشانی - بفرستید.",
+                "replace": "شماره سفارش برای جایگزینی یک کد از انبار",
+            }
+            if key == "catalog":
+                return send(
+                    "الگوها به‌صورت مخفی و بدون موجودی ساخته می‌شوند. قیمت اولیه یک سنت فقط جای‌نگهدار است. قبل از نمایش، قیمت و شرایط واقعی را ثبت کنید.",
+                    [[button("ساخت الگوهای فروشگاه", "seed")], [panel]],
+                )
+            if key == "seed":
+                for category, names in [
+                    ("🧠 هوش مصنوعی/ChatGPT/PLUS", ["اشتراک یک ماهه", "تمدید شخصی"]),
+                    ("🧠 هوش مصنوعی/ChatGPT/GO", ["اشتراک یک ماهه"]),
+                    ("🧠 هوش مصنوعی/Gemini", ["Plus شش ماهه", "Pro لینک فعال‌سازی"]),
+                    ("🧠 هوش مصنوعی/Claude", ["Pro"]),
+                    ("🧠 هوش مصنوعی/Cursor", ["Pro"]),
+                    ("🧠 هوش مصنوعی/Notion", ["Business"]),
+                    ("🧠 هوش مصنوعی/Perplexity", ["Pro"]),
+                    ("🧠 هوش مصنوعی/Grok", ["SuperGrok"]),
+                    ("🎶 موسیقی/Spotify/Individual", ["یک ماهه", "سه ماهه"]),
+                    ("🎁 تلگرام پرمیوم", ["سه ماهه", "شش ماهه", "یک ساله"]),
+                    (
+                        "سایر محصولات/CapCut",
+                        ["Pro یک ماهه", "Pro هفت روزه", "Pro پانزده روزه"],
+                    ),
+                    ("سایر محصولات/Canva", ["Pro یک ماهه"]),
+                ]:
+                    for name in names:
+                        r = s.run(
+                            "insert or ignore into product(category,name,price,details,active) values(?,?,1,'توضیحات و شرایط ضمانت را ثبت کنید',0)",
+                            category,
+                            name,
+                        )
+                        if r.rowcount:
+                            s.save("template:" + str(r.lastrowid), "1")
+                return send(
+                    "الگوها در انبار هستند.", [[button("انبار", "inventory")], [panel]]
+                )
+            if key == "allorders":
+                rows = [
+                    [button(f"#{o[0]} · {o[1]} · {o[2]}", "inspect:" + o[0])]
+                    for o in s.run(
+                        "select id,uid,status from orders order by created desc,rowid desc"
+                    )
+                ]
+                return send(
+                    "سفارش‌های فروشگاه", page(rows, "allorders", arg, [[panel]])
+                )
+            if key == "inspect":
+                step = "lookup"
+                text = arg
+                action = ""
+            if key == "options":
+                return send(
+                    "تنظیمات فروشگاه",
+                    [
+                        [button("⭐ نرخ Stars", "ratio"), button("نرخ تومان", "toman")],
+                        [button("نماینده", "dealer"), button("کد تخفیف", "voucher")],
+                        [
+                            button("خبرنامه", "broadcast"),
+                            button("نام دکمه‌ها", "labels"),
+                        ],
+                        [button("بکاپ رمزدار روی سرور", "snapshot")],
+                        [panel],
+                    ],
+                )
+            if key == "labels":
+                return send(
+                    "دکمه را انتخاب کنید",
+                    [
+                        [button(s.setting("label:" + a, n), "label:" + a)]
+                        for a, n in labels.items()
+                    ]
+                    + [[panel]],
+                )
+            if key == "snapshot":
+                return send(
+                    "نسخه رمزدار ذخیره شد · backups/" + commerce.snapshot(s), [[panel]]
+                )
+            if key in prompts:
+                current = s.setting(key + (":" + arg if arg else ""))
+                if key in ("details", "rename"):
+                    r = s.one("select name,details from product where id=?", arg)
+                    if not r:
+                        raise ValueError
+                    current = r[int(key == "details")]
+                return ask(
+                    action,
+                    ("فعلی · " + current + "\n" if current else "") + prompts[key],
+                )
+            if not action and step.split(":")[0] in prompts and text:
+                k, _, a = step.partition(":")
+                fields = [v.strip() for v in text.split("|")]
+                if k in ("ratio", "toman", "cost"):
+                    if not 0 <= int(text) <= 100000000:
+                        raise ValueError
+                    s.save(step, str(int(text)))
+                elif k == "dealer":
+                    customer, pct = map(int, fields)
+                    if not 0 <= pct <= 99 or customer <= 0:
+                        raise ValueError
+                    s.save("dealer:" + str(customer), str(pct))
+                elif k == "voucher":
+                    c, pct, days, uses = fields
+                    if (
+                        not re.fullmatch("[a-zA-Z0-9_-]{2,30}", c)
+                        or not 1 <= int(pct) <= 99
+                        or not 1 <= int(days) <= 3650
+                        or int(uses) < 1
+                    ):
+                        raise ValueError
+                    s.run(
+                        "insert into coupons values(?,?,?,?)",
+                        c.upper(),
+                        int(pct),
+                        int(time.time()) + 86400 * int(days),
+                        int(uses),
+                    )
+                elif k == "broadcast":
+                    s.save("draftnews", text[:3500])
+                    return send(
+                        text[:3500], [[button("تأیید ارسال", "publish")], [panel]]
+                    )
+                elif k == "tiers":
+                    pairs = (
+                        []
+                        if text == "0"
+                        else [
+                            tuple(map(int, item.split("="))) for item in text.split(",")
+                        ]
+                    )
+                    if len(pairs) > 12 or any(
+                        not 2 <= n <= 1000000 or not 0 < c <= 100000000
+                        for n, c in pairs
+                    ):
+                        raise ValueError
+                    s.save(step, json.dumps(sorted(pairs)))
+                elif k in ("rename", "details"):
+                    s.run(
+                        (
+                            "update product set name=? where id=?"
+                            if k == "rename"
+                            else "update product set details=? where id=?"
+                        ),
+                        text[: 45 if k == "rename" else 1000],
+                        a,
+                    )
+                elif k == "label":
+                    if a not in labels:
+                        raise ValueError
+                    s.save(step, labels[a] if text == "-" else text[:45])
+                    icon = next(
+                        (
+                            x.get("custom_emoji_id", "")
+                            for x in msg.get("entities", [])
+                            if x["type"] == "custom_emoji"
+                        ),
+                        "",
+                    )
+                    s.save("icon:" + a, icon)
+                elif k in ("lookup", "replace"):
+                    oid = text.lstrip("#")
+                    o = s.one("select * from orders where id=?", oid)
+                    if not o:
+                        raise ValueError
+                    rows = []
+                    if o["status"] == "authorized" and o["expires"] < time.time():
+                        s.save("unlock", secrets.token_hex(5) + ":" + oid)
+                        rows.append(
+                            [
+                                button(
+                                    "فقط پس از بررسی عدم وصول Stars، آزادسازی",
+                                    "unlock:" + s.setting("unlock"),
+                                    "danger",
+                                )
+                            ]
+                        )
+                    if o["status"] == "paid" and o["pid"]:
+                        s.save("replace_token", secrets.token_hex(5) + ":" + oid)
+                        rows.append(
+                            [
+                                button(
+                                    "ارسال یک کد جایگزین از انبار",
+                                    "swap:" + s.setting("replace_token"),
+                                    "danger",
+                                )
+                            ]
+                        )
+                    return send(
+                        f"#{oid} · {o['uid']} · محصول {o['pid']} × {o['qty']} · {o['status']} · {money(o['total'])}",
+                        rows + [[panel]],
+                    )
+                return send(
+                    "ثبت شد ✅",
+                    [
+                        (
+                            [button("محصول", "manage:" + a)]
+                            if k in ("cost", "details", "rename", "tiers")
+                            else [panel]
+                        )
+                    ],
+                )
+            if key == "swap" and arg and arg == s.setting("replace_token"):
+                oid = arg.split(":")[1]
+                o = s.one("select * from orders where id=? and status='paid'", oid)
+                r = s.one(
+                    "select id,secret from stock where pid=? and oid is null order by id limit 1",
+                    o["pid"],
+                )
+                if not r:
+                    return send("موجودی کافی نیست")
+                s.run("update stock set oid=? where id=?", oid, r[0])
+                s.run(
+                    "insert into replacements values(?,?,?)",
+                    oid,
+                    r[0],
+                    int(time.time()),
+                )
+                s.run(
+                    "update sales set cost=cost+? where oid=?",
+                    int(s.setting("cost:" + str(o["pid"]), "0")),
+                    oid,
+                )
+                s.save("replace_token", "")
+                send(
+                    "🔁 #" + oid + "\n" + s.box.decrypt(r[1]).decode(),
+                    [],
+                    o["uid"],
+                    True,
+                )
+                return send("کد جایگزین ثبت شد.", [[panel]])
+            if key == "publish" and s.setting("draftnews"):
+                for r in s.run("select uid from members where news=1"):
+                    send(s.setting("draftnews"), [[button("🛍", "shop")]], r[0])
+                s.save("draftnews", "")
+                return send("در صف ارسال", [[panel]])
+            if key == "stats":
+                n, rev, cost = s.one(
+                    "select count(*),coalesce(sum(total),0),coalesce(sum(cost),0) from orders left join sales on id=oid where status='paid' and pid is not null"
+                )
+                return send(
+                    f"فروش موفق {n} · {money(rev)}\nهزینه ثبت‌شده {money(cost)}\nسود ناخالص برآوردی {money(rev-cost)}\nکاربران {s.one('select count(*) from users')[0]}\nموجودی آزاد {s.one('select count(*) from stock where oid is null')[0]}",
+                    [[panel]],
+                )
             if key == "admin":
                 return send(
                     "⚙️ مدیریت viperai",
                     [
                         [button("➕ محصول", "create"), button("📦 انبار", "inventory")],
+                        [
+                            button("الگوهای محصولات", "catalog"),
+                            button("همه سفارش‌ها", "allorders"),
+                        ],
                         [button("🎫 تیکت‌ها", "inbox"), button("متن شروع", "welcome")],
                         [button("📊 آمار", "stats"), button("صف بررسی", "review")],
+                        [
+                            button("سفارش و جایگزینی", "lookup"),
+                            button("تنظیمات", "options"),
+                        ],
                         [home],
                     ],
                 )
+            if key == "unlock" and arg and arg == s.setting("unlock"):
+                oid = arg.split(":")[1]
+                if not s.run(
+                    "update orders set status='expired' where status='authorized' and id=? and expires<?",
+                    oid,
+                    time.time(),
+                ).rowcount:
+                    raise ValueError
+                s.save("unlock", "")
+                s.expire()
+                return send("رزرو آزاد شد", [[panel]])
             if key == "welcome":
-                return ask(key, "متن شروع فارسی را بفرستید.")
-            if key == "stats":
-                row = s.one(
-                    "select count(*),coalesce(sum(total),0) from orders where status='paid'"
-                )
-                return send(
-                    f"فروش موفق {row[0]} · مجموع {row[1]/100:.2f} USD", [[panel]]
+                return ask(
+                    key,
+                    s.setting("welcome", "متن پیش‌فرض")
+                    + "\nمتن شروع فارسی را بفرستید.",
                 )
             if key == "create":
                 return ask(
@@ -432,7 +1040,7 @@ class Bot:
                     [button(f"{p['category']} · {p['name']}", f"manage:{p['id']}")]
                     for p in s.run("select * from product order by id desc")
                 ]
-                return send("📦 انبار", rows[:90] + [[panel]])
+                return send("📦 انبار", page(rows, "inventory", arg, [[panel]]))
             if key == "inbox":
                 return send(
                     "تیکت‌های باز",
@@ -453,24 +1061,52 @@ class Bot:
                 return ask(
                     action,
                     (
-                        "هر کد یا لینک مجاز را در یک خط بفرستید."
+                        "هر کد یا لینک مجاز را در یک خط بفرستید یا فایل TXT یا XLSX تک‌ستونی ارسال کنید."
                         if key == "load"
                         else "قیمت جدید به سنت دلار"
                     ),
                 )
+            if (
+                key in ("manage", "toggle")
+                and s.setting("priced:" + arg)
+                and s.one(
+                    "select 1 from product where id=? and details!=?",
+                    arg,
+                    "توضیحات و شرایط ضمانت را ثبت کنید",
+                )
+            ):
+                s.save("template:" + arg, "0")
             if key in ("manage", "toggle"):
                 if key == "toggle":
+                    if s.setting("template:" + arg) == "1":
+                        return send(
+                            "ابتدا قیمت واقعی و توضیحات را ثبت کنید.",
+                            [[button("محصول", "manage:" + arg)]],
+                        )
                     s.run("update product set active=1-active where id=?", arg)
                 p = s.one("select * from product where id=?", arg)
                 if not p:
                     raise ValueError
                 return send(
-                    f"{p['name']} · ${p['price']/100:.2f} · موجودی {s.available(arg)}",
+                    f"#{arg} · {p['category']} › {p['name']} · ${p['price']/100:.2f} · موجودی {s.available(arg)}",
                     [
                         [
                             button("افزودن موجودی", "load:" + arg),
                             button("قیمت", "price:" + arg),
                         ],
+                        [
+                            button("نام", "rename:" + arg),
+                            button("توضیحات", "details:" + arg),
+                        ],
+                        [
+                            button("قیمت پلکانی", "tiers:" + arg),
+                            button("هزینه تأمین", "cost:" + arg),
+                        ],
+                        *(
+                            [[button("دریافت از تأمین‌کننده", "pull:" + arg)]]
+                            if os.getenv("SUPPLIER_URL")
+                            else []
+                        ),
                         [
                             button(
                                 "مخفی کردن" if p["active"] else "نمایش", "toggle:" + arg
@@ -479,120 +1115,310 @@ class Bot:
                         [panel],
                     ],
                 )
-        if key == "shop":
-            rows = [
-                [button(p[0], f"cat:{p[1]}")]
-                for p in s.run(
-                    "select category,min(id) from product where active group by category"
-                )
+
+        if key in ("shop", "cat", "browse"):
+            if key == "cat":
+                arg = arg + ":99:0"
+                key = "browse"
+            path = []
+            number = arg
+            if key == "browse":
+                anchor, depth, number = arg.split(":")
+                r = s.one("select category from product where id=?", anchor)
+                if not r:
+                    raise ValueError
+                path = r[0].split("/")[: int(depth)]
+            nodes = {}
+            rows = []
+            for p in s.run("select * from product where active order by category,name"):
+                parts = p["category"].split("/")
+                if parts[: len(path)] != path:
+                    continue
+                if len(parts) > len(path):
+                    nodes.setdefault(parts[len(path)], p["id"])
+                else:
+                    label = f"{p['name']} — ${p['price']/100:.2f}"
+                    if not s.available(p["id"]):
+                        label += t(" | ناموجود", " | Sold out")
+                    rows.append([button(label, f"p:{p['id']}")])
+            buttons = [
+                button(name, f"browse:{i}:{len(path)+1}:0") for name, i in nodes.items()
             ]
+            rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)] + rows
+            route = f"browse:{anchor}:{len(path)}" if path else "shop"
+            parent = f"browse:{anchor}:{len(path)-1}:0" if path else "home"
             return send(
-                (
-                    t("🛍 دسته‌بندی", "🛍 Categories")
-                    if rows
-                    else t("فعلاً محصولی ثبت نشده", "No products yet")
+                " › ".join(path)
+                or t("📁 دسته‌ها را انتخاب کنید", "📁 Choose a category"),
+                page(
+                    rows,
+                    route,
+                    number,
+                    [
+                        [
+                            button(t("🔎 جستجو", "Search"), "search"),
+                            button(t("درخواست محصول", "Request product"), "request"),
+                        ],
+                        [
+                            button(t("به‌روزرسانی", "Refresh"), action),
+                            button(t("بازگشت", "Back"), parent),
+                        ],
+                    ],
                 ),
-                rows[:90] + [[home]],
             )
-        if key == "cat":
+        if key == "search":
+            return ask(key, t("نام محصول را بنویسید", "Product name"))
+        if not action and step == "search":
             rows = [
-                [
-                    button(
-                        f"{p['name']} · ${p['price']/100:.2f} · {s.available(p['id'])}",
-                        f"p:{p['id']}",
-                    )
-                ]
-                for p in s.run(
-                    "select * from product where active and category=(select category from product where id=?)",
-                    arg,
-                )
+                [button(p["name"], f"p:{p['id']}")]
+                for p in s.run("select * from product where active")
+                if text.casefold() in (p["category"] + " " + p["name"]).casefold()
             ]
-            return send(
-                t("انتخاب محصول · قیمت · تعداد", "Product · Price · Stock"),
-                rows[:90] + [[button("🛍", "shop")]],
-            )
+            return send(t("نتایج", "Results") + f" · {len(rows)}", rows[:90] + [[home]])
         if key in ("p", "watch"):
             p = s.one("select * from product where active and id=?", arg)
             if not p:
                 raise ValueError
-            if key == "watch":
-                if not s.run(
+            if (
+                key == "watch"
+                and not s.run(
                     "delete from watch where uid=? and pid=?", uid, arg
-                ).rowcount:
-                    s.run("insert into watch values(?,?)", uid, arg)
+                ).rowcount
+            ):
+                s.run("insert into watch values(?,?)", uid, arg)
             watched = s.one("select 1 from watch where uid=? and pid=?", uid, arg)
-            rows = [
+            stock = s.available(arg)
+            sold = s.one(
+                "select coalesce(sum(qty),0) from orders where pid=? and status='paid'",
+                arg,
+            )[0]
+            tiers = "".join(
+                f"\n🛍 {n}+ · {money(c)}"
+                for n, c in json.loads(s.setting("tiers:" + arg, "[]"))
+            )
+            body = (
+                f"{p['category'].replace('/',' › ')} › {p['name']}\n\n{p['details']}\n\n🔥 "
+                + t("تعداد فروش", "Sold")
+                + f" · {sold}\n📦 "
+                + t("موجودی", "Stock")
+                + f" · {stock}\n💵 {money(p['price'])}"
+                + tiers
+            )
+            rows = []
+            if stock and (
+                user["balance"]
+                or int(s.setting("ratio", "0"))
+                or os.getenv("BSC_ADDRESS")
+                or (os.getenv("BANK_CARD") and os.getenv("TOMAN_RATE"))
+            ):
+                rows.append(
+                    [button(t("خرید", "Buy"), f"qty:{arg}:{p['price']}:1", "success")]
+                )
+            rows += [
                 [
                     button(
                         (
-                            t("🔕 لغو اعلان", "🔕 Unsubscribe")
+                            t("🔕 لغو اعلان", "Unsubscribe")
                             if watched
-                            else t("🔔 موجودی و کاهش قیمت", "🔔 Stock and price alerts")
+                            else t(
+                                "🔔 خبرم کن وقتی موجود شد یا قیمت کم شد",
+                                "Stock and price alerts",
+                            )
                         ),
                         "watch:" + arg,
                     )
                 ],
-                [button("🛍", "shop"), home],
+                [button(t("بازگشت", "Back"), "cat:" + arg), home],
             ]
-            if s.available(arg) and (
-                os.getenv("BSC_ADDRESS")
-                or (os.getenv("BANK_CARD") and os.getenv("TOMAN_RATE"))
-            ):
-                rows.insert(0, [button(t("خرید", "Buy"), f"qty:{arg}:{p['price']}:1")])
-            return send(
-                f"{p['name']}\n{p['details']}\n💵 ${p['price']/100:.2f}\n📦 {s.available(arg)}",
-                rows,
-            )
+            return send(body, rows)
         if key == "support":
-            return ask(
-                "ticket",
+            s.run("update users set step='ticket' where uid=?", uid)
+            return send(
                 t(
-                    "پیام و شماره سفارش را بنویسید. رمز یا کد ورود نفرستید.",
-                    "Send your question and order number. Never send passwords or login codes.",
+                    "🎧 بخش پشتیبانی · @vipersupp\nپیام خود را بنویسید یا انتخاب کنید.",
+                    "🎧 Support · @vipersupp\nWrite a message or choose below.",
+                ),
+                [
+                    [
+                        button(t("تیکت جدید", "New ticket"), "subject"),
+                        button(t("تیکت‌های من", "My tickets"), "mine"),
+                    ],
+                    [button(t("مشکل سفارش", "Order issue"), "orders")],
+                    [home],
+                ],
+            )
+        if key == "subject":
+            return ask(key, t("موضوع تیکت را بنویسید", "Subject"))
+        if not action and step == "subject":
+            return ask(
+                "ticket:" + text[:100],
+                t(
+                    "پیام خود را بنویسید. رمز یا کد ورود نفرستید.",
+                    "Message. Never send passwords or login codes.",
                 ),
             )
+        if key == "request":
+            return ask(
+                "ticket:📦 درخواست محصول",
+                t("چه محصولی نیاز دارید؟", "Which product do you need?"),
+            )
+        if key == "issue":
+            if not s.one("select 1 from orders where uid=? and id=?", uid, arg):
+                raise ValueError
+            return ask(
+                "ticket:#" + arg,
+                t("مشکل این سفارش را توضیح دهید.", "Describe the issue."),
+            )
+        if key == "mine":
+            return send(
+                t("تیکت‌های من", "My tickets"),
+                page(
+                    [
+                        [
+                            button(
+                                ("✅ " if r[2] else "⏳ ") + f"#{r[0]} {r[1][:32]}",
+                                f"thread:{r[0]}",
+                            )
+                        ]
+                        for r in s.run(
+                            "select id,body,reply from tickets where uid=? order by id desc",
+                            uid,
+                        )
+                    ],
+                    "mine",
+                    arg,
+                    [[home]],
+                ),
+            )
+        if key == "thread":
+            r = s.one("select body,reply from tickets where uid=? and id=?", uid, arg)
+            if not r:
+                raise ValueError
+            return send(
+                r[0] + "\n\n💬 " + (r[1] or t("در انتظار پاسخ", "Waiting")),
+                [[button(t("پیگیری", "Follow up"), "follow:" + arg)], [home]],
+                private=True,
+            )
+        if key == "follow":
+            if not s.one("select 1 from tickets where uid=? and id=?", uid, arg):
+                raise ValueError
+            return ask("ticket:↩ #" + arg, t("پیام خود را بنویسید", "Your message"))
         if key == "orders":
             rows = [
-                [button(f"#{o[0]} · {o[1]}", "order:" + o[0])]
+                [button(f"#{o[0]} · {o[1]} · {o[2]}", "order:" + o[0])]
                 for o in s.run(
-                    "select id,status from orders where uid=? order by created desc limit 50",
+                    "select o.id,coalesce(name,'💳'),status from orders o left join product p on p.id=o.pid where uid=? order by created desc,o.rowid desc",
                     uid,
                 )
             ]
             return send(
-                (
-                    t("📦 سفارش‌ها", "📦 Orders")
-                    if rows
-                    else t("سفارشی ندارید", "No orders")
-                ),
-                rows + [[home]],
+                t("📦 سفارش‌ها", "Orders") + f" · {len(rows)}",
+                page(rows, "orders", arg, [[home]]),
             )
         if key == "order":
-            o = s.one("select * from orders where uid=? and id=?", uid, arg)
+            o = s.one(
+                "select o.*,coalesce(sales.title,p.name,'💳') title from orders o left join product p on p.id=o.pid left join sales on sales.oid=o.id where o.uid=? and o.id=?",
+                uid,
+                arg,
+            )
             if not o:
                 raise ValueError
             if o["status"] == "pending":
-                if s.one("select 1 from crypto where oid=?", arg):
-                    row = s.one("select micro,address from crypto where oid=?", arg)
-                    if not row["address"].startswith("0x"):
-                        return send(
-                            t(
-                                "فاکتور قدیمی است. با پشتیبانی تماس بگیرید.",
-                                "Legacy invoice. Contact support.",
-                            )
-                        )
+                row = s.one("select micro,address from crypto where oid=?", arg)
+                if row and row["address"].startswith("0x"):
                     return ask("tx:" + arg, invoice(arg, *row))
-                return ask("receipt:" + arg, "عکس رسید · #" + arg)
-            for code in s.delivery(uid, arg):
-                send(code, [], private=True)
-            return send(
-                f"#{arg} · {o['status']} · ${o['total']/100:.2f}",
-                [[button(t("پشتیبانی", "Support"), "support")], [home]],
+                if s.setting("rate:" + arg):
+                    return ask(
+                        "receipt:" + arg,
+                        f"#{arg} · {int(s.setting('rate:'+arg))*o['total']//100:,} تومان\nعکس رسید را بفرستید.",
+                    )
+            rows = []
+            if o["status"] == "pending":
+                rows.append([button(t("لغو", "Cancel"), "cancel:" + arg)])
+            if o["status"] == "paid" and o["pid"]:
+                rows.append(
+                    [
+                        button(
+                            t("📁 اطلاعات تحویل‌شده", "Show delivery"), "codes:" + arg
+                        ),
+                        button(t("خرید مجدد", "Buy again"), f"p:{o['pid']}"),
+                    ]
+                )
+            rows += [
+                [
+                    button(t("پشتیبانی", "Report issue"), "issue:" + arg),
+                    button(t("لیست سفارش‌ها", "Orders"), "orders"),
+                ],
+                [home],
+            ]
+            status = t(
+                dict(
+                    paid="تأیید شده",
+                    pending="در انتظار پرداخت",
+                    authorized="در حال پردازش",
+                    review="در حال بررسی",
+                    expired="بسته شده",
+                ).get(o["status"], o["status"]),
+                o["status"],
             )
-        if key in ("wallet", "profile"):
             return send(
-                f"👤 {uid}\n💳 ${user['balance']/100:.2f}",
-                [[button(t("📦 سفارش‌ها", "📦 Orders"), "orders")], [home]],
+                f"🧾 #{arg}\n📌 {o['title']} × {o['qty'] or 1}\n{status}\n💵 {money(o['total'])}\n⏱ "
+                + time.strftime("%Y/%m/%d %H:%M UTC", time.gmtime(o["created"])),
+                rows,
+            )
+        if key == "codes":
+            for line in s.delivery(uid, arg):
+                send(line, [], private=True)
+            return send("#" + arg, [[button(t("بازگشت", "Back"), "order:" + arg)]])
+        if key == "wallet":
+            return send(
+                t("💳 موجودی کیف پول", "Wallet balance")
+                + "\n"
+                + money(user["balance"]),
+                [
+                    [button(t("افزایش موجودی", "Top up"), "topup", "success")],
+                    [button(t("گردش حساب", "Transactions"), "history")],
+                    [home],
+                ],
+            )
+        if key == "history":
+            lines = [
+                f"{r[0]/100:+.2f} USD · {r[1]}"
+                for r in s.run(
+                    "select delta,reason from ledger where uid=? order by id desc limit 50",
+                    uid,
+                )
+            ]
+            return send("💳\n" + "\n".join(lines))
+        if key in ("profile", "news"):
+            if key == "news":
+                s.run("update members set news=1-news where uid=?", uid)
+            news = s.one("select news from members where uid=?", uid)[0]
+            n, spent = s.one(
+                "select count(*),coalesce(sum(total),0) from orders where uid=? and status='paid' and pid is not null",
+                uid,
+            )
+            return send(
+                f"👤 {uid}\n💳 {money(user['balance'])}\n📦 {n} · {money(spent)}\n"
+                + t("تخفیف نمایندگی", "Reseller discount")
+                + f" · {s.setting('dealer:'+str(uid),'0')}%",
+                [
+                    [
+                        button(t("سفارش‌ها", "Orders"), "orders"),
+                        button(t("کیف پول", "Wallet"), "wallet"),
+                    ],
+                    [
+                        button(
+                            (
+                                t("🔕 لغو خبرنامه", "Mute news")
+                                if news
+                                else t("🔔 عضویت در خبرنامه", "Subscribe to news")
+                            ),
+                            "news",
+                        )
+                    ],
+                    [home],
+                ],
             )
         if key == "lang":
             return send(
@@ -613,21 +1439,81 @@ class Bot:
             ],
             [button(t("🌐 زبان", "🌐 Language"), "lang", "success")],
         ]
+        for row in rows:
+            for btn in row:
+                a = btn["callback_data"]
+                if not en:
+                    btn["text"] = s.setting("label:" + a, btn["text"])
+                icon = s.setting("icon:" + a)
+                if icon:
+                    btn["icon_custom_emoji_id"] = icon
         if owner:
             rows.append([panel])
         return send(
             t(
                 s.setting(
                     "welcome",
-                    "🛍 فروشگاه viperai\nهر چیزی که نیاز داری اینجا هست\n\n🏪 فروشگاه — موجودی لحظه‌ای و خرید سریع\n\n💳 کیف پول — موجودی حساب\n\n👤 پروفایل — اطلاعات کاربر\n\n📦 سفارش‌ها — مشاهده‌ی لیست سفارش‌ها\n\n🎧 پشتیبانی — راهنمایی و مشکلات سفارش\n\nیکی از گزینه‌های زیر را انتخاب کنید 👇",
+                    "🛍 فروشگاه viperai\nهر چیزی که نیاز داری اینجا هست\n\n🏪 فروشگاه — موجودی لحظه‌ای و خرید سریع\n\n💳 کیف پول — افزایش موجودی\n\n👤 پروفایل — اطلاعات کاربر\n\n📦 سفارش‌ها — مشاهده‌ی لیست سفارش‌ها\n\n🎧 پشتیبانی — راهنمایی و مشکلات سفارش\n\nیکی از گزینه‌های زیر را انتخاب کنید 👇\n\n@viperping",
                 ),
-                "🛍 viperai\nChoose an option below 👇",
+                "🛍 viperai\nChoose an option below 👇\n@viperping",
             ),
             rows,
         )
 
 
+def maintenance(s):
+    now = int(time.time())
+    if int(s.setting("maintenance", "0")) > now - 45:
+        return
+    s.save("maintenance", str(now))
+
+    def notify(uid, text, action):
+        payload = dict(
+            chat_id=uid,
+            text=text,
+            reply_markup={"inline_keyboard": [[button("🛍", action)]]},
+        )
+        s.run(
+            "insert into queue(method,payload) values('sendMessage',?)",
+            s.box.encrypt(json.dumps(payload).encode()),
+        )
+
+    s.expire()
+    for r in s.run(
+        "select id from orders where status='authorized' and expires<? and not exists(select 1 from notices where oid=id)",
+        now,
+    ).fetchall():
+        s.run("insert into notices values(?)", r[0])
+        notify(int(os.environ["ADMIN_ID"]), "بررسی وصول Stars · #" + r[0], "lookup")
+    for r in s.run(
+        "select uid,id from orders where status='expired' and expires between ? and ? and not exists(select 1 from notices where oid=id) limit 100",
+        now - 86400,
+        now,
+    ).fetchall():
+        s.run("insert into notices values(?)", r[1])
+        notify(
+            r[0],
+            "⌛️ #"
+            + r[1]
+            + " · مهلت پرداخت تمام شد. اگر پرداخت کرده‌اید با پشتیبانی تماس بگیرید. / Expired",
+            "issue:" + r[1],
+        )
+    for r in s.run(
+        "select uid from members where news=1 and reminded=0 and seen<? limit 40",
+        now - 14 * 86400,
+    ).fetchall():
+        s.run("update members set reminded=1 where uid=?", r[0])
+        notify(
+            r[0],
+            "👋 سری به محصولات جدید viperai بزنید. / Discover new products",
+            "shop",
+        )
+
+
 def main():
+    if os.getenv("STORE_TEST_MODE") != "1":
+        for key in ("BSC_ADDRESS", "BANK_CARD", "TOMAN_RATE"):
+            os.environ.pop(key, None)
     token = os.environ["BOT_TOKEN"]
     db = Store(Path(os.environ["STORE_DIR"]) / "shop.sqlite", os.environ["STORE_KEY"])
     bot = Bot(db, int(os.environ["ADMIN_ID"]))
@@ -636,7 +1522,11 @@ def main():
     )
     while True:
         try:
-            for job in db.run("select * from queue order by id limit 15").fetchall():
+            with db.db:
+                maintenance(db)
+            for job in db.run(
+                "select * from queue order by (method='answerPreCheckoutQuery') desc,id limit 8"
+            ).fetchall():
                 try:
                     api(
                         token,
@@ -650,6 +1540,23 @@ def main():
                     if error.code not in (400, 403):
                         raise
                     print("Telegram rejected message", error.code)
+                    if error.code == 400 and job["method"] == "sendMessage":
+                        payload = json.loads(db.box.decrypt(job["payload"]))
+                        changed = False
+                        for row in payload.get("reply_markup", {}).get(
+                            "inline_keyboard", []
+                        ):
+                            for btn in row:
+                                if btn.pop("icon_custom_emoji_id", None):
+                                    changed = True
+                        if changed:
+                            with db.db:
+                                db.run(
+                                    "update queue set payload=? where id=?",
+                                    db.box.encrypt(json.dumps(payload).encode()),
+                                    job["id"],
+                                )
+                            continue
                 with db.db:
                     db.run("delete from queue where id=?", job["id"])
             pending = db.one("select 1 from queue")
@@ -658,7 +1565,7 @@ def main():
                 "getUpdates",
                 offset=int(db.setting("offset", "0")),
                 timeout=0 if pending else 25,
-                allowed_updates=["message", "callback_query"],
+                allowed_updates=["message", "callback_query", "pre_checkout_query"],
             )
             for u in updates:
                 if "callback_query" in u:
@@ -674,7 +1581,12 @@ def main():
                     db.run("savepoint incoming")
                     try:
                         jobs = bot.handle(u)
-                    except (ValueError, sqlite3.IntegrityError, OverflowError):
+                    except (
+                        ValueError,
+                        sqlite3.IntegrityError,
+                        OverflowError,
+                        IndexError,
+                    ):
                         db.run("rollback to incoming")
                         m = u.get("message") or u.get("callback_query", {}).get(
                             "message", {}
