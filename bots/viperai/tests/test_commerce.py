@@ -95,7 +95,7 @@ class Shop(unittest.TestCase):
 
     def test_bulk_discount(self):
         self.admin("load:1", "\n".join(str(i) for i in range(10)))
-        self.admin("tiers:1", "10=120,12=100")
+        self.admin("tiers:1", "10=1.20,12=1.00")
         self.admin("dealer", "2|10")
         self.admin("voucher", "VIP|20|1|1")
         with self.s.db:
@@ -127,7 +127,7 @@ class Shop(unittest.TestCase):
             db.close()
 
     def test_menu(self):
-        self.admin("create", "AI/Pro | Demo | 200 | Details")
+        self.admin("create", "AI/Pro | Demo | 2 | Details")
         a = self.act(2, "shop")
         b = self.act(2, pick(a, "browse:"))
         self.assertIn("Demo", str(self.act(2, pick(b, "browse:"))))
@@ -169,7 +169,7 @@ class Shop(unittest.TestCase):
         self.assertEqual(self.s.one("select count(*) from product")[0], n)
         self.act(1, "toggle:2")
         self.assertEqual(self.s.one("select active from product where id=2")[0], 0)
-        self.admin("price:2", "100")
+        self.admin("price:2", "1")
         self.admin("details:2", "test")
         self.act(1, "toggle:2")
         self.assertEqual(self.s.one("select active from product where id=2")[0], 1)

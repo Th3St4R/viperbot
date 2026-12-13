@@ -20,12 +20,36 @@ class Store:
         CREATE INDEX IF NOT EXISTS stock_lookup ON stock(pid,oid);
         CREATE TABLE IF NOT EXISTS watch(uid INTEGER,pid INTEGER,PRIMARY KEY(uid,pid));
         CREATE TABLE IF NOT EXISTS tickets(id INTEGER PRIMARY KEY,uid INTEGER,body TEXT,reply TEXT);
+        CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY,parent INTEGER NOT NULL,path TEXT NOT NULL UNIQUE);
+        CREATE INDEX IF NOT EXISTS category_parent ON categories(parent);
         CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT);
         """)
         self.payments()
         init(self)
+        with self.db:
+            if not self.setting("dollar-input-v1"):
+                # Never interpret a pending old price prompt as a dollar amount.
+                self.run("""update users set step='' where step in ('create','newcat','newprice','newdetails')
+                            or step like 'price:%' or step like 'cost:%' or step like 'tiers:%'""")
+                self.run("delete from settings where k like 'product-draft:%'")
+                self.save("dollar-input-v1", "1")
+            for row in self.run("select distinct category from product").fetchall():
+                self.category_id(row[0])
         if self.one("select 1 from stock limit 1"):
             self.box.decrypt(self.one("select secret from stock limit 1")[0])
+
+    def category_id(self, path):
+        parent = 0
+        parts = path.split("/")
+        for i in range(len(parts)):
+            partial = "/".join(parts[:i + 1])
+            row = self.one("select id from categories where path=?", partial)
+            if row:
+                parent = row[0]
+            else:
+                parent = self.run("insert into categories(parent,path) values(?,?)",
+                                  parent, partial).lastrowid
+        return parent
 
     def run(self, q, *args):
         return self.db.execute(q, args)

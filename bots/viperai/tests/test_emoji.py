@@ -35,9 +35,9 @@ class EmojiTests(unittest.TestCase):
 
     def test_shortcut(self):
         self.assertIn("دسته", self.enter("🤖 | ChatGpt plus 1 month ( full warranty )", "🤖")["text"])
-        self.assertIn("سنت", self.enter("AI/ChatGPT")["text"])
-        self.assertIn("سنت", self.enter("oops")["text"])
-        self.assertIn("توضیحات", self.enter("۱۵۰۰")["text"])
+        self.assertIn("دلار", self.enter("AI/ChatGPT")["text"])
+        self.assertIn("دلار", self.enter("oops")["text"])
+        self.assertIn("توضیحات", self.enter("۱۵")["text"])
         self.assertIsNone(self.db.one("select id from product"))
         self.assertEqual(self.symbols(self.enter("ضمانت 🔥", "🔥")), ["🤖", "🔥"])
         self.assertEqual(self.symbols(self.click("p:1", 2)), ["🤖", "🔥"])
@@ -49,7 +49,7 @@ class EmojiTests(unittest.TestCase):
         self.assertEqual(self.symbols(self.click("qty:1:1500:1", 2)), ["🤖"])
 
     def test_nested_and_edit(self):
-        msg = "  🎁 AI/💎 Team | 🧑‍💻 Plus | 200 | ✅ فارسی | 🔥  "
+        msg = "  🎁 AI/💎 Team | 🧑‍💻 Plus | 2 | ✅ فارسی | 🔥  "
         self.enter(msg, "🎁", "💎", "🧑‍💻", "✅", "🔥")
         payload = self.click("p:1", 2)
         self.assertEqual(self.symbols(payload), ["🎁", "💎", "🧑‍💻", "✅", "🔥"])
