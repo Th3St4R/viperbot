@@ -147,7 +147,7 @@ install_bot(){
   local port=8765
   if [[ "$folder" == exchange && -n "$instance_name" ]]; then port=$(allocate_exchange_port) || return 1; fi
   if [[ "$folder" == viperai ]]; then
-    echo 'Installing viperai Store — use a separate Telegram bot token and the store owner ID.'
+    echo 'Installing Viper AI Store — use a separate Telegram bot token and the store owner ID.'
   fi
   VIPER_INSTANCE="$instance_name" VIPER_MINIAPP_PORT="$port" bash "$TMP/repo/bots/$folder/install.sh" <&3
 }
@@ -406,7 +406,7 @@ ui_state(){
 }
 ui_bot_row(){
   local id="$1" name="$2" raw="$3"
-  printf '   %s%2s%s  %-24s %s\n' "$UI_GOLD" "$id" "$UI_RESET" "$name" "$(ui_state "$raw")"
+  printf '   %s%2s%s  %s%-*s%s %s\n' "$UI_GOLD" "$id" "$UI_RESET" "$UI_TEXT" "${4:-24}" "$name" "$UI_RESET" "$(ui_state "$raw")"
 }
 monitor_status(){
   if [[ -f /etc/systemd/system/viper-monitor.service ]]; then
@@ -416,12 +416,13 @@ monitor_status(){
   else echo 'not installed'; fi
 }
 render_main_menu(){
-  local cloud exchange ai shop running=0 total=0 raw
+  local cloud exchange ai shop monitor running=0 total=0 raw
   choose 1; cloud=$(status_line)
   choose 2; exchange=$(status_line)
   choose 3; ai=$(status_line)
   choose 4; shop=$(status_line)
-  for raw in "$cloud" "$exchange" "$ai" "$shop"; do
+  monitor=$(monitor_status)
+  for raw in "$cloud" "$exchange" "$ai" "$shop" "$monitor"; do
     case "$raw" in active|inactive|failed|activating|deactivating|reloading|maintenance) total=$((total+1));; esac
     if [[ "$raw" == active ]]; then running=$((running+1)); fi
   done
@@ -434,21 +435,28 @@ render_main_menu(){
       if [[ $(status_line) == active ]]; then running=$((running+1)); fi
     done < <(instance_names "$id")
   done
-  ui_header 'CONTROL CENTER' "Services running: $running / $total installed | Extra instances: $extra"
-  printf '\n'
-  ui_bot_row 1 'Cloud Manager' "$cloud"
-  ui_bot_row 2 'Viper Exchange' "$exchange"
-  ui_bot_row 3 'Viper AI' "$ai"
-  ui_bot_row 4 'viperai Store' "$shop"
-  printf '\n'
-  ui_bot_row 5 'Viper Monitor' "$(monitor_status)"
-  printf '\n'
+  local width=23 rule='----------------------------------------------'
+  if [[ ${COLUMNS:-80} =~ ^[0-9]+$ ]] && (( 10#${COLUMNS:-80} < 48 )); then
+    width=15
+    rule='--------------------------------------'
+  fi
+  printf '\n  %sVIPERTOOL%s  /  %sCONTROL CENTER%s\n' "$UI_GOLD$UI_BOLD" "$UI_RESET" "$UI_TEXT$UI_BOLD" "$UI_RESET"
+  printf '  %sRunning %s/%s   |   Extra instances %s%s\n' "$UI_DIM" "$running" "$total" "$extra" "$UI_RESET"
+  printf '  %s%s%s\n' "$UI_GOLD" "$rule" "$UI_RESET"
+  printf '       %s%-*s %s%s\n' "$UI_GOLD$UI_BOLD" "$width" SERVICE STATUS "$UI_RESET"
+  ui_bot_row 1 'Cloud Manager' "$cloud" "$width"
+  ui_bot_row 2 'Viper Exchange' "$exchange" "$width"
+  ui_bot_row 3 'Viper AI' "$ai" "$width"
+  ui_bot_row 4 'Viper AI Store' "$shop" "$width"
+  ui_bot_row 5 'Viper Monitor' "$monitor" "$width"
+  printf '\n       %sMANAGEMENT%s\n' "$UI_GOLD$UI_BOLD" "$UI_RESET"
   ui_item 6 'Manage bot instances'
   ui_item 7 'Service overview'
   ui_item 8 'Update all bots'
   ui_item 9 'Update manager'
+  printf '  %s%s%s\n' "$UI_GOLD" "$rule" "$UI_RESET"
   ui_item 0 'Exit'
-  printf '\n'; ui_rule
+  printf '\n'
 }
 render_bot_menu(){
   local raw
@@ -538,7 +546,7 @@ instances_menu(){
     case "$selection" in
       0) return;;
       n|N)
-        ui_item 1 'Cloud Manager'; ui_item 2 'Viper Exchange'; ui_item 3 'Viper AI'; ui_item 4 'viperai Store'
+        ui_item 1 'Cloud Manager'; ui_item 2 'Viper Exchange'; ui_item 3 'Viper AI'; ui_item 4 'Viper AI Store'
         read -r -p '  Bot type > ' type <&3 || continue
         [[ "$type" =~ ^(1|2|3|4)$ ]] || { echo 'Invalid type.'; pause_menu; continue; }
         read -r -p '  Unique name (lowercase, e.g. shop) > ' name <&3 || continue

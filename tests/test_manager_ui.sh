@@ -16,14 +16,27 @@ installed(){ [[ "$folder" != ai ]]; }
 status_line(){
   case "$folder" in cloud-manager) echo active;; exchange) echo failed;; ai|viperai) echo 'not installed';; esac
 }
+monitor_status(){ echo "${monitor_mock:-not installed}"; }
 NO_COLOR=1 ui_init
 output=$(render_main_menu)
-for expected in '4  viperai Store' 'CONTROL CENTER' '1 / 2 installed' 'Cloud Manager' '[RUNNING]' 'Viper Exchange' '[FAILED]' 'Viper AI' '[NOT INSTALLED]' 'Update all bots' ' 3  Viper AI' ' 9  Update manager' ' 6  Manage bot instances' ' 7  Service overview' ' 8  Update all bots' ' 5  Viper Monitor'; do
+for expected in '4  Viper AI Store' 'CONTROL CENTER' 'Running 1/2' 'Cloud Manager' '[RUNNING]' 'Viper Exchange' '[FAILED]' 'Viper AI' '[NOT INSTALLED]' 'Update all bots' ' 3  Viper AI' ' 9  Update manager' ' 6  Manage bot instances' ' 7  Service overview' ' 8  Update all bots' ' 5  Viper Monitor'; do
   [[ "$output" == *"$expected"* ]] || { printf 'Missing %s\n' "$expected"; exit 1; }
 done
 [[ "$output" != *$'\033'* ]]
 for removed in 'YOUR BOTS' 'QUICK ACTIONS' '03 / MANAGER' 'Install Cloud Manager + Exchange'; do
   [[ "$output" != *"$removed"* ]] || { printf 'Obsolete menu entry: %s\n' "$removed"; exit 1; }
+done
+# Verify all five service rows align, including on narrow terminals.
+for cols in 40 80; do
+  sample=$(COLUMNS=$cols monitor_mock=active render_main_menu)
+  [[ "$sample" == *'Running 2/3'* ]]
+  awk -v cols="$cols" '
+    length > cols {exit 1}
+    /SERVICE +STATUS/ {col=index($0,"STATUS"); start=NR}
+    /^ +[1-5]  / {if (index($0,"[")!=col || NR!=start+$1) exit 1; count++}
+    END {if (count!=5) exit 1}
+  ' <<<"$sample"
+  [[ $(awk '/^ +[0-9]  /{print $1}' <<<"$sample" | paste -sd, -) == 1,2,3,4,5,6,7,8,9,0 ]]
 done
 # Ensure the visible menu maps to the real dispatcher, without running systemd.
 grep -Fq '3) choose 3; bot_menu;;' install.sh
@@ -31,7 +44,7 @@ grep -Fq '4) choose 4; bot_menu;;' install.sh
 grep -Fq '6) instances_menu;;' install.sh
 grep -Fq '5) monitor_menu;;' install.sh
 grep -Fq '9) if source_tree' install.sh
-[[ "$output" == *'Cloud Manager'*'Viper Exchange'*'Viper AI'*'viperai Store'*'Viper Monitor'*'Manage bot instances'*'Service overview'*'Update all bots'*'Update manager'* ]]
+[[ "$output" == *'Cloud Manager'*'Viper Exchange'*'Viper AI'*'Viper AI Store'*'Viper Monitor'*'Manage bot instances'*'Service overview'*'Update all bots'*'Update manager'* ]]
 grep -Fq 'bash "$TMP/repo/viper-monitor/install.sh"' install.sh
 choose 3
 output=$(render_bot_menu)
