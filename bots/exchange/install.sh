@@ -17,13 +17,14 @@ PORT="${VIPER_MINIAPP_PORT:-8765}"
 [[ ! -e "$ROOT" && ! -e "$CONF" && ! -e "$STATE" && ! -e "/etc/systemd/system/$SERVICE.service" ]] || { echo 'Existing installation; refusing overwrite.'; exit 1; }
 [[ -f /etc/debian_version ]] || { echo "Ubuntu/Debian required"; exit 1; }
 command -v systemctl >/dev/null
-read -rsp 'Telegram Bot Token: ' TOKEN </dev/tty; echo
+echo 'Tokens and API keys are visible while typing. Use a private terminal.'
+read -rp 'Telegram Bot Token: ' TOKEN </dev/tty
 [[ "$TOKEN" =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || { echo 'Invalid token format'; exit 1; }
 if declare -F check_bot_identity >/dev/null; then check_bot_identity "$TOKEN" "$CONF/bot.env" || exit 1; fi
 read -rp 'Telegram Admin numeric ID: ' ADMIN </dev/tty
 [[ "$ADMIN" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid admin ID'; exit 1; }
-read -rsp 'CoinGecko demo API key (optional): ' CG </dev/tty; echo
-read -rsp 'ExchangeRate-API key (optional): ' FX </dev/tty; echo
+read -rp 'CoinGecko demo API key (optional): ' CG </dev/tty
+read -rp 'ExchangeRate-API key (optional): ' FX </dev/tty
 [[ "$CG" =~ ^[A-Za-z0-9_-]*$ && "$FX" =~ ^[A-Za-z0-9_-]*$ ]] || { echo 'Invalid key format'; exit 1; }
 apt-get update
 apt-get install -y git python3 python3-venv python3-pip fonts-dejavu-core ca-certificates curl

@@ -238,7 +238,7 @@ edit_config(){
   local tmp old active=0 rc=0
   tmp=$(mktemp "$(dirname "$conf")/.config-new.XXXXXXXX") || return 1
   python3 - "$folder" "$conf" "$tmp" <<'PY' || rc=$?
-import getpass, json, pathlib, re, sys, urllib.request
+import json, pathlib, re, sys, urllib.request
 folder, source, target = sys.argv[1:]
 lines = pathlib.Path(source).read_text().splitlines()
 cfg = dict(line.split('=',1) for line in lines if '=' in line and not line.startswith('#'))
@@ -280,11 +280,11 @@ with open('/dev/tty','r') as inp, open('/dev/tty','w') as out:
     if pick not in [str(n) for n in range(1,len(fields)+1)]:
         sys.exit(2)
     k,label,secret = fields[int(pick)-1]
-    if secret:
-        value = getpass.getpass('New '+label+': ',stream=out)
-    else:
-        out.write('New '+label+': '); out.flush()
-        value = inp.readline().strip().replace(' ','')
+    out.write('New '+label+(' (visible)' if secret else '')+': '); out.flush()
+    line = inp.readline()
+    if not line:
+        sys.exit(2)
+    value = line.rstrip('\r\n') if secret else line.strip().replace(' ','')
     cfg[k] = value
     try:
         valid(not any(c in value for c in '\r\n\x00'))
@@ -358,7 +358,7 @@ PY
     return 1
   fi
   rm -f "$old"
-  echo 'Settings saved. Secrets are hidden; previous service state preserved.'
+  echo 'Settings saved. Previous service state preserved.'
 }
 uninstall_bot(){
   installed || return 1
