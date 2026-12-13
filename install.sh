@@ -47,8 +47,8 @@ choose(){
   case "$1" in
     1) svc=viper-cloud-manager; folder=cloud-manager; admin=ADMIN_IDS; token=TELEGRAM_BOT_TOKEN;;
     2) svc=viper-exchange; folder=exchange; admin=ADMIN_ID; token=BOT_TOKEN;;
-    4) svc=viper-store; folder=viperai; admin=ADMIN_ID; token=BOT_TOKEN;;
     3) svc=viper-ai; folder=ai; admin=ADMIN_ID; token=BOT_TOKEN;;
+    4) svc=viper-store; folder=viperai; admin=ADMIN_ID; token=BOT_TOKEN;;
     *) return 1;;
   esac
   base_id="$1"; instance_name="$instance"
@@ -146,6 +146,9 @@ install_bot(){
   source_tree || return 1
   local port=8765
   if [[ "$folder" == exchange && -n "$instance_name" ]]; then port=$(allocate_exchange_port) || return 1; fi
+  if [[ "$folder" == viperai ]]; then
+    echo 'Installing viperai Store — use a separate Telegram bot token and the store owner ID.'
+  fi
   VIPER_INSTANCE="$instance_name" VIPER_MINIAPP_PORT="$port" bash "$TMP/repo/bots/$folder/install.sh" <&3
 }
 backup_bot(){

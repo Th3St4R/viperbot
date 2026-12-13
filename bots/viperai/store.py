@@ -1,3 +1,5 @@
+import os, io, json, zipfile, urllib.request, re
+from pathlib import Path
 import bsc
 import sqlite3, hashlib, time, secrets
 from cryptography.fernet import Fernet
@@ -21,6 +23,7 @@ class Store:
         CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT);
         """)
         self.payments()
+        init(self)
         if self.one("select 1 from stock limit 1"):
             self.box.decrypt(self.one("select secret from stock limit 1")[0])
 
@@ -68,15 +71,11 @@ class Store:
     def reserve(self, uid, pid, qty, price):
         self.expire()
         p = self.one("select * from product where id=? and active=1", pid)
-        if (
-            not p
-            or price != p["price"]
-            or not 1 <= qty <= 10
-            or self.available(pid) < qty
-        ):
+        if not p or price != p["price"] or not 1 <= qty or self.available(pid) < qty:
             raise ValueError
         if self.one(
-            "select 1 from orders where uid=? and status in ('pending','review')", uid
+            "select 1 from orders where uid=? and status in ('pending','review','authorized')",
+            uid,
         ):
             raise ValueError
         oid = secrets.token_hex(6)
@@ -112,11 +111,12 @@ class Store:
             raise ValueError
         if o["status"] == "paid" and o["ref"] == ref:
             return False
-        if o["status"] not in ("pending", "review"):
+        if o["status"] not in ("pending", "review", "authorized"):
             raise ValueError
         if self.one("select count(*) from stock where oid=?", oid)[0] != o["qty"]:
             raise ValueError
         self.run("update orders set status='paid',ref=? where id=?", ref, oid)
+        paid(self, o)
         return True
 
     def delivery(self, uid, oid):
@@ -238,3 +238,200 @@ class Store:
         if time.time() >= row["expires"]:
             raise bsc.PaymentError("expired")
         return self.settle(uid, oid, row["total"], ref)
+
+
+def init(s):
+    s.db.executescript("""
+ CREATE TABLE IF NOT EXISTS ledger(id integer primary key,uid integer,delta integer,reason text unique,stamp integer);
+ CREATE TABLE IF NOT EXISTS coupons(code text primary key,pct integer,until integer,uses integer);
+ CREATE TABLE IF NOT EXISTS discounts(oid text primary key,code text);
+ CREATE TABLE IF NOT EXISTS stars(oid text primary key,amount integer,approval text);
+ CREATE TABLE IF NOT EXISTS members(uid integer primary key,seen integer,news integer default 0,reminded integer default 0);
+ CREATE TABLE IF NOT EXISTS sales(oid text primary key,cost integer,title text,stamp integer);
+ CREATE TABLE IF NOT EXISTS replacements(oid text,stockid integer unique,stamp integer);
+ CREATE TABLE IF NOT EXISTS notices(oid text primary key);
+ CREATE TABLE IF NOT EXISTS drafts(token text primary key,uid integer,data text,until integer);
+ CREATE TABLE IF NOT EXISTS issues(charge text primary key,uid integer,oid text,amount integer);
+ """)
+
+
+def move(s, uid, amount, reason):
+    if not s.run(
+        "update users set balance=balance+? where uid=? and balance+?>=0",
+        amount,
+        uid,
+        amount,
+    ).rowcount:
+        raise ValueError
+    s.run(
+        "insert into ledger(uid,delta,reason,stamp) values(?,?,?,?)",
+        uid,
+        amount,
+        reason,
+        int(time.time()),
+    )
+
+
+def price(s, uid, pid, qty, code=""):
+    p = s.one("select * from product where id=? and active", pid)
+    if not p or not 1 <= qty <= s.available(pid):
+        raise ValueError
+    unit = p["price"]
+    for n, c in json.loads(s.setting("tiers:" + str(pid), "[]")):
+        if qty >= n:
+            unit = min(unit, c)
+    pct = int(s.setting("dealer:" + str(uid), "0"))
+    if code:
+        r = s.one(
+            """select pct from coupons where code=? and until>? and uses>(
+   select count(*) from discounts join orders on id=oid where code=? and status!='expired')
+   and not exists(select 1 from discounts join orders on id=oid where code=? and uid=? and status!='expired')""",
+            code,
+            time.time(),
+            code,
+            code,
+            uid,
+        )
+        if not r:
+            raise ValueError
+        pct = max(pct, r[0])
+    return max(1, (unit * qty * (100 - pct) + 99) // 100)
+
+
+def reserve(s, uid, pid, qty, total, code):
+    if pid:
+        if price(s, uid, pid, qty, code) != total:
+            raise ValueError
+        oid = s.reserve(
+            uid, pid, qty, s.one("select price from product where id=?", pid)[0]
+        )
+        s.run("update orders set total=? where id=?", total, oid)
+        if code:
+            s.run("insert into discounts values(?,?)", oid, code)
+    else:
+        if not 100 <= total <= 10000000 or s.one(
+            "select 1 from orders where uid=? and status in ('pending','review','authorized')",
+            uid,
+        ):
+            raise ValueError
+        oid = secrets.token_hex(6)
+        now = int(time.time())
+        s.run(
+            "insert into orders values(?,?,null,0,?,'pending',?,null,?)",
+            oid,
+            uid,
+            total,
+            now + 1200,
+            now,
+        )
+    return oid
+
+
+def paid(s, o):
+    if not o["pid"]:
+        move(s, o["uid"], o["total"], "+" + o["id"])
+    else:
+        title = s.one("select category||' › '||name from product where id=?", o["pid"])[
+            0
+        ]
+        s.run(
+            "insert into sales values(?,?,?,?)",
+            o["id"],
+            int(s.setting("cost:" + str(o["pid"]), "0")) * o["qty"],
+            title,
+            int(time.time()),
+        )
+
+
+def review_stars(s, q, uid, confirm=False):
+    row = s.one(
+        "select * from orders join stars on oid=id where uid=? and oid=? and amount=?",
+        uid,
+        q["invoice_payload"],
+        q["total_amount"],
+    )
+    if not row or q["currency"] != "XTR":
+        return False
+    if confirm:
+        ref = "stars:" + q["telegram_payment_charge_id"]
+        if row["status"] == "paid" and row["ref"] == ref:
+            return True
+        if row["status"] != "authorized":
+            return False
+        return s.settle(uid, row["id"], row["total"], ref)
+    if row["status"] == "authorized":
+        return row["approval"] == q["id"]
+    if row["status"] != "pending" or row["expires"] <= time.time():
+        return False
+    s.run("update stars set approval=? where oid=?", q["id"], row["id"])
+    s.run("update orders set status='authorized' where id=?", row["id"])
+    return True
+
+
+def read_stock(document, token):
+    name = document.get("file_name", "").lower()
+    if not name.endswith((".txt", ".xlsx")) or document.get("file_size", 0) > 2000000:
+        raise ValueError
+    from bot import api
+
+    try:
+        path = api(token, "getFile", file_id=document["file_id"])["file_path"]
+        with urllib.request.urlopen(
+            "https://api.telegram.org/file/bot" + token + "/" + path, timeout=12
+        ) as res:
+            data = res.read(2000001)
+        if len(data) > 2000000:
+            raise ValueError
+        if name.endswith(".txt"):
+            return data.decode("utf-8-sig").splitlines()
+        import openpyxl
+
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            if sum(i.file_size for i in z.infolist()) > 12000000:
+                raise ValueError
+        book = openpyxl.load_workbook(
+            io.BytesIO(data), read_only=True, keep_links=False
+        )
+        try:
+            return [
+                str(c.value)
+                for c, in book.active.iter_rows(max_col=1, max_row=10001)
+                if c.value is not None and c.data_type != "f"
+            ]
+        finally:
+            book.close()
+    except Exception as e:
+        raise ValueError from e
+
+
+def pull(pid):
+    url = os.environ.get("SUPPLIER_URL", "")
+    if not url.startswith("https://") or not os.getenv("SUPPLIER_KEY"):
+        raise ValueError
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *a):
+            raise ValueError
+
+    try:
+        req = urllib.request.Request(
+            url.rstrip("/") + "/" + str(int(pid)),
+            headers={"Authorization": "Bearer " + os.environ["SUPPLIER_KEY"]},
+        )
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=8) as r:
+            lines = json.loads(r.read(2000001))["codes"]
+        if not isinstance(lines, list) or not all(isinstance(x, str) for x in lines):
+            raise ValueError
+        return lines
+    except Exception as e:
+        raise ValueError from e
+
+
+def snapshot(s):
+    dest = Path(os.environ["STORE_DIR"]) / "backups"
+    dest.mkdir(mode=0o700, exist_ok=True)
+    name = dest / (time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(3) + ".enc")
+    name.write_bytes(s.box.encrypt(s.db.serialize()))
+    for old in sorted(dest.glob("*.enc"))[:-7]:
+        old.unlink()
+    return name.name

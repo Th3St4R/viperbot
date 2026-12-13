@@ -3,7 +3,11 @@ set +x
 set -euo pipefail
 umask 022
 cd "$(dirname "$0")"
-instance="${VIPER_INSTANCE:-}"
+if [[ ! -v VIPER_INSTANCE ]]; then
+  echo 'Use sudo viperbot and select 4 > 1 to install viperai Store.' >&2
+  exit 1
+fi
+instance="$VIPER_INSTANCE"
 service=viper-store
 run_user=viper-store
 if [[ -n "$instance" ]]; then
