@@ -382,7 +382,13 @@ ui_init(){
   fi
 }
 ui_rule(){ printf '%s%s%s\n' "$UI_GOLD" '  ==========================================================' "$UI_RESET"; }
+ui_clear(){
+  # Redraw only on interactive terminals. Keep redirected output readable.
+  [[ -t 1 && -n "${TERM:-}" && "$TERM" != dumb ]] || return 0
+  clear 2>/dev/null || printf '\033[H\033[2J'
+}
 ui_header(){
+  ui_clear
   printf '\n'; ui_rule
   printf '  %sVIPERTOOL%s - %s%s%s\n' "$UI_GOLD$UI_BOLD" "$UI_RESET" "$UI_BOLD$UI_TEXT" "$1" "$UI_RESET"
   printf '  %s%s%s\n' "$UI_DIM" "$2" "$UI_RESET"
@@ -440,6 +446,7 @@ render_main_menu(){
     width=15
     rule='--------------------------------------'
   fi
+  ui_clear
   printf '\n  %sVIPERTOOL%s - %sCONTROL CENTER%s\n' "$UI_GOLD$UI_BOLD" "$UI_RESET" "$UI_TEXT$UI_BOLD" "$UI_RESET"
   printf '  %sRunning %s/%s   |   Extra instances %s%s\n' "$UI_DIM" "$running" "$total" "$extra" "$UI_RESET"
   printf '  %s%s%s\n' "$UI_GOLD" "$rule" "$UI_RESET"
