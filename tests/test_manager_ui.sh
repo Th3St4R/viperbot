@@ -118,3 +118,30 @@ printf 'Manager self-update restart smoke test passed.\n'
   grep -Fq "if [[ ! -v VIPER_INSTANCE ]]; then" bots/viperai/install.sh
 )
 echo 'Store manager entry and update layout passed.'
+
+# Run the real menu loop in a pseudo-terminal, without any service actions.
+(
+  fixture=$(mktemp)
+  trap 'rm -f -- "$fixture"' EXIT
+  {
+    echo 'set -Eeuo pipefail'
+    sed -n '/^# BEGIN MANAGER UI$/,/^# END MANAGER UI$/p' install.sh
+    sed -n '/^pause_menu(){/,/^}/p; /^bot_menu(){/,/^}/p' install.sh
+    # Load the dispatcher after the test doubles and simulated input.
+    declare -f choose status_line instance_names installed monitor_status
+    cat <<'STUB'
+clear(){ printf '<clear>'; }
+exec 3<&0
+STUB
+    sed -n '/^ui_init$/,$p' install.sh
+  } > "$fixture"
+  keys=$'1\ninvalid\n\n0\n0'
+  output=$(TERM=xterm NO_COLOR=1 script -qec "bash '$fixture'" /dev/null <<<"$keys")
+  [[ "$output" == *'<clear>'*'CONTROL CENTER'*'<clear>'*'Service management'*'Invalid option'*'Press Enter'*'<clear>'*'Service management'*'<clear>'*'CONTROL CENTER'* ]]
+  [[ $(grep -o '<clear>' <<<"$output" | wc -l) == 4 ]]
+  output=$(TERM=dumb script -qec "bash '$fixture'" /dev/null <<<"$keys")
+  [[ "$output" != *'<clear>'* ]]
+  output=$(TERM=xterm bash "$fixture" <<<"$keys")
+  [[ "$output" != *'<clear>'* ]]
+)
+echo 'Menu redraw and terminal checks passed.'
