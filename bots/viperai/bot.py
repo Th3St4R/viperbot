@@ -48,6 +48,44 @@ def button(label, data, style="primary"):
     return dict(text=label, callback_data=data, style=style)
 
 
+PRICE_HINT = "قیمت را به دلار وارد کنید. مثال: 15، 15.1 یا 15.01"
+COLORS = {"primary": "🔵 آبی", "success": "🟢 سبز", "danger": "🔴 قرمز",
+          "default": "پیش‌فرض تلگرام", "reset": "بازنشانی"}
+
+
+def dollars(value, allow_zero=False):
+    """Parse USD at the input boundary only. Ledger amounts remain integers."""
+    match = re.fullmatch(r"\s*\$?\s*(\d{1,7})(?:[.٫](\d{1,2}))?\s*(?:دلار|USD)?\s*", value, re.I)
+    if not match:
+        raise ValueError
+    cents = int(match[1]) * 100 + int((match[2] or "").ljust(2, "0"))
+    if not (0 if allow_zero else 1) <= cents <= 100000000:
+        raise ValueError
+    return cents
+
+
+def dollar_tiers(text):
+    if text in ("0", "۰", "٠"):
+        return []
+    tiers = {}
+    for pair in re.split("[,،]", text):
+        count, value = pair.split("=")
+        n = int(count)
+        if not 2 <= n <= 1000000 or n in tiers or len(tiers) >= 12:
+            raise ValueError
+        tiers[n] = dollars(value)
+    return sorted(tiers.items())
+
+
+def styled(db, btn, target):
+    style = db.setting("color:" + target)
+    if style == "default":
+        btn.pop("style", None)
+    elif style in ("primary", "success", "danger"):
+        btn["style"] = style
+    return btn
+
+
 def units(text):
     """Telegram reports entity offsets in UTF-16 code units."""
     return len(text.encode("utf-16-le")) // 2
@@ -284,9 +322,30 @@ class Bot:
                     s.run("update tickets set reply=? where id=?", text[:2000], arg)
                     send(f"🎫 #{arg}\n" + text[:2000], target=ticket["uid"])
                     return send("پاسخ ثبت شد", [[panel]])
-                if task in ("create", "newcat", "newprice", "newdetails"):
+                if task == "addcat":
+                    parent = int(arg)
+                    node = s.one("select path from categories where id=?", parent)
+                    if parent and not node:
+                        raise ValueError
+                    name, icons = rich_fields(msg)[0]
+                    path = (node[0] + "/" if node else "") + name
+                    if not 1 <= len(name) <= 45 or "/" in name or "|" in name or len(path) > 250:
+                        return ask(step, "نام دسته باید ۱ تا ۴۵ حرف و بدون / و | باشد. حداکثر طول مسیر ۲۵۰ حرف است.")
+                    if s.one("select 1 from categories where path=? collate nocase", path):
+                        return ask(step, "این دسته از قبل وجود دارد. نام دیگری بفرستید.")
+                    cid = s.category_id(path)
+                    set_icons(s, "category", path, icons)
+                    action = f"tree:{cid}"
+                if task in ("create", "newcat", "newprice", "newdetails", "inproduct"):
                     draft_key = f"product-draft:{uid}"
-                    if task == "create":
+                    if task == "inproduct":
+                        node = s.one("select path from categories where id=?", arg)
+                        if not node:
+                            raise ValueError
+                        if len(text) > 45:
+                            return ask(step, "نام محصول حداکثر ۴۵ حرف باشد.")
+                        draft = {"category": [node[0], []], "name": rich_fields(msg)[0], "node": arg}
+                    elif task == "create":
                         fields = rich_fields(msg, split=True)
                         if len(fields) < 2:
                             return ask("create", "ایموجی یا دسته و نام را با | جدا کنید.\nمثال\n🤖 | ChatGPT Plus")
@@ -317,22 +376,26 @@ class Bot:
                             draft["details"] = rich_fields(msg)[0] if text != "-" else ("", [])
                     cat, cat_icons = draft["category"]
                     name, name_icons = draft["name"]
-                    if not 0 < len(cat) <= 30 or not all(v.strip() for v in cat.split("/")):
-                        return ask(step, "دسته باید بین ۱ تا ۳۰ حرف باشد. ورودی را دوباره بفرستید.")
+                    if not 0 < len(cat) <= 250 or not all(0 < len(v.strip()) <= 45 for v in cat.split("/")):
+                        return ask(step, "هر سطح دسته باید ۱ تا ۴۵ حرف باشد. ورودی را دوباره بفرستید.")
                     if s.one("select 1 from product where category=? and name=?", cat, name):
+                        if draft.get("node"):
+                            return ask("inproduct:" + draft["node"], "نام تکراری است. نام دیگری بفرستید.")
                         return ask("create", "این محصول قبلاً ثبت شده. از انبار ویرایش کنید یا دسته | نام جدید بفرستید.")
-                    price = draft.get("price", "")
-                    if not price.isdecimal() or len(price) > 9 or not 1 <= int(price) <= 100000000:
+                    try:
+                        price = dollars(draft.get("price", ""))
+                    except ValueError:
                         s.save(draft_key, json.dumps(draft))
-                        return ask("newprice", "قیمت را به سنت دلار بفرستید. مثلاً برای ۱۵ دلار عدد ۱۵۰۰ را بزنید.")
+                        return ask("newprice", PRICE_HINT)
                     if "details" not in draft or len(draft["details"][0]) > 1000:
                         s.save(draft_key, json.dumps(draft))
-                        return ask("newdetails", "توضیحات و ضمانت را تا ۱۰۰۰ حرف بفرستید. برای رد کردن - بفرستید.")
+                        return ask("newdetails", f"💵 ${price/100:.2f}\nتوضیحات و ضمانت را تا ۱۰۰۰ حرف بفرستید. برای رد کردن - بفرستید.")
                     details, detail_icons = draft["details"]
                     pid = s.run(
                         "insert into product(category,name,price,details) values(?,?,?,?)",
                         cat, name, int(price), details,
                     ).lastrowid
+                    s.category_id(cat)
                     parts = cat.split("/")
                     start = 0
                     for i, part in enumerate(parts):
@@ -356,12 +419,14 @@ class Bot:
                         send(f"{count} مورد جدید اضافه شد.", [])
                         alert = not old and count
                     else:
-                        if not 0 < int(text) <= 100000000:
-                            raise ValueError
-                        s.run("update product set price=? where id=?", int(text), arg)
+                        try:
+                            price = dollars(text)
+                        except ValueError:
+                            return ask(step, PRICE_HINT)
+                        s.run("update product set price=? where id=?", price, arg)
                         if s.setting("template:" + arg) == "1":
                             s.save("priced:" + arg, "1")
-                        alert = int(text) < p["price"]
+                        alert = price < p["price"]
                     if alert and p["active"]:
                         nowprice = s.one("select price from product where id=?", arg)[0]
                         note = (
@@ -882,15 +947,77 @@ class Bot:
                 "broadcast": "متن خبرنامه برای اعضایی که رضایت داده‌اند",
                 "rename": "نام جدید محصول",
                 "details": "متن جدید توضیحات و ضمانت",
-                "cost": "هزینه تأمین هر واحد به سنت دلار",
-                "tiers": "حداقل تعداد و قیمت واحد به سنت، مثال 10=120,20=110 یا 0 برای حذف",
+                "cost": "هزینه تأمین هر واحد به دلار، مثلاً 12.50",
+                "tiers": "حداقل تعداد و قیمت واحد به دلار، مثال 10=14.5,20=13.99 یا 0 برای حذف",
                 "lookup": "شماره سفارش را بفرستید",
                 "label": "نام جدید دکمه را بفرستید. برای بازنشانی - بفرستید.",
                 "replace": "شماره سفارش برای جایگزینی یک کد از انبار",
             }
+            if key in ("colors", "paint", "shade"):
+                if key == "colors":
+                    return send("رنگ کدام دکمه را تغییر می‌دهید؟", [
+                        [styled(s, button(s.setting("label:" + a, title), "paint:" + a,
+                                          {"lang": "success", "support": "danger"}.get(a, "primary")), a)]
+                        for a, title in labels.items()
+                    ] + [[button("رنگ دسته‌ها و محصولات", "tree:0")], [button("بازگشت", "options")]])
+                target, _, style = arg.partition(":")
+                if target in labels:
+                    back_to = "colors"
+                elif re.fullmatch(r"[cp][1-9][0-9]*", target):
+                    back_to = ("tree:" if target[0] == "c" else "manage:") + target[1:]
+                else:
+                    raise ValueError
+                if key == "shade":
+                    if style not in COLORS:
+                        raise ValueError
+                    s.save("color:" + target, "" if style == "reset" else style)
+                rows = []
+                for code, name in COLORS.items():
+                    choice = button(name, f"shade:{target}:{code}", code)
+                    if code in ("default", "reset"):
+                        choice.pop("style")
+                    rows.append([choice])
+                current = s.setting("color:" + target)
+                return send("🎨 رنگ دکمه · " + COLORS.get(current, "رنگ اولیه") +
+                            "\nتغییر در نمایش بعدی دکمه اعمال می‌شود.",
+                            rows + [[button("بازگشت", back_to)]])
+            if key in ("tree", "addcat", "inproduct"):
+                route, _, number = arg.partition(":")
+                cid = int(route)
+                node = s.one("select * from categories where id=?", cid) if cid else None
+                if cid and not node:
+                    raise ValueError
+                path = node["path"] if node else ""
+                if key == "addcat":
+                    return ask(action, "نام زیر‌دسته را بفرستید." if cid else "نام دسته اصلی را بفرستید.")
+                if key == "inproduct":
+                    if not cid:
+                        raise ValueError
+                    return ask(action, "📁 " + path.replace("/", " › ") +
+                               "\nنام محصول را با ایموجی دلخواه بفرستید.")
+                rows = []
+                for child in s.run("select id,path from categories where parent=? order by path collate nocase", cid):
+                    name = child["path"].split("/")[-1]
+                    btn = rich_button(name, f"tree:{child['id']}", get_icons(s, "category", child["path"]))
+                    rows.append([styled(s, btn, f"c{child['id']}")])
+                if cid:
+                    for item in s.run("select id,name,price,active from product where category=? order by id", path):
+                        title = item["name"] + f" · ${item['price']/100:.2f}" + ("" if item["active"] else " · مخفی")
+                        btn = rich_button(title, f"manage:{item['id']}", get_icons(s, "name", item["id"]))
+                        rows.append([styled(s, btn, f"p{item['id']}")])
+                actions = [[button("➕ زیردسته" if cid else "➕ دسته اصلی", f"addcat:{cid}")]]
+                if cid:
+                    actions[0].append(button("➕ محصول", f"inproduct:{cid}", "success"))
+                    actions.append([button("🎨 رنگ دسته", f"paint:c{cid}")])
+                    actions.append([button("بازگشت", f"tree:{node['parent']}"), panel])
+                else:
+                    actions.append([panel])
+                return send(path.replace("/", " › ") or "📁 مدیریت دسته‌ها",
+                            page(rows, f"tree:{cid}", number, actions),
+                            icons=category_icons(s, path.split("/")) if path else None)
             if key == "catalog":
                 return send(
-                    "الگوها به‌صورت مخفی و بدون موجودی ساخته می‌شوند. قیمت اولیه یک سنت فقط جای‌نگهدار است. قبل از نمایش، قیمت و شرایط واقعی را ثبت کنید.",
+                    "الگوها به‌صورت مخفی و بدون موجودی ساخته می‌شوند. قیمت اولیه ۰٫۰۱ دلار فقط جای‌نگهدار است. قبل از نمایش، قیمت و شرایط واقعی را ثبت کنید.",
                     [[button("ساخت الگوهای فروشگاه", "seed")], [panel]],
                 )
             if key == "seed":
@@ -911,6 +1038,7 @@ class Bot:
                     ),
                     ("سایر محصولات/Canva", ["Pro یک ماهه"]),
                 ]:
+                    s.category_id(category)
                     for name in names:
                         r = s.run(
                             "insert or ignore into product(category,name,price,details,active) values(?,?,1,'توضیحات و شرایط ضمانت را ثبت کنید',0)",
@@ -946,6 +1074,7 @@ class Bot:
                             button("خبرنامه", "broadcast"),
                             button("نام دکمه‌ها", "labels"),
                         ],
+                        [button("🎨 رنگ دکمه‌ها", "colors")],
                         [button("بکاپ رمزدار روی سرور", "snapshot")],
                         [panel],
                     ],
@@ -965,6 +1094,10 @@ class Bot:
                 )
             if key in prompts:
                 current = s.setting(key + (":" + arg if arg else ""))
+                if key == "cost" and current:
+                    current = f"${int(current)/100:.2f}"
+                if key == "tiers" and current:
+                    current = ", ".join(f"{n}={c/100:.2f}" for n, c in json.loads(current))
                 if key in ("details", "rename"):
                     r = s.one("select name,details from product where id=?", arg)
                     if not r:
@@ -981,7 +1114,12 @@ class Bot:
             if not action and step.split(":")[0] in prompts and text:
                 k, _, a = step.partition(":")
                 fields = [v.strip() for v in text.split("|")]
-                if k in ("ratio", "toman", "cost"):
+                if k == "cost":
+                    try:
+                        s.save(step, str(dollars(text, allow_zero=True)))
+                    except ValueError:
+                        return ask(step, prompts[k])
+                elif k in ("ratio", "toman"):
                     if not 0 <= int(text) <= 100000000:
                         raise ValueError
                     s.save(step, str(int(text)))
@@ -1012,19 +1150,10 @@ class Bot:
                         text[:3500], [[button("تأیید ارسال", "publish")], [panel]]
                     )
                 elif k == "tiers":
-                    pairs = (
-                        []
-                        if text == "0"
-                        else [
-                            tuple(map(int, item.split("="))) for item in text.split(",")
-                        ]
-                    )
-                    if len(pairs) > 12 or any(
-                        not 2 <= n <= 1000000 or not 0 < c <= 100000000
-                        for n, c in pairs
-                    ):
-                        raise ValueError
-                    s.save(step, json.dumps(sorted(pairs)))
+                    try:
+                        s.save(step, json.dumps(dollar_tiers(text)))
+                    except ValueError:
+                        return ask(step, prompts[k])
                 elif k in ("rename", "details"):
                     limit = 45 if k == "rename" else 1000
                     if len(text) > limit:
@@ -1136,7 +1265,8 @@ class Bot:
                 return send(
                     "⚙️ مدیریت viperai",
                     [
-                        [button("➕ محصول", "create"), button("📦 انبار", "inventory")],
+                        [button("📁 دسته‌ها و محصولات", "tree:0")],
+                        [button("➕ ثبت سریع", "create"), button("📦 انبار", "inventory")],
                         [
                             button("الگوهای محصولات", "catalog"),
                             button("همه سفارش‌ها", "allorders"),
@@ -1170,7 +1300,7 @@ class Bot:
             if key == "create":
                 return ask(
                     key,
-                    "ایموجی پرمیوم را از کیبورد تلگرام انتخاب کنید.\nایموجی | نام محصول\nیا دسته | نام محصول\n\nثبت یک‌جا\nدسته | نام محصول | قیمت به سنت دلار | توضیحات\nمثال\nهوش مصنوعی | 🤖 ChatGPT Plus | 1500 | ضمانت یک ماهه",
+                    "ایموجی پرمیوم را از کیبورد تلگرام انتخاب کنید.\nایموجی | نام محصول\nیا دسته | نام محصول\n\nثبت یک‌جا\nدسته | نام محصول | قیمت به دلار | توضیحات\nمثال\nهوش مصنوعی | 🤖 ChatGPT Plus | 15.01 | ضمانت یک ماهه",
                 )
             if key == "inventory":
                 rows = [
@@ -1202,7 +1332,7 @@ class Bot:
                     (
                         "هر کد یا لینک مجاز را در یک خط بفرستید یا فایل TXT یا XLSX تک‌ستونی ارسال کنید."
                         if key == "load"
-                        else "قیمت جدید به سنت دلار"
+                        else PRICE_HINT
                     ),
                 )
             if (
@@ -1227,6 +1357,7 @@ class Bot:
                 if not p:
                     raise ValueError
                 preview, icons = product_fields(s, p, f"#{arg} · ", details=True)
+                cid = s.category_id(p["category"])
                 return send(
                     preview + f"\n💵 ${p['price']/100:.2f} · موجودی {s.available(arg)}",
                     [
@@ -1242,6 +1373,9 @@ class Bot:
                             button("قیمت پلکانی", "tiers:" + arg),
                             button("هزینه تأمین", "cost:" + arg),
                         ],
+                        [button("➕ محصول دیگر در همین دسته", f"inproduct:{cid}")],
+                        [button("🎨 رنگ محصول", "paint:p" + arg),
+                         button("📁 دسته محصول", f"tree:{cid}")],
                         *(
                             [[button("دریافت از تأمین‌کننده", "pull:" + arg)]]
                             if os.getenv("SUPPLIER_URL")
@@ -1281,11 +1415,12 @@ class Bot:
                     label = f"{p['name']} — ${p['price']/100:.2f}"
                     if not s.available(p["id"]):
                         label += t(" | ناموجود", " | Sold out")
-                    rows.append([rich_button(label, f"p:{p['id']}", get_icons(s, "name", p["id"]))])
-            buttons = [
-                rich_button(name, f"browse:{i}:{len(path)+1}:0",
-                            get_icons(s, "category", "/".join(path + [name]))) for name, i in nodes.items()
-            ]
+                    rows.append([styled(s, rich_button(label, f"p:{p['id']}", get_icons(s, "name", p["id"])), f"p{p['id']}")])
+            buttons = []
+            for name, i in nodes.items():
+                target = "/".join(path + [name])
+                btn = rich_button(name, f"browse:{i}:{len(path)+1}:0", get_icons(s, "category", target))
+                buttons.append(styled(s, btn, f"c{s.category_id(target)}"))
             rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)] + rows
             route = f"browse:{anchor}:{len(path)}" if path else "shop"
             parent = f"browse:{anchor}:{len(path)-1}:0" if path else "home"
@@ -1313,7 +1448,7 @@ class Bot:
             return ask(key, t("نام محصول را بنویسید", "Product name"))
         if not action and step == "search":
             rows = [
-                [rich_button(p["name"], f"p:{p['id']}", get_icons(s, "name", p["id"]))]
+                [styled(s, rich_button(p["name"], f"p:{p['id']}", get_icons(s, "name", p["id"])), f"p{p['id']}")]
                 for p in s.run("select * from product where active")
                 if text.casefold() in (p["category"] + " " + p["name"]).casefold()
             ]
@@ -1586,6 +1721,7 @@ class Bot:
         for row in rows:
             for btn in row:
                 a = btn["callback_data"]
+                styled(s, btn, a)
                 if not en:
                     btn["text"] = s.setting("label:" + a, btn["text"])
                 icon = s.setting("icon:" + a)

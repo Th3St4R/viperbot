@@ -10,7 +10,7 @@ class Tests(unittest.TestCase):
         self.s = s = Store(":memory:", Fernet.generate_key())
         self.b = Bot(s, 1)
         self.act(1, "create")
-        self.act(1, text="AI | Test | 150 | details")
+        self.act(1, text="AI | Test | 1.50 | details")
         self.act(1, "load:1")
         self.act(1, text="code1\ncode1\ncode2")
         self.act(2, "home")
