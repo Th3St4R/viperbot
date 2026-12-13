@@ -4,6 +4,90 @@ import bsc
 import sqlite3, hashlib, time, secrets
 from cryptography.fernet import Fernet
 
+# Stock is partitioned by delivery method; existing rows keep the legacy method.
+METHODS = {
+    "account": ("📧 حساب آماده با رمز اولیه", "📧 Ready account and initial password"),
+    "email": ("✉️ دعوت یا فعال‌سازی با ایمیل", "✉️ Email invitation or activation"),
+    "self": (
+        "🔐 فعال‌سازی روی حساب شخصی با لینک سرویس",
+        "🔐 Personal account activation via service link",
+    ),
+    "link": ("🔗 لینک فعال‌سازی", "🔗 Activation link"),
+    "key": ("🎟 کد لایسنس یا گیفت‌کارت", "🎟 License or gift code"),
+    "manual": ("🛠 انجام دستی توسط پشتیبانی", "🛠 Manual fulfillment"),
+    "legacy": ("📦 تحویل خودکار از انبار", "📦 Automatic delivery"),
+}
+MANUAL = {"email", "self", "manual"}
+NEEDS_EMAIL = {"email", "self"}
+
+
+def valid_email(value):
+    if len(value) > 254 or not re.fullmatch(
+        r"[a-zA-Z0-9._%+\-]{1,64}@[a-zA-Z0-9.-]+", value
+    ):
+        return False
+    local, domain = value.split("@")
+    parts = domain.split(".")
+    return (
+        not local.startswith(".")
+        and not local.endswith(".")
+        and ".." not in local
+        and len(parts) > 1
+        and parts[-1].isalpha()
+        and len(parts[-1]) >= 2
+        and all(
+            0 < len(p) <= 63 and not p.startswith("-") and not p.endswith("-")
+            for p in parts
+        )
+    )
+
+
+def valid_link(value):
+    from urllib.parse import urlsplit
+
+    try:
+        url = urlsplit(value)
+        return bool(
+            url.scheme == "https"
+            and url.hostname
+            and "." in url.hostname
+            and not url.username
+            and "@" not in url.netloc
+            and "\\" not in value
+            and not re.search(r"[\s\x00-\x1f]", value)
+            and url.port in (None, 443)
+            and len(value) <= 1000
+        )
+    except ValueError:
+        return False
+
+
+def normalize_stock(kind, line):
+    line = line.strip()
+    if not line or len(line.encode()) > 1000 or "\n" in line or "\r" in line:
+        raise ValueError
+    if kind == "account":
+        email, sep, password = line.partition("|")
+        if not sep or not valid_email(email.strip()) or not password.strip():
+            raise ValueError
+        line = email.strip() + "|" + password.strip()
+    if kind == "link" and not valid_link(line):
+        raise ValueError
+    return line
+
+
+def format_delivery(kind, line, en=False):
+    if kind == "account":
+        email, password = line.split("|", 1)
+        if en:
+            return f"📧 Email\n{email}\n🔑 Initial password\n{password}\nChange it at first sign-in."
+        return f"📧 ایمیل\n{email}\n🔑 رمز اولیه\n{password}\nپس از اولین ورود رمز را تغییر دهید."
+    if kind in ("link", "self"):
+        return ("🔗 Activation link" if en else "🔗 لینک فعال‌سازی") + "\n" + line
+    if kind == "key":
+        return ("🎟 Redeem code" if en else "🎟 کد فعال‌سازی") + "\n" + line
+    return line
+
 
 class Store:
     def __init__(self, path, key):
@@ -27,6 +111,11 @@ class Store:
         self.payments()
         init(self)
         with self.db:
+            if "kind" not in {r[1] for r in self.run("pragma table_info(stock)")}:
+                self.run(
+                    "alter table stock add column kind text not null default 'legacy'"
+                )
+            self.run("create index if not exists stock_mode on stock(pid,kind,oid)")
             if not self.setting("dollar-input-v1"):
                 # Never interpret a pending old price prompt as a dollar amount.
                 self.run(
@@ -67,24 +156,64 @@ class Store:
     def save(self, key, value):
         self.run("replace into settings values(?,?)", key, value)
 
-    def supply(self, pid, lines):
+    def method(self, pid):
+        return self.setting("delivery:" + str(int(pid)), "legacy") if pid else "legacy"
+
+    def set_method(self, pid, kind):
+        if kind not in METHODS or not self.one("select 1 from product where id=?", pid):
+            raise ValueError
+        self.save("delivery:" + str(int(pid)), kind)
+
+    def fulfillment(self, oid):
+        return self.one("select * from fulfillment where oid=?", oid)
+
+    def finish(self, oid, result):
+        row = self.one(
+            "select f.*,o.uid from fulfillment f join orders o on o.id=f.oid where f.oid=? and o.status='paid' and f.state='waiting'",
+            oid,
+        )
+        if not row or not result or len(result) > 1500:
+            raise ValueError
+        if row["kind"] == "self" and not valid_link(result):
+            raise ValueError
+        if not self.run(
+            "update fulfillment set result=?,email=null,state='done' where oid=? and state='waiting'",
+            self.box.encrypt(result.encode()),
+            oid,
+        ).rowcount:
+            raise ValueError
+        return row["uid"]
+
+    def supply(self, pid, lines, capacity=False):
+        kind = self.method(pid)
+        if (kind in MANUAL) != capacity:
+            raise ValueError
         # Supplier adapters submit individual fulfillment codes through this interface.
         count = 0
         for line in lines:
-            data = line.strip().encode()
+            if not line.strip():
+                continue
+            data = normalize_stock(kind, line).encode()
             if data and len(data) <= 1000:
                 count += self.run(
-                    "insert or ignore into stock(pid,secret,digest) values(?,?,?)",
+                    "insert or ignore into stock(pid,secret,digest,kind) values(?,?,?,?)",
                     pid,
                     self.box.encrypt(data),
-                    hashlib.sha256(data).digest(),
+                    hashlib.sha256(
+                        b"account:" + data.split(b"|", 1)[0].lower()
+                        if kind == "account"
+                        else data
+                    ).digest(),
+                    kind,
                 ).rowcount
         return count
 
     def available(self, pid):
-        return self.one("select count(*) from stock where pid=? and oid is null", pid)[
-            0
-        ]
+        return self.one(
+            "select count(*) from stock where pid=? and oid is null and kind=?",
+            pid,
+            self.method(pid),
+        )[0]
 
     def expire(self):
         self.run(
@@ -95,7 +224,17 @@ class Store:
             "update stock set oid=null where oid in (select id from orders where status='expired')"
         )
 
-    def reserve(self, uid, pid, qty, price):
+        self.run(
+            "update fulfillment set email=null,state='expired' where state='reserved' and oid in (select id from orders where status='expired')"
+        )
+        self.run("delete from drafts where until<=?", int(time.time()))
+
+    def reserve(self, uid, pid, qty, price, email=""):
+        kind = self.method(pid)
+        if kind in MANUAL and qty != 1:
+            raise ValueError
+        if kind in NEEDS_EMAIL and not valid_email(email):
+            raise ValueError
         self.expire()
         p = self.one("select * from product where id=? and active=1", pid)
         if not p or price != p["price"] or not 1 <= qty or self.available(pid) < qty:
@@ -119,14 +258,21 @@ class Store:
         )
         if (
             self.run(
-                "update stock set oid=? where id in (select id from stock where pid=? and oid is null order by id limit ?)",
+                "update stock set oid=? where id in (select id from stock where pid=? and kind=? and oid is null order by id limit ?)",
                 oid,
                 pid,
+                kind,
                 qty,
             ).rowcount
             != qty
         ):
             raise ValueError
+        self.run(
+            "insert into fulfillment(oid,kind,email,state) values(?,?,?,'reserved')",
+            oid,
+            kind,
+            self.box.encrypt(email.encode()) if kind in NEEDS_EMAIL else None,
+        )
         return oid
 
     def settle(self, uid, oid, total, ref):
@@ -140,17 +286,45 @@ class Store:
             return False
         if o["status"] not in ("pending", "review", "authorized"):
             raise ValueError
+        if (
+            self.setting("rate:" + oid)
+            or ref.startswith("bank:")
+            or o["status"] == "review"
+        ):
+            if not (
+                self.verified(uid)
+                and o["status"] == "review"
+                and ref.startswith("bank:")
+                and self.one(
+                    "select 1 from receipts where oid=? and proof is not null", oid
+                )
+            ):
+                raise ValueError
         if self.one("select count(*) from stock where oid=?", oid)[0] != o["qty"]:
             raise ValueError
         self.run("update orders set status='paid',ref=? where id=?", ref, oid)
+        f = self.fulfillment(oid)
+        if f:
+            self.run(
+                "update fulfillment set state=? where oid=?",
+                "waiting" if f["kind"] in MANUAL else "done",
+                oid,
+            )
         paid(self, o)
         return True
 
     def delivery(self, uid, oid):
+        f = self.one(
+            "select f.* from fulfillment f join orders o on f.oid=o.id where o.uid=? and o.id=? and o.status='paid'",
+            uid,
+            oid,
+        )
+        if f and f["kind"] in MANUAL:
+            return [self.box.decrypt(f["result"]).decode()] if f["result"] else []
         return [
             self.box.decrypt(row[0]).decode()
             for row in self.run(
-                "select secret from stock join orders on orders.id=stock.oid where oid=? and uid=? and status='paid'",
+                "select secret from stock join orders on orders.id=stock.oid where oid=? and uid=? and status='paid' and kind not in ('manual','self','email')",
                 oid,
                 uid,
             )
@@ -164,22 +338,42 @@ class Store:
         CREATE TABLE IF NOT EXISTS crypto(oid TEXT PRIMARY KEY REFERENCES orders,micro INTEGER,address TEXT);
         """)
 
+    def verified(self, uid):
+        return bool(
+            self.one("select 1 from identity where uid=? and state='verified'", uid)
+        )
+
+    @staticmethod
+    def review_id(proof):
+        # Fernet generates a fresh ciphertext even when resubmitting the same photo.
+        return hashlib.sha256(proof).hexdigest()[:24]
+
     def identify(self, uid, proof):
         if not proof:
             raise ValueError
-        self.run(
+        if not self.run(
             "insert into identity values(?,?,'review') on conflict(uid) do update set proof=excluded.proof,state='review' where identity.state='rejected'",
             uid,
             self.box.encrypt(proof.encode()),
-        )
-
-    def check_identity(self, uid, ok):
-        if not self.run(
-            "update identity set proof=null,state=? where uid=? and state='review'",
-            "verified" if ok else "rejected",
-            uid,
         ).rowcount:
             raise ValueError
+
+    def check_identity(self, uid, ok, token):
+        row = self.one("select proof from identity where uid=? and state='review'", uid)
+        if (
+            not row
+            or not row[0]
+            or not secrets.compare_digest(self.review_id(row[0]), token)
+        ):
+            return False
+        if not self.run(
+            "update identity set proof=null,state=? where uid=? and state='review' and proof=?",
+            "verified" if ok else "rejected",
+            uid,
+            row[0],
+        ).rowcount:
+            raise ValueError
+        return True
 
     def receipt(self, uid, oid, proof, unique, toman):
         self.expire()
@@ -187,9 +381,8 @@ class Store:
             not proof
             or not unique
             or toman <= 0
-            or not self.one(
-                "select 1 from identity where uid=? and state='verified'", uid
-            )
+            or not self.verified(uid)
+            or not self.setting("rate:" + oid)
         ):
             raise ValueError
         if not self.run(
@@ -278,6 +471,7 @@ def init(s):
  CREATE TABLE IF NOT EXISTS replacements(oid text,stockid integer unique,stamp integer);
  CREATE TABLE IF NOT EXISTS notices(oid text primary key);
  CREATE TABLE IF NOT EXISTS drafts(token text primary key,uid integer,data text,until integer);
+ CREATE TABLE IF NOT EXISTS fulfillment(oid text primary key references orders(id),kind text not null,email blob,state text not null,result blob);
  CREATE TABLE IF NOT EXISTS issues(charge text primary key,uid integer,oid text,amount integer);
  """)
 
@@ -325,12 +519,12 @@ def price(s, uid, pid, qty, code=""):
     return max(1, (unit * qty * (100 - pct) + 99) // 100)
 
 
-def reserve(s, uid, pid, qty, total, code):
+def reserve(s, uid, pid, qty, total, code, email=""):
     if pid:
         if price(s, uid, pid, qty, code) != total:
             raise ValueError
         oid = s.reserve(
-            uid, pid, qty, s.one("select price from product where id=?", pid)[0]
+            uid, pid, qty, s.one("select price from product where id=?", pid)[0], email
         )
         s.run("update orders set total=? where id=?", total, oid)
         if code:
@@ -657,8 +851,8 @@ UI_ITEMS = {
     "t_bank_09eb7": (
         "bank",
         "t",
-        "برای بررسی دستی، تصویر تأیید مالکیت کارت با نام و فقط چهار رقم آخر را بفرستید. اطلاعات دیگر را بپوشانید. عکس برای مدیر ارسال می\u200cشود. در صورت عدم موافقت بازگشت را بزنید.",
-        "برای بررسی دستی، تصویر تأیید مالکیت کارت با نام و فقط چهار رقم آخر را بفرستید. اطلاعات دیگر را بپوشانید. عکس برای مدیر ارسال می\u200cشود. در صورت عدم موافقت بازگشت را بزنید.",
+        "برای پرداخت ریالی عکس روی کارت بانکی خودتان را بفرستید. فقط نام صاحب کارت و چهار رقم آخر دیده شود. بقیه شماره، تاریخ انقضا و CVV2 را قبل از ارسال بپوشانید. رمز یا کد پیامک نفرستید. عکس را مدیر بررسی می‌کند. تا تأیید مدیر پرداخت ریالی غیرفعال است.",
+        "Send a photo of your own bank card showing only the cardholder name and last four digits. Cover all other digits, expiry and CVV before sending. Never send a PIN or SMS code. Bank transfer requires admin approval of the photo.",
         "",
     ),
     "t_bank_2cc1e": (
@@ -691,8 +885,8 @@ UI_ITEMS = {
     "t_bank_daba9": (
         "bank",
         "t",
-        "درخواست بررسی هویت ثبت شد.",
-        "درخواست بررسی هویت ثبت شد.",
+        "⏳ عکس کارت دریافت شد. منتظر تأیید مدیر بمانید.",
+        "⏳ Photo received. Awaiting admin approval.",
         "",
     ),
     "t_payment_under_r_26c52": (
@@ -1020,8 +1214,8 @@ UI_ITEMS = {
     "product": (
         "shop",
         "t",
-        "{product}\n\n🔥 تعداد فروش · {sold}\n📦 موجودی · {stock}\n💵 {price}{tiers}",
-        "{product}\n\n🔥 Sold · {sold}\n📦 Stock · {stock}\n💵 {price}{tiers}",
+        "{product}\n\n📦 موجودی · {stock}\n💵 {price}{tiers}",
+        "{product}\n\n📦 Stock · {stock}\n💵 {price}{tiers}",
         "",
     ),
     "t_stock_bac8d": ("stock", "t", "ثبت شد ✅", "ثبت شد ✅", ""),
@@ -1234,8 +1428,8 @@ UI_ITEMS.update(
         "checkout": (
             "pay",
             "t",
-            "روش پرداخت را انتخاب کنید\n📦 {title}\n✅ {stock} · تحویل فوری\n{qty} × {price}{savings}\n🧮 جمع کل · {total}",
-            "Select payment\n📦 {title}\n✅ {stock} · Instant delivery\n{qty} × {price}{savings}\n🧮 Total · {total}",
+            "روش پرداخت را انتخاب کنید\n📦 {title}\n✅ {stock}\n{qty} × {price}{savings}\n🧮 جمع کل · {total}",
+            "Select payment\n📦 {title}\n✅ {stock}\n{qty} × {price}{savings}\n🧮 Total · {total}",
             "",
         ),
         "charge_quote": (
@@ -1255,5 +1449,43 @@ UI_TITLES.update(
         "charge_quote": "صورتحساب شارژ",
         "drop": "اعلان کاهش قیمت",
         "available": "اعلان موجودی",
+    }
+)
+
+for _kind, (_fa, _en) in METHODS.items():
+    UI_ITEMS["method_" + _kind] = ("shop", "t", _fa, _en, "")
+UI_ITEMS.update(
+    {
+        "ask_email": (
+            "pay",
+            "t",
+            "فقط ایمیل حساب را بفرستید. بعد از پرداخت، مدیر فروشگاه آن را برای فعال‌سازی می‌بیند. رمز یا کد ورود نفرستید.",
+            "Enter only your email. The store admin will see it after payment for activation. Never send passwords or login codes.",
+            "",
+        ),
+        "edit_email": ("pay", "b", "✏️ تغییر ایمیل", "Edit email", "primary"),
+        "pending_work": (
+            "orders",
+            "t",
+            "⏳ پرداخت تأیید شد · در انتظار انجام",
+            "Paid · Awaiting fulfillment",
+            "",
+        ),
+        "finished_msg": ("orders", "t", "✅ تحویل شد", "✅ Fulfilled", ""),
+        "work_queue": (
+            "admin",
+            "b",
+            "⏳ صف فعال‌سازی",
+            "Pending activations",
+            "primary",
+        ),
+        "add_capacity": ("stock", "b", "افزودن ظرفیت", "Add capacity", "primary"),
+        "choose_delivery": (
+            "stock",
+            "b",
+            "🚚 تغییر روش تحویل",
+            "Change delivery method",
+            "primary",
+        ),
     }
 )

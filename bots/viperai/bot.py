@@ -286,6 +286,27 @@ class StoreUI:
             if self.lang == "fa":
                 value = self.db.setting("label:" + item, fa)
         data = json.loads(self.db.setting(self.key(item), "{}"))
+        if item in ("product", "checkout") and "text" in data:
+            # Remove obsolete sales/instant-delivery fields and keep UTF-16 offsets valid.
+            pattern = (
+                r"(?m)^[^{}\n]*\{sold\}[^{}\n]*\n?|\{sold\}"
+                if item == "product"
+                else r" · (?:تحویل فوری|Instant delivery)"
+            )
+            body = data["text"]
+            entities = data.get("icons", [])
+            for match in reversed(list(re.finditer(pattern, body))):
+                start, end = match.span()
+                left, right = units(body[:start]), units(body[:end])
+                entities = [
+                    e for e in entities if e["offset"] + e["length"] <= left
+                ] + [
+                    dict(e, offset=e["offset"] - right + left)
+                    for e in entities
+                    if e["offset"] >= right
+                ]
+                body = body[:start] + body[end:]
+            data["text"], data["icons"] = body, entities
         if item in HOME_IDS and self.lang == "fa" and "text" not in data:
             icon = self.db.setting("icon:" + item)
             if icon:
@@ -464,7 +485,6 @@ def editor(s, uid, action, step, msg, send, panel):
             "title": "ChatGPT Plus",
             "product": "هوش مصنوعی › ChatGPT Plus\n\nاشتراک یک ماهه",
             "stock": "12",
-            "sold": "25",
             "tiers": "",
             "uid": "123456",
             "count": "2",
@@ -678,6 +698,18 @@ def editor(s, uid, action, step, msg, send, panel):
     )
 
 
+LOAD_HINTS = {
+    "account": "برای هر حساب مجاز یک سطر بفرستید. ایمیل | رمز اولیه موقت. رمز مشتری را نفرستید.",
+    "link": "هر لینک فعال‌سازی HTTPS را در یک سطر بفرستید.",
+    "key": "هر کد فعال‌سازی یا گیفت‌کارت را در یک سطر بفرستید.",
+    "legacy": "هر کد یا لینک مجاز را در یک خط بفرستید یا فایل TXT یا XLSX تک‌ستونی ارسال کنید.",
+    **{
+        kind: "چند سفارش دیگر می‌توانید انجام دهید؟ تعداد ظرفیت جدید را بفرستید."
+        for kind in commerce.MANUAL
+    },
+}
+
+
 class Bot:
     def __init__(self, db, admin):
         self.s = db
@@ -795,6 +827,8 @@ class Bot:
         s.expire()
         step = user["step"]
         s.run("update users set step='' where uid=?", uid)
+        if owner and not action.startswith("finish:"):
+            s.run("delete from settings where k=?", "completion:" + str(uid))
         if owner and (
             action.startswith("design") or (not action and step.startswith("design"))
         ):
@@ -804,6 +838,12 @@ class Bot:
             if len(imported) > 10000:
                 raise ValueError
             text = "\n".join(imported)
+        if (
+            owner
+            and action.startswith("pull:")
+            and s.method(action.split(":")[1]) in commerce.MANUAL
+        ):
+            raise ValueError
         if owner and action.startswith("pull:"):
             step = "load:" + action.split(":")[1]
             text = "\n".join(commerce.pull(step.split(":")[1]))
@@ -960,7 +1000,31 @@ class Bot:
                     alert = False
                     if task == "load":
                         old = s.available(arg)
-                        count = s.supply(int(arg), text.splitlines())
+                        kind = s.method(arg)
+                        if kind in commerce.MANUAL:
+                            if not text.isdecimal() or not 1 <= int(text) <= 10000:
+                                return ask(
+                                    step, "تعداد ظرفیت جدید را از ۱ تا ۱۰۰۰۰ بفرستید."
+                                )
+                            count = s.supply(
+                                int(arg),
+                                (secrets.token_hex(16) for _ in range(int(text))),
+                                capacity=True,
+                            )
+                        else:
+                            try:
+                                lines = [
+                                    commerce.normalize_stock(kind, line)
+                                    for line in text.splitlines()
+                                    if line.strip()
+                                ]
+                            except ValueError:
+                                return ask(
+                                    step,
+                                    "یکی از ردیف‌ها با روش فروش سازگار نیست. چیزی اضافه نشد.\n"
+                                    + LOAD_HINTS[kind],
+                                )
+                            count = s.supply(int(arg), lines)
                         send(f"{count} مورد جدید اضافه شد.", [])
                         alert = not old and count
                     else:
@@ -1004,10 +1068,29 @@ class Bot:
                     action = "home"
         key, _, arg = action.partition(":")
 
+        def delivery_kind(oid):
+            f = s.fulfillment(oid)
+            return f["kind"] if f else "legacy"
+
         def deliver(customer, oid):
             order = s.one("select * from orders where id=?", oid)
             fa = s.one("select lang from users where uid=?", customer)[0] == "fa"
             recipient = StoreUI(s, not fa)
+            kind = delivery_kind(oid)
+            if kind in commerce.MANUAL:
+                send(
+                    recipient("pending_work") + f" #{oid}",
+                    [[button(recipient("orders"), "order:" + oid)]],
+                    customer,
+                    True,
+                )
+                send(
+                    f"🛠 سفارش پرداخت‌شده #{oid}\n{commerce.METHODS[kind][0]}",
+                    [[button("بررسی و انجام", "inspect:" + oid)]],
+                    self.admin,
+                    True,
+                )
+                return results
             send(
                 recipient(
                     "buy_ok" if order["pid"] else "credit_ok",
@@ -1023,7 +1106,7 @@ class Bot:
                 customer,
             )
             for code in s.delivery(customer, oid):
-                send(code, [], customer, True)
+                send(commerce.format_delivery(kind, code, not fa), [], customer, True)
             if customer != self.admin:
                 remaining = (
                     f" · انبار {s.available(order['pid'])}"
@@ -1073,13 +1156,18 @@ class Bot:
             )
         if not action and (step == "proof" or step.startswith("receipt:")):
             if not msg.get("photo"):
+                if step == "proof":
+                    return ask(step, ui("t_bank_09eb7"))
                 raise ValueError
             img = msg["photo"][-1]
             if step == "proof":
                 s.identify(uid, img["file_id"])
                 send(
-                    ui("t_bank_ec6a6"),
-                    [[button(ui("b_bank_d381c"), "review")]],
+                    ui("t_bank_ec6a6") + f" · {uid}",
+                    [
+                        [button("بررسی عکس کارت", f"kyc:{uid}")],
+                        [button(ui("b_bank_d381c"), "review")],
+                    ],
                     self.admin,
                 )
                 return send(ui("t_bank_daba9"))
@@ -1117,10 +1205,17 @@ class Bot:
                 r = s.one(
                     "select proof from identity where uid=? and state='review'", arg
                 )
-                caption = "بررسی مالکیت کارت · " + arg
+                if not r or not r[0]:
+                    return send("درخواست فعالی وجود ندارد.", [[panel]])
+                decision = arg + ":" + s.review_id(r[0])
+                caption = (
+                    "بررسی کارت · "
+                    + arg
+                    + "\nفقط نام و چهار رقم آخر باید مشخص باشد. در صورت نمایش اطلاعات حساس درخواست را رد کنید."
+                )
                 choices = [
-                    button(ui("b_bank_3dd87"), "yes:" + arg),
-                    button(ui("b_bank_a7196"), "no:" + arg, "danger"),
+                    button(ui("b_bank_3dd87"), "yes:" + decision),
+                    button(ui("b_bank_a7196"), "no:" + decision, "danger"),
                 ]
             else:
                 r = s.one(
@@ -1150,11 +1245,44 @@ class Bot:
             )
             return results
         if owner and key in ("yes", "no"):
-            s.check_identity(int(arg), key == "yes")
-            send(
-                "هویت تأیید شد." if key == "yes" else "درخواست احراز رد شد.",
-                target=int(arg),
-            )
+            customer, _, token = arg.partition(":")
+            if (
+                not customer.isdecimal()
+                or not token.isascii()
+                or not s.check_identity(int(customer), key == "yes", token)
+            ):
+                return send(
+                    "این دکمه معتبر نیست. درخواست فعلی را از صف بررسی باز کنید.",
+                    [[button(ui("b_bank_d381c"), "review")]],
+                )
+            customer = int(customer)
+            recipient = for_user(s, customer)
+            english = recipient.lang == "en"
+            if key == "yes":
+                send(
+                    (
+                        "Card approved. Reopen checkout to pay by bank transfer."
+                        if english
+                        else "✅ کارت شما تأیید شد. برای پرداخت ریالی دوباره وارد خرید یا شارژ کیف پول شوید."
+                    ),
+                    [
+                        [
+                            button(recipient("shop"), "shop"),
+                            button(recipient("wallet"), "wallet"),
+                        ]
+                    ],
+                    customer,
+                )
+            else:
+                send(
+                    (
+                        "Card declined. You can submit a new masked photo."
+                        if english
+                        else "درخواست احراز رد شد. می‌توانید عکس پوشانده‌شدهٔ جدید بفرستید."
+                    ),
+                    [[button(recipient("b_verify_card_67be9"), "identity")]],
+                    customer,
+                )
             return send(ui("t_bank_ca486"), [[panel]])
         if owner and key == "reject":
             customer = s.reconcile(arg)
@@ -1190,7 +1318,16 @@ class Bot:
                 f" (≈ {c*rate//100:,} " + t("تومان", "IRT") + ")" if rate else ""
             )
 
-        def quote(pid, qty, code=""):
+        def quote(pid, qty, code="", email=""):
+            kind = s.method(pid)
+            if kind in commerce.MANUAL and qty != 1:
+                raise ValueError
+            if kind in commerce.NEEDS_EMAIL and not email:
+                if not s.one(
+                    "select 1 from product where active and id=?", pid
+                ) or not s.available(pid):
+                    return send(ui("t_quote_expired_o_2e094"))
+                return ask(f"buyeremail:{pid}:{kind}", ui("ask_email"))
             total = commerce.price(s, uid, pid, qty, code) if pid else qty
             if not pid and not 100 <= total <= 10000000:
                 raise ValueError
@@ -1202,7 +1339,17 @@ class Bot:
                 "insert into drafts values(?,?,?,?)",
                 token,
                 uid,
-                json.dumps([pid, qty, total, code, stars]),
+                json.dumps(
+                    [
+                        pid,
+                        qty,
+                        total,
+                        code,
+                        stars,
+                        kind,
+                        s.box.encrypt(email.encode()).decode() if email else "",
+                    ]
+                ),
                 int(time.time()) + 1200,
             )
             rows = []
@@ -1219,22 +1366,36 @@ class Bot:
                     savings=f"\n🏷 −{money(saving)}" if saving else "",
                     total=money(total),
                 )
-                rows.append(
-                    [
-                        button(ui("b_pay_f5ae7"), f"change:{token}:{max(1,qty-1)}"),
-                        button(str(qty), f"custom:{token}"),
-                        button(ui("b_pay_f9073"), f"change:{token}:{min(stock,qty+1)}"),
-                    ]
-                )
-                rows.append(
-                    [
-                        button(ui("b_custom_quantity_d1494"), "custom:" + token),
-                        button(
-                            ui("b_buy_all_5b865") + f" ({stock})",
-                            f"change:{token}:{stock}",
-                        ),
-                    ]
-                )
+                body += "\n" + ui("method_" + kind)
+                if email:
+                    # An earlier payment button must not submit an email the buyer corrected.
+                    s.run(
+                        "delete from drafts where uid=? and token<>? and json_extract(data,'$[0]')=?",
+                        uid,
+                        token,
+                        pid,
+                    )
+                    body += "\n📧 " + email
+                    rows.append([button(ui("edit_email"), "editemail:" + token)])
+                if kind not in commerce.MANUAL:
+                    rows.append(
+                        [
+                            button(ui("b_pay_f5ae7"), f"change:{token}:{max(1,qty-1)}"),
+                            button(str(qty), f"custom:{token}"),
+                            button(
+                                ui("b_pay_f9073"), f"change:{token}:{min(stock,qty+1)}"
+                            ),
+                        ]
+                    )
+                    rows.append(
+                        [
+                            button(ui("b_custom_quantity_d1494"), "custom:" + token),
+                            button(
+                                ui("b_buy_all_5b865") + f" ({stock})",
+                                f"change:{token}:{stock}",
+                            ),
+                        ]
+                    )
                 rows.append(
                     [
                         button(
@@ -1260,9 +1421,7 @@ class Bot:
             if os.getenv("BSC_ADDRESS"):
                 rows.append([button(ui("b_pay_78fe6"), "pay:bsc:" + token)])
             if os.getenv("BANK_CARD") and os.getenv("TOMAN_RATE"):
-                ok = s.one(
-                    "select 1 from identity where uid=? and state='verified'", uid
-                )
+                ok = s.verified(uid)
                 rows.append(
                     [
                         button(
@@ -1280,8 +1439,16 @@ class Bot:
             return send(
                 body,
                 rows + [[button(ui("b_back_4cbfa"), f"p:{pid}" if pid else "wallet")]],
+                private=bool(email),
             )
 
+        if not action and step.startswith("buyeremail:"):
+            _, pid, kind = step.split(":")
+            if kind != s.method(pid):
+                return send(ui("t_quote_expired_o_2e094"))
+            if not commerce.valid_email(text):
+                return ask(step, ui("ask_email"))
+            return quote(int(pid), 1, email=text)
         if key == "qty":
             pid, price, qty = map(int, arg.split(":"))
             if s.one("select 1 from product where id=? and price=?", pid, price):
@@ -1309,7 +1476,8 @@ class Bot:
             )
         if not action and step.startswith(("custom:", "promo:")):
             key, arg = step.split(":")
-        if key in ("change", "custom", "promo", "pay", "bsc", "card"):
+        if key in ("editemail", "change", "custom", "promo", "pay", "bsc", "card"):
+            email = ""
             if key in ("card", "bsc"):
                 method = key
                 pid, price, qty = map(int, arg.split(":"))
@@ -1327,19 +1495,26 @@ class Bot:
                 )
                 if not draft:
                     return send(ui("t_quote_expired_o_2e094"))
-                pid, qty, total, code, stars = json.loads(draft[0])
+                pid, qty, total, code, stars, *extra = json.loads(draft[0])
+                kind, encrypted = extra or ("legacy", "")
+                if kind != s.method(pid):
+                    return send(ui("t_quote_expired_o_2e094"))
+                email = s.box.decrypt(encrypted.encode()).decode() if encrypted else ""
+                if key == "editemail" and kind in commerce.NEEDS_EMAIL:
+                    s.run("delete from drafts where token=?", token)
+                    return ask(f"buyeremail:{pid}:{kind}", ui("ask_email"))
                 if key == "promo":
                     try:
-                        return quote(pid, qty, text.upper())
+                        return quote(pid, qty, text.upper(), email)
                     except ValueError:
                         return ask(
                             step,
                             ui("t_invalid_or_expi_78c50"),
                         )
                 if key == "change":
-                    return quote(pid, int(arg.split(":")[1]), code)
+                    return quote(pid, int(arg.split(":")[1]), code, email)
                 if key == "custom":
-                    return quote(pid, int(text), code)
+                    return quote(pid, int(text), code, email)
                 method = arg.split(":")[0]
                 s.run("delete from drafts where token=?", token)
             if method == "wallet" and (not pid or user["balance"] < total):
@@ -1348,11 +1523,7 @@ class Bot:
                     [[button(ui("b_top_up_c506e"), "topup")], [home]],
                 )
             if method == "card" and not (
-                os.getenv("BANK_CARD")
-                and os.getenv("TOMAN_RATE")
-                and s.one(
-                    "select 1 from identity where uid=? and state='verified'", uid
-                )
+                os.getenv("BANK_CARD") and os.getenv("TOMAN_RATE") and s.verified(uid)
             ):
                 raise ValueError
             if method == "bsc" and not os.getenv("BSC_ADDRESS"):
@@ -1366,7 +1537,7 @@ class Bot:
                     ui("t_you_have_an_ope_49693"),
                     [[button("#" + current[0], "order:" + current[0])], [home]],
                 )
-            oid = commerce.reserve(s, uid, pid, qty, total, code)
+            oid = commerce.reserve(s, uid, pid, qty, total, code, email)
             if method == "wallet":
                 commerce.move(s, uid, -total, "-" + oid)
                 s.settle(uid, oid, total, "wallet:" + oid)
@@ -1640,6 +1811,101 @@ class Bot:
                     ui("t_admin_a54b0"),
                     [[button(ui("b_admin_eef86"), "inventory")], [panel]],
                 )
+            if key in ("methods", "choosemethod"):
+                pid, _, selected = arg.partition(":")
+                product = s.one("select name from product where id=?", pid)
+                if not product:
+                    raise ValueError
+                current = s.method(pid)
+                if key == "choosemethod":
+                    s.set_method(pid, selected)
+                    key, arg = "manage", pid
+                else:
+                    counts = dict(s.run(
+                        "select kind,count(*) from stock where pid=? and oid is null group by kind",
+                        pid,
+                    ))
+                    rows = [
+                        [
+                            button(
+                                ("✓ " if k == current else "") + names[0] + f" · {counts.get(k, 0)}",
+                                f"choosemethod:{pid}:{k}",
+                            )
+                        ]
+                        for k, names in commerce.METHODS.items()
+                    ]
+                    return send(
+                        f"📦 #{pid} · {product[0]}\nروش فعلی · {commerce.METHODS[current][0]}\n\n"
+                        "روش جدید را انتخاب کنید. عدد کنار هر روش، موجودی آزاد همان روش است. "
+                        "موجودی قبلی محفوظ می‌ماند و سفارش‌های قبلی تغییر نمی‌کنند.",
+                        rows + [[button("بازگشت", "manage:" + pid)]],
+                    )
+            if key == "waiting":
+                rows = [
+                    [button(f"#{r[0]} · {r[1]}", "inspect:" + r[0])]
+                    for r in s.run(
+                        "select f.oid,p.name from fulfillment f join orders o on o.id=f.oid join product p on p.id=o.pid where f.state='waiting' and o.status='paid' order by o.created"
+                    )
+                ]
+                return send(
+                    f"⏳ در انتظار انجام · {len(rows)}",
+                    page(rows, "waiting", arg, [[panel]]),
+                )
+            if key == "complete":
+                f = s.fulfillment(arg)
+                if not f or f["state"] != "waiting":
+                    return send("این سفارش در صف نیست.", [[panel]])
+                prompt = {
+                    "self": "لینک HTTPS فعال‌سازی روی سرویس اصلی را بفرستید. مشتری خودش وارد حساب می‌شود.",
+                    "email": "پس از ارسال دعوت یا انجام فعال‌سازی، پیام تأیید را برای مشتری بنویسید.",
+                    "manual": "پس از انجام سفارش، نتیجه را برای مشتری بنویسید.",
+                }[f["kind"]]
+                return ask(action, prompt)
+            if not action and step.startswith("complete:") and text:
+                oid = step.split(":")[1]
+                f = s.fulfillment(oid)
+                if not f or f["state"] != "waiting":
+                    return send("این سفارش قبلاً انجام شده است.", [[panel]])
+                if len(text) > 1500 or (
+                    f["kind"] == "self" and not commerce.valid_link(text)
+                ):
+                    return ask(
+                        step,
+                        "نتیجه نامعتبر است. حداکثر ۱۵۰۰ حرف و برای حساب شخصی فقط لینک HTTPS معتبر بفرستید.",
+                    )
+                token = secrets.token_hex(6)
+                s.save(
+                    "completion:" + str(uid),
+                    s.box.encrypt(json.dumps([token, oid, text]).encode()).decode(),
+                )
+                return send(
+                    f"پیش‌نمایش تحویل #{oid}\n{text}",
+                    [[button("تأیید و ارسال", "finish:" + token, "success")], [panel]],
+                    private=True,
+                )
+            if key == "finish":
+                saved = s.setting("completion:" + str(uid))
+                if not saved:
+                    return send("این پیش‌نمایش دیگر معتبر نیست.", [[panel]])
+                token, oid, value = json.loads(s.box.decrypt(saved.encode()))
+                if arg != token:
+                    return send("پیش‌نمایش قدیمی است.", [[panel]])
+                customer = s.finish(oid, value)
+                s.run("delete from settings where k=?", "completion:" + str(uid))
+                recipient = for_user(s, customer)
+                result = commerce.format_delivery(
+                    s.fulfillment(oid)["kind"], value, recipient.lang == "en"
+                )
+                send(
+                    recipient("finished_msg") + " #" + oid + "\n" + result,
+                    [[button(recipient("delivered"), "order:" + oid)]],
+                    customer,
+                    True,
+                )
+                return send(
+                    "نتیجه ثبت و در صف ارسال قرار گرفت.",
+                    [[button("صف فعال‌سازی", "waiting")], [panel]],
+                )
             if key == "allorders":
                 rows = [
                     [button(f"#{o[0]} · {o[1]} · {o[2]}", "inspect:" + o[0])]
@@ -1828,6 +2094,25 @@ class Bot:
                                 )
                             ]
                         )
+                    f = s.fulfillment(oid)
+                    if f and f["kind"] in commerce.MANUAL and o["status"] == "paid":
+                        title = s.one("select title from sales where oid=?", oid)[0]
+                        summary = f"#{oid} · {title}\n{commerce.METHODS[f['kind']][0]} · {money(o['total'])}\n👤 {o['uid']}"
+                        if f["state"] == "waiting":
+                            if f["email"]:
+                                summary += "\n📧 " + s.box.decrypt(f["email"]).decode()
+                            rows.append(
+                                [
+                                    button(
+                                        "انجام و ارسال نتیجه",
+                                        "complete:" + oid,
+                                        "success",
+                                    )
+                                ]
+                            )
+                        else:
+                            summary += "\n✅ انجام شد"
+                        return send(summary, rows + [[panel]], private=True)
                     if o["status"] == "paid" and o["pid"]:
                         s.save("replace_token", secrets.token_hex(5) + ":" + oid)
                         rows.append(
@@ -1857,8 +2142,9 @@ class Bot:
                 oid = arg.split(":")[1]
                 o = s.one("select * from orders where id=? and status='paid'", oid)
                 r = s.one(
-                    "select id,secret from stock where pid=? and oid is null order by id limit 1",
+                    "select id,secret from stock where pid=? and kind=? and oid is null order by id limit 1",
                     o["pid"],
+                    delivery_kind(oid),
                 )
                 if not r:
                     return send(ui("t_stock_56567"))
@@ -1876,7 +2162,14 @@ class Bot:
                 )
                 s.save("replace_token", "")
                 send(
-                    "🔁 #" + oid + "\n" + s.box.decrypt(r[1]).decode(),
+                    "🔁 #"
+                    + oid
+                    + "\n"
+                    + commerce.format_delivery(
+                        delivery_kind(oid),
+                        s.box.decrypt(r[1]).decode(),
+                        for_user(s, o["uid"]).lang == "en",
+                    ),
                     [],
                     o["uid"],
                     True,
@@ -1904,6 +2197,7 @@ class Bot:
                     ui("t_admin_9db85"),
                     [
                         [button("🎨 شخصی‌سازی متن و دکمه‌ها", "design", "success")],
+                        [button(ui("work_queue"), "waiting")],
                         [button(ui("b_admin_8b8ce"), "tree:0")],
                         [
                             button(ui("b_admin_c893d"), "create"),
@@ -1996,11 +2290,7 @@ class Bot:
             if key in ("load", "price"):
                 return ask(
                     action,
-                    (
-                        "هر کد یا لینک مجاز را در یک خط بفرستید یا فایل TXT یا XLSX تک‌ستونی ارسال کنید."
-                        if key == "load"
-                        else PRICE_HINT
-                    ),
+                    (LOAD_HINTS[s.method(arg)] if key == "load" else PRICE_HINT),
                 )
             if (
                 key in ("manage", "toggle")
@@ -2025,11 +2315,33 @@ class Bot:
                     raise ValueError
                 preview, icons = product_fields(s, p, f"#{arg} · ", details=True)
                 cid = s.category_id(p["category"])
+                kind = s.method(arg)
+                available = s.available(arg)
+                notice = ""
+                if action.startswith("choosemethod:"):
+                    notice = "\n✅ روش تحویل ذخیره شد."
+                    if not available:
+                        notice += (
+                            " برای فروش، ظرفیت اضافه کنید."
+                            if kind in commerce.MANUAL
+                            else " موجودی این روش را اضافه کنید."
+                        )
                 return send(
-                    preview + f"\n💵 ${p['price']/100:.2f} · موجودی {s.available(arg)}",
+                    Caption(preview, icons)
+                    + f"\n💵 ${p['price']/100:.2f} · موجودی {available}\n"
+                    + ui("method_" + kind)
+                    + notice,
                     [
+                        [button(ui("choose_delivery"), "methods:" + arg)],
                         [
-                            button(ui("b_stock_1da5d"), "load:" + arg),
+                            button(
+                                (
+                                    ui("add_capacity")
+                                    if s.method(arg) in commerce.MANUAL
+                                    else ui("b_stock_1da5d")
+                                ),
+                                "load:" + arg,
+                            ),
                             button(ui("b_stock_bbc37"), "price:" + arg),
                         ],
                         [
@@ -2048,6 +2360,7 @@ class Bot:
                         *(
                             [[button(ui("b_stock_dd6ff"), "pull:" + arg)]]
                             if os.getenv("SUPPLIER_URL")
+                            and s.method(arg) not in commerce.MANUAL
                             else []
                         ),
                         [
@@ -2058,7 +2371,6 @@ class Bot:
                         ],
                         [panel],
                     ],
-                    icons=icons,
                 )
 
         if key in ("shop", "cat", "browse"):
@@ -2157,10 +2469,7 @@ class Bot:
                 s.run("insert into watch values(?,?)", uid, arg)
             watched = s.one("select 1 from watch where uid=? and pid=?", uid, arg)
             stock = s.available(arg)
-            sold = s.one(
-                "select coalesce(sum(qty),0) from orders where pid=? and status='paid'",
-                arg,
-            )[0]
+            kind = s.method(arg)
             tiers = "".join(
                 f"\n🛍 {n}+ · {money(c)}"
                 for n, c in json.loads(s.setting("tiers:" + arg, "[]"))
@@ -2169,11 +2478,11 @@ class Bot:
             body = ui(
                 "product",
                 product=Caption(title, icons),
-                sold=str(sold),
                 stock=str(stock),
                 price=money(p["price"]),
-                tiers=tiers,
+                tiers=tiers if kind not in commerce.MANUAL else "",
             )
+            body += "\n" + ui("method_" + kind)
             rows = []
             if stock and (
                 user["balance"]
@@ -2197,6 +2506,8 @@ class Bot:
                 ],
                 [button(ui("b_back_4cbfa"), "cat:" + arg), home],
             ]
+            if owner:
+                rows.append([button(ui("choose_delivery"), "methods:" + arg)])
             return send(body, rows)
         if key == "support":
             s.run("update users set step='ticket' where uid=?", uid)
@@ -2268,7 +2579,7 @@ class Bot:
             rows = [
                 [button(f"#{o[0]} · {o[1]} · {o[2]}", "order:" + o[0])]
                 for o in s.run(
-                    "select o.id,coalesce(name,'💳'),status from orders o left join product p on p.id=o.pid where uid=? order by created desc,o.rowid desc",
+                    "select o.id,coalesce(name,'💳'),case when f.state='waiting' then '⏳' when f.state='done' then '✅' else status end from orders o left join product p on p.id=o.pid left join fulfillment f on f.oid=o.id where uid=? order by created desc,o.rowid desc",
                     uid,
                 )
             ]
@@ -2289,6 +2600,11 @@ class Bot:
                 if row and row["address"].startswith("0x"):
                     return ask("tx:" + arg, invoice(arg, *row))
                 if s.setting("rate:" + arg):
+                    if not s.verified(uid):
+                        return send(
+                            ui("b_verify_card_67be9"),
+                            [[button(ui("b_verify_card_67be9"), "identity")], [home]],
+                        )
                     return ask(
                         "receipt:" + arg,
                         f"#{arg} · {int(s.setting('rate:'+arg))*o['total']//100:,} تومان\nعکس رسید را بفرستید.",
@@ -2296,7 +2612,9 @@ class Bot:
             rows = []
             if o["status"] == "pending":
                 rows.append([button(ui("b_cancel_ca764"), "cancel:" + arg)])
-            if o["status"] == "paid" and o["pid"]:
+            delivery = s.fulfillment(arg)
+            waiting = delivery and delivery["state"] == "waiting"
+            if o["status"] == "paid" and o["pid"] and not waiting:
                 rows.append(
                     [
                         button(ui("b_show_delivery_7cf21"), "codes:" + arg),
@@ -2315,6 +2633,10 @@ class Bot:
                 if "state_" + o["status"] in commerce.UI_ITEMS
                 else o["status"]
             )
+            if waiting:
+                status = ui("pending_work")
+            elif delivery and delivery["state"] == "done":
+                status = ui("finished_msg")
             return send(
                 ui(
                     "order_card",
@@ -2329,7 +2651,11 @@ class Bot:
             )
         if key == "codes":
             for line in s.delivery(uid, arg):
-                send(line, [], private=True)
+                send(
+                    commerce.format_delivery(delivery_kind(arg), line, en),
+                    [],
+                    private=True,
+                )
             return send("#" + arg, [[button(ui("b_back_4cbfa"), "order:" + arg)]])
         if key == "wallet":
             return send(

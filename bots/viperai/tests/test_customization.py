@@ -96,7 +96,7 @@ class Customization(unittest.TestCase):
     def test_template(self):
         self.act(1, "designedit:fa:product")
         self.assertNotIn("designsave", str(self.act(1, text="no fields")))
-        self.change("fa:product", "{price}\n{product}\n{sold} / {stock}{tiers}")
+        self.change("fa:product", "{price}\n{product}\n{stock}{tiers}")
         self.assertTrue(self.act(2, "p:1")[0][1]["text"].startswith("$1.50"))
         self.change("fa:wallet_text", "اعتبار {balance}")
         self.assertIn("اعتبار $0.00", str(self.act(2, "wallet")))
