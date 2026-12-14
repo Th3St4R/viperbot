@@ -153,8 +153,16 @@ FIELDS={
     'در صورت فعال بودن، از دکمه مینی‌اپ به بازار، جست‌وجوی ارز، ماشین‌حساب، هشدارها و سبد دارایی دسترسی داری.\n\n'
     '👥 <b>۷. استفاده در گروه و Inline</b>\n'
     'ربات را به گروه اضافه کن و در صورت فعال بودن دریافت پیام‌های معمولی، نام ارز یا بازار را تایپ کن. در چت‌های دیگر نیز می‌توانی نام کاربری ربات و عبارت تبدیل را در حالت Inline بنویسی.\n\n'
+    '🕒 برای ساعت تهران و تاریخ شمسی و میلادی، «تاریخ» را بنویس.\n\n'
     '🕒 نرخ‌ها و نمودارها به داده معتبر منابع وابسته‌اند؛ علامت ≈ یعنی نرخ برآوردی.\n'
     '🐍 <b>@viperping</b>'),
+ 'date_message':('ساعت و تاریخ',
+    '{emoji} <b>ساعت و تاریخ :</b>\n\n'
+    '{clock} <b>ساعت :</b> {local_time}\n\n'
+    '🗓 <b>تاریخ :</b> {jalali_date}\n'
+    '📅 <b>Date :</b> {gregorian_date}\n\n'
+    '⏳ <b>روزهای سپری‌شده :</b> {passed_days} روز ({passed_pct} درصد)\n'
+    '⌛ <b>روزهای باقی‌مانده :</b> {remaining_days} روز ({remaining_pct} درصد)'),
  'dashboard_caption':('کپشن بازار ایران','📊 <b>Viper Exchange | بازار ایران</b>'),
  'crypto_caption':('کپشن داشبورد کریپتو','💎 <b>Viper Exchange | بازار رمزارزها</b>'),
  'dashboard_error':('خطای داشبورد','⚠️ داشبورد فعلاً در دسترس نیست.'),
@@ -300,7 +308,7 @@ def asset_icon(code,premium=True,defaults=False):
 def known_code(code):
     return bool(re.fullmatch(r'[A-Z0-9_]{1,20}',code)) and code in FIAT|set(COINS)|set(ASSETS)|{STARS_CODE}
 
-SCOPES={'welcome':'منوی شروع','quote':'پیام قیمت','iran_dashboard':'داشبورد بازار ایران','crypto_dashboard':'داشبورد کریپتو','gifts':'گیفت‌ها','stars':'استارز','nft':'NFT','collections':'مجموعه‌ها'}
+SCOPES={'date':'پیام ساعت و تاریخ','welcome':'منوی شروع','quote':'پیام قیمت','iran_dashboard':'داشبورد بازار ایران','crypto_dashboard':'داشبورد کریپتو','gifts':'گیفت‌ها','stars':'استارز','nft':'NFT','collections':'مجموعه‌ها'}
 def default_buttons(scope):
     def item(label,action,row,style='',icon='',fallback=''):
         return dict(label=label,action=action,row=row,style=style,icon=icon,fallback=fallback)
@@ -308,6 +316,9 @@ def default_buttons(scope):
         return [item('امکانات بازار','market',1,'primary',fallback='📊'),
                 item('افزودن به گروه','group',2,fallback='➕'),
                 item('Viper Ping','sponsor',2,'success','brand','🐍'),item('راهنما','help',1,fallback='📚')]
+    if scope=='date':
+        return [item(setting('sponsor_text','Viper Ping | سرویس پرسرعت و پایدار'),'sponsor',1,'primary','brand','🐍'),
+                item('افزودن به گروه','group',2,fallback='➕')]
     if scope=='quote':
         return [item(setting('sponsor_text','Viper Ping | سرویس پرسرعت و پایدار'),'sponsor',1,'success','brand','🐍'),
                 item('به‌روزرسانی','refresh',2,'primary','time','🔄')]
@@ -496,7 +507,7 @@ async def public_send(m,key,content='',scope=None,slug='',page=0,count=0,items=N
 def menu(rows):
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=a) for t,a in row] for row in rows])
 def text_menu():
-    return menu([[('📝 متن‌ها و قالب قیمت','txt:list:0')],[('📊 کپشن بازار ایران','txt:field:dashboard_caption'),('💎 کپشن کریپتو','txt:field:crypto_caption')],[('💎 ایموجی ارزها','txt:asset')],[('🎛 دکمه‌ها','txt:buttons')],[('بازگشت به مدیریت','a:home')]])
+    return menu([[('📝 متن‌ها و قالب قیمت','txt:list:0')],[('📊 کپشن بازار ایران','txt:field:dashboard_caption'),('💎 کپشن کریپتو','txt:field:crypto_caption')],[('💎 ایموجی ارزها','txt:asset')],[('🗓 متن تاریخ','txt:field:date_message')],[('🎛 دکمه‌ها','txt:buttons')],[('بازگشت به مدیریت','a:home')]])
 def fields_menu(page):
     keys=list(FIELDS); page=max(0,min(page,(len(keys)-1)//8))
     rows=[[(FIELDS[k][0]+(' ✅' if setting('text_'+k) else ''),'txt:field:'+k)] for k in keys[page*8:(page+1)*8]]
@@ -515,7 +526,7 @@ def begin(**kwargs):
 def confirm():
     return menu([[('✅ ذخیره','txt:save:'+text_edit['nonce']),('لغو','txt:cancel')]])
 def sample():
-    return dict(emoji='💎',amount='1',asset='BTC',price='100,000',unit='toman',approx='',end_emoji='📉',direction='🟢',change='+2.00%',period='۲۴ ساعت',high='105,000',low='95,000',time='1405/09/13 | 12:00:00',header='💎 <b>1 BTC</b>',prices='💵 <b>100,000</b> toman',ranges='<blockquote>📊 <b>High &amp; Low</b> 📉\n\n💰 105,000 / 95,000 toman</blockquote>',clock='⚡ 12:00:00',notice='',sponsor='اسپانسر: @viperping',content='نمونه داده‌های واقعی اینجا قرار می‌گیرند.',base='BTC',target='IRT',threshold='100,000',source='Sample',count='10',page='1',pages='2',name='Sample',id='123',number='10',value='Sample',rarity=' (5%)',issued='100',captured='50')
+    return dict(**date_snapshot(),emoji='💎',amount='1',asset='BTC',price='100,000',unit='toman',approx='',end_emoji='📉',direction='🟢',change='+2.00%',period='۲۴ ساعت',high='105,000',low='95,000',time='1405/09/13 | 12:00:00',header='💎 <b>1 BTC</b>',prices='💵 <b>100,000</b> toman',ranges='<blockquote>📊 <b>High &amp; Low</b> 📉\n\n💰 105,000 / 95,000 toman</blockquote>',clock='⚡ 12:00:00',notice='',sponsor='اسپانسر: @viperping',content='نمونه داده‌های واقعی اینجا قرار می‌گیرند.',base='BTC',target='IRT',threshold='100,000',source='Sample',count='10',page='1',pages='2',name='Sample',id='123',number='10',value='Sample',rarity=' (5%)',issued='100',captured='50')
 
 
 def is_admin_private(m):
@@ -1655,10 +1666,47 @@ async def send_calculation(m,expression):
 MARKET_TRIGGERS=frozenset(('بازار','وضعیت بازار','داشبورد','داشبورد بازار','مارکت','بازار امروز','market','market status','dashboard','market dashboard'))
 CRYPTO_TRIGGERS=frozenset(('کریپتو','کریپتوکارنسی','بازار کریپتو','رمزارزها','ارزهای دیجیتال','crypto','crypto market'))
 HELP_TRIGGERS=frozenset(('راهنما','راهنمای ربات','راهنما ربات','help'))
+DATE_TRIGGERS=frozenset(('تاریخ','ساعت','تاریخ امروز','ساعت و تاریخ','تاریخ و ساعت','date','time','today'))
+
+FA_WEEKDAYS=('دوشنبه','سه‌شنبه','چهارشنبه','پنجشنبه','جمعه','شنبه','یکشنبه')
+FA_MONTHS=('فروردین','اردیبهشت','خرداد','تیر','مرداد','شهریور','مهر','آبان','آذر','دی','بهمن','اسفند')
+EN_WEEKDAYS=('Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday')
+EN_MONTHS=('January','February','March','April','May','June','July','August','September','October','November','December')
+
+def date_snapshot(now=None):
+    """Iranian local date and progress through the Jalali year, including today."""
+    tz=ZoneInfo('Asia/Tehran')
+    now=datetime.now(tz) if now is None else now.astimezone(tz)
+    today=now.date()
+    jd=jdatetime.date.fromgregorian(date=today)
+    start=jdatetime.date(jd.year,1,1).togregorian()
+    end=jdatetime.date(jd.year+1,1,1).togregorian()
+    total=(end-start).days
+    passed=(today-start).days+1
+    remaining=total-passed
+    pct=Decimal(passed)*100/Decimal(total)
+    return dict(local_time=now.strftime('%H:%M'),
+        jalali_date=f'{FA_WEEKDAYS[today.weekday()]} {jd.day} {FA_MONTHS[jd.month-1]} {jd.year}',
+        gregorian_date=f'{EN_WEEKDAYS[today.weekday()]} - {today.day} {EN_MONTHS[today.month-1]} {today.year}',
+        passed_days=str(passed),remaining_days=str(remaining),
+        passed_pct=f'{pct:.2f}',remaining_pct=f'{100-pct:.2f}')
+
+async def send_date_card(m):
+    info=date_snapshot()
+    username=(await m.bot.me()).username
+    for premium in (True,False):
+        values=dict(info,emoji=emoji('brand','🗓',premium),clock=emoji('time','⌚',premium))
+        try:
+            return await m.reply(tmpl('date_message',values,premium),parse_mode='HTML',
+                                 reply_markup=public_keyboard('date',username,premium))
+        except TelegramBadRequest:
+            if not premium: raise
+
 def shortcut_kind(text):
     value=norm(text)
     if value in MARKET_TRIGGERS:return 'dashboard'
     if value in CRYPTO_TRIGGERS:return 'crypto'
+    if value in DATE_TRIGGERS:return 'date'
     if value in HELP_TRIGGERS:return 'help'
     return None
 
@@ -1687,6 +1735,7 @@ async def run_shortcut(m,uid,kind):
     track(uid)
     if kind=='dashboard':await send_market_dashboard(m)
     elif kind=='crypto':await send_market_dashboard(m,'crypto')
+    elif kind=='date':await send_date_card(m)
     else:await send_help(m)
 
 @dp.callback_query(F.data=='w:help')
