@@ -150,7 +150,7 @@ def render(base,target,quote,points,brand='Viper Exchange',extra=()):
     unit='UNIT PRICE  ·  '+target
     if extra:
         unit+='  |  '+'  •  '.join(('≈ ' if 'estimate' in q.source.lower() or 'reference' in q.source.lower() else '')+fmt(q.rate)+' '+code for code,q in extra)
-    d.text((109,342),unit,font=fit(d,unit,730,23,False),fill=muted)
+    d.text((109,342),unit,font=fit(d,unit,625 if quote.change is not None else 730,23,False),fill=muted)
     if quote.change is not None:
         change=f'{quote.change:+.2f}%'
         reference=' vs daily close' if quote.change_period=='prior daily close' else ' session' if quote.period=='market session' else ' 24h'
