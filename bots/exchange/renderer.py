@@ -53,6 +53,18 @@ def font(size,bold=False):
 def fit(draw,text,max_width,size,bold=True):
     while size>14 and draw.textlength(text,font=font(size,bold))>max_width: size-=2
     return font(size,bold)
+# Semantic financial colours remain consistent across all asset artwork.
+HIGH_STYLE=('#087D55','#E0F5EA','#A4DCC3')
+LOW_STYLE=('#C52F40','#FDE7E9','#EFB3BA')
+NEUTRAL_STYLE=('#151B25','#EDF1F2','#DCE3E5')
+
+def stat_tile(draw,box,label,value,style):
+    color,bg,border=style
+    x0,y0,x1,y1=box
+    draw.rounded_rectangle(box,radius=15,fill=bg,outline=border,width=2)
+    draw.text(((x0+x1)/2,y0+19),label,font=font(17,True),fill=color,anchor='mm')
+    draw.text(((x0+x1)/2,y1-22),value,font=fit(draw,value,x1-x0-16,30),fill=color,anchor='mm')
+
 def short_number(x):
     return fmt(x)
 # Fixed, generated artwork. Load the named image only; never extract or run
@@ -100,10 +112,17 @@ def render_conversion(base,target,quote,amount=D(1),brand='Viper Exchange',extra
     put(132,377,'CONVERSION RESULT',1020,24,True,muted)
     put(132,422,approx+money(amount*quote.rate,target,amount==1),1020,100)
     put(138,548,code(target),1020,29,True,muted)
-    d.rounded_rectangle((130,606,1162,727),radius=20,fill='#E9EFED')
-    put(156,631,'RATE PER UNIT',970,21,True,muted)
     a,c,v=readable_unit_rate(base,target,quote)
-    put(156,671,'1 '+code(a)+' = '+money(v,c,True)+' '+code(c),970,35)
+    # The quote may have a verified range even when history is unavailable.
+    # Display only native unit extrema; never invent missing statistics.
+    has_range=amount==1 and quote.high is not None and quote.low is not None and quote.high>=quote.low>0
+    right=650 if has_range else 1162
+    d.rounded_rectangle((130,606,right,727),radius=20,fill='#E9EFED')
+    put(156,631,'RATE PER UNIT',right-180,21,True,muted)
+    put(156,671,'1 '+code(a)+' = '+money(v,c,True)+' '+code(c),right-180,35)
+    if has_range:
+        stat_tile(d,(662,606,906,727),'HIGH / '+target,fmt_rate(quote.high),HIGH_STYLE)
+        stat_tile(d,(918,606,1162,727),'LOW / '+target,fmt_rate(quote.low),LOW_STYLE)
     if extra:put(132,751,'  •  '.join(money(amount*q.rate,c,amount==1)+' '+code(c) for c,q in extra),1025,27,True)
     put(132,806,conversion_basis(base,target,quote),1025,22,True,muted)
     stamp=datetime.fromtimestamp(quote.ts,timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
@@ -121,7 +140,7 @@ def render(base,target,quote,points,brand='Viper Exchange',extra=()):
     w,h=1800,1012
     accent,pale,symbol=theme(base); dark,light=rgb(accent),rgb(pale)
     im=blank_card(card_key(base)).copy(); d=ImageDraw.Draw(im)
-    ink='#151B25'; muted='#68717D'; green='#099963'; red='#D83E4C'
+    ink='#151B25'; muted='#68717D'; green=HIGH_STYLE[0]; red=LOW_STYLE[0]
     name=ASSETS[base][1] if base in ASSETS else 'Telegram Stars' if base=='XTR' else COINS.get(base,(base,''))[0].replace('-',' ').title()
     d.text((105,108),name.upper(),font=fit(d,name.upper(),1090,36),fill=ink)
     pair=f'{base} / {target}'
@@ -136,7 +155,12 @@ def render(base,target,quote,points,brand='Viper Exchange',extra=()):
         change=f'{quote.change:+.2f}%'
         reference=' vs daily close' if quote.change_period=='prior daily close' else ' session' if quote.period=='market session' else ' 24h'
         color=green if quote.change>0 else red if quote.change<0 else muted
-        d.text((1190,354),change+reference,font=fit(d,change+reference,440,27),fill=color,anchor='ra')
+        style=HIGH_STYLE if quote.change>0 else LOW_STYLE if quote.change<0 else NEUTRAL_STYLE
+        label=('▲ ' if quote.change>0 else '▼ ' if quote.change<0 else '')+change+reference
+        f=fit(d,label,408,26)
+        width=d.textlength(label,font=f)+32
+        d.rounded_rectangle((1190-width,315,1190,367),radius=15,fill=style[1],outline=style[2],width=2)
+        d.text((1174,341),label,font=f,fill=color,anchor='rm')
     else:d.text((1190,354),'CHANGE —',font=font(22),fill=muted,anchor='ra')
     history=points if isinstance(points,History) else History()
     if history:
@@ -145,12 +169,10 @@ def render(base,target,quote,points,brand='Viper Exchange',extra=()):
         opening=bars[0].open;last=bars[-1].close
         delta=last-opening
         volume=sum((c.volume for c in bars),D(0)) if all(c.volume is not None for c in bars) else None
-        values=[('HIGH',fmt(hi),green),('LOW',fmt(lo),red),('OPEN',fmt(opening),ink),('VOLUME' if volume is not None else 'NET MOVE',fmt(volume) if volume is not None else ('+' if delta>0 else '')+fmt(delta),ink if volume is not None else green if delta>0 else red if delta<0 else muted)]
-        for i,(label,val,col) in enumerate(values):
+        values=[('HIGH',fmt(hi),HIGH_STYLE),('LOW',fmt(lo),LOW_STYLE),('OPEN',fmt(opening),NEUTRAL_STYLE),('VOLUME' if volume is not None else 'NET MOVE',fmt(volume) if volume is not None else ('+' if delta>0 else '')+fmt(delta),NEUTRAL_STYLE if volume is not None or not delta else HIGH_STYLE if delta>0 else LOW_STYLE)]
+        for i,(label,val,style) in enumerate(values):
             x=105+i*273
-            d.rounded_rectangle((x,389,x+261,465),radius=15,fill='#F0F2F1',outline='#E1E5E3')
-            d.text((x+130,408),label,font=font(17,True),fill=muted,anchor='mm')
-            d.text((x+130,443),val,font=fit(d,val,245,30),fill=col,anchor='mm')
+            stat_tile(d,(x,389,x+261,465),label,val,style)
         d.text((109,487),'PRICE HISTORY',font=font(22,True),fill=ink)
         tag=history.interval+' OHLC  •  '+history.source
         d.text((1190,498),tag,font=fit(d,tag,730,19,False),anchor='ra',fill=muted)
@@ -177,7 +199,8 @@ def render(base,target,quote,points,brand='Viper Exchange',extra=()):
         for val,idx,col,above in [(hi,max(range(len(bars)),key=lambda i:bars[i].high),green,True),(lo,min(range(len(bars)),key=lambda i:bars[i].low),red,False)]:
             label=fmt(val);f=fit(d,label,170,16);w=d.textlength(label,font=f)+12
             x=max(x0+w/2,min(x1-w/2,xx(idx)));y=max(y0+9,min(y1-9,yy(val)+(-13 if above else 13)))
-            d.rounded_rectangle((x-w/2,y-9,x+w/2,y+9),radius=4,fill='#FAFBFA',outline=col)
+            marker_style=HIGH_STYLE if above else LOW_STYLE
+            d.rounded_rectangle((x-w/2,y-9,x+w/2,y+9),radius=4,fill=marker_style[1],outline=col,width=2)
             d.text((x,y),label,font=f,fill=col,anchor='mm')
         # Last completed close belongs to this exact series; quote may be newer.
         y=yy(last)
