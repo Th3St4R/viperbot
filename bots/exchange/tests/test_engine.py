@@ -1239,3 +1239,63 @@ class ObsoleteCaptionDeliveryTests(unittest.IsolatedAsyncioTestCase):
             for key in b.CAPTION_KEYS:
                 for premium in (True,False):
                     self.assertEqual(b.tmpl(key,premium=premium),'عنوان دلخواه\nمتن دیگر')
+
+
+class DateShortcutTests(unittest.IsolatedAsyncioTestCase):
+    def test_calendar_and_year_progress(self):
+        import importlib
+        from datetime import datetime, timezone
+        from zoneinfo import ZoneInfo
+        b=importlib.import_module('bot')
+        info=b.date_snapshot(datetime(2026,12,13,11,39,tzinfo=timezone.utc))
+        self.assertEqual(info['local_time'],'15:09')
+        self.assertEqual(info['jalali_date'],'یکشنبه 22 آذر 1405')
+        self.assertEqual(info['gregorian_date'],'Sunday - 13 December 2026')
+        self.assertEqual((info['passed_days'],info['remaining_days']),('268','97'))
+        self.assertEqual((info['passed_pct'],info['remaining_pct']),('73.42','26.58'))
+        import jdatetime
+        for year in (1403,1404,1405):
+            first=jdatetime.date(year,1,1).togregorian()
+            following=jdatetime.date(year+1,1,1).togregorian()
+            from datetime import timedelta
+            total=(following-first).days
+            for day,passed,remaining in ((first,1,total-1),(following-timedelta(days=1),total,0)):
+                d=b.date_snapshot(datetime(day.year,day.month,day.day,12,tzinfo=ZoneInfo('Asia/Tehran')))
+                self.assertEqual((int(d['passed_days']),int(d['remaining_days'])),(passed,remaining))
+        self.assertEqual(b.date_snapshot(datetime(2026,12,13,21,tzinfo=timezone.utc))['local_time'],'00:30')
+
+    async def test_date_shortcut_dispatch(self):
+        import importlib
+        from unittest.mock import patch,AsyncMock
+        from types import SimpleNamespace
+        b=importlib.import_module('bot')
+        for s in ('تاریخ',' تاریخ ','ساعت','تاریخ و ساعت','DATE'):
+            self.assertEqual(b.shortcut_kind(s),'date')
+        self.assertIsNone(b.shortcut_kind('تاریخ خرید دلار'))
+        m=SimpleNamespace(text='تاریخ',from_user=SimpleNamespace(id=2,is_bot=False))
+        with patch.object(b,'capture_market_ui',AsyncMock(return_value=False)),patch.object(b,'capture_text',AsyncMock(return_value=False)),patch.object(b,'run_shortcut',AsyncMock()) as run,patch.object(b,'parse',side_effect=AssertionError('date should not parse')):
+            await b.quote_message(m,None)
+            run.assert_awaited_once_with(m,2,'date')
+        with patch.object(b,'setting',return_value=''),patch.object(b,'allowed',return_value=True),patch.object(b,'track'),patch.object(b,'send_date_card',AsyncMock()) as send:
+            await b.run_shortcut(m,2,'date')
+            send.assert_awaited_once_with(m)
+
+    async def test_date_card_premium_fallback(self):
+        import importlib
+        from unittest.mock import patch,AsyncMock
+        from types import SimpleNamespace
+        from aiogram.exceptions import TelegramBadRequest
+        from aiogram.methods import SendMessage
+        b=importlib.import_module('bot')
+        error=TelegramBadRequest(method=SendMessage(chat_id=1,text='test'),message='emoji unavailable')
+        m=SimpleNamespace(bot=SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(username='examplebot'))),reply=AsyncMock(side_effect=[error,None]))
+        with patch.object(b,'setting',side_effect=lambda key,default='': '12345' if key in ('emoji_time','emoji_brand') else default):
+            await b.send_date_card(m)
+        first,last=m.reply.call_args_list
+        self.assertIn('tg-emoji',first.args[0])
+        self.assertNotIn('tg-emoji',last.args[0])
+        self.assertIn('ساعت و تاریخ',last.args[0])
+        self.assertIn('روزهای باقی‌مانده',last.args[0])
+        self.assertNotIn('{local_time}',last.args[0])
+        urls=[v.url for row in last.kwargs['reply_markup'].inline_keyboard for v in row]
+        self.assertIn('https://t.me/examplebot?startgroup=true',urls)
