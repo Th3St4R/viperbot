@@ -46,6 +46,8 @@ grep -Fq '5) monitor_menu;;' install.sh
 grep -Fq '9) if source_tree' install.sh
 [[ "$output" == *'Cloud Manager'*'Viper Exchange'*'Viper AI'*'Viper AI Store'*'Viper Monitor'*'Manage bot instances'*'Service overview'*'Update all bots'*'Update manager'* ]]
 grep -Fq 'bash "$TMP/repo/viper-monitor/install.sh"' install.sh
+source <(sed -n '/^# BEGIN INSTANCE HELPERS$/,/^# END INSTANCE HELPERS$/p' install.sh)
+installed(){ [[ "$folder" != ai ]]; }
 choose 3
 output=$(render_bot_menu)
 [[ "$output" == *'12  AI providers - API keys'* ]]
@@ -53,7 +55,7 @@ choose 2
 output=$(render_bot_menu)
 [[ "$output" == *' 2  Update bot'* && "$output" != *'AI providers - API keys'* ]]
 [[ "$output" != *" / "* ]]
-[[ "$output" == *"1  Install - restore"*'11  Repair - recover service'* ]]
+[[ "$output" == *"1  Install another bot"*'11  Repair - recover service'* ]]
 # Verify visible numbers are sequential without changing action IDs.
 [[ $(printf '%s\n' "$output" | awk '/^ +[0-9]+ +[A-Za-z]/{print $1}' | paste -sd, -) == '1,2,3,4,5,6,7,8,9,10,11,0' ]]
 [[ "$output" == *'01 - INSTALL & UPDATE'*'02 - SERVICE'*'03 - SETTINGS & MAINTENANCE'* ]]
@@ -128,7 +130,7 @@ echo 'Store manager entry and update layout passed.'
     sed -n '/^# BEGIN MANAGER UI$/,/^# END MANAGER UI$/p' install.sh
     sed -n '/^pause_menu(){/,/^}/p; /^bot_menu(){/,/^}/p' install.sh
     # Load the dispatcher after the test doubles and simulated input.
-    declare -f choose status_line instance_names installed monitor_status
+    declare -f choose display_name status_line instance_names installed monitor_status
     cat <<'STUB'
 clear(){ printf '<clear>'; }
 exec 3<&0
@@ -145,3 +147,55 @@ STUB
   [[ "$output" != *'<clear>'* ]]
 )
 echo 'Menu redraw and terminal checks passed.'
+
+# Execute the actual naming, discovery, hub and archive code against a temporary
+# filesystem. No root access, network calls or live service changes.
+(
+  sandbox=$(mktemp -d)
+  trap 'rm -rf -- "$sandbox"' EXIT
+  mkdir -p "$sandbox"/{srv,etc/systemd/system}
+  source <(sed -n '/^# BEGIN INSTANCE HELPERS$/,/^# END INSTANCE HELPERS$/p; /^backup_bot(){/,/^}/p; /^instances_menu(){/,/^}/p; /^bot_menu(){/,/^}/p; /^pause_menu(){/,/^}/p' install.sh |
+    sed -E "s@/(etc|opt|srv|var)/@$sandbox/\\1/@g; s@-C / @-C $sandbox @")
+  status_line(){ if installed; then echo active; else echo 'not installed'; fi; }
+  install_bot(){
+    ! bot_present || return 1
+    mkdir -p "$root" "${conf%/*}" "$state"
+    echo "$svc" > "$conf"
+    echo "$svc" > "$state/db"
+    touch "$unit"
+  }
+  choose 4
+  output=$(bot_menu 3<<<$'1\n\n1\nShop2\n\n0')
+  [[ "$output" == *'Installing Viper AI Store'*'1 running, 1 existing'*'Installing Shop2'* ]]
+  [[ $(display_name) == 'Viper AI Store' && "$svc" == viper-store ]]
+  [[ $(cat "$hub/data/db") == viper-store ]]
+  choose 4 shop2
+  [[ $(display_name) == Shop2 && $(cat "$hub/config/bot.env") == viper-store--shop2 ]]
+  [[ $(cat "$hub/data/db") == viper-store--shop2 && -f "$hub/service" ]]
+  if create_bot 4 3<<<shop2; then exit 1; fi
+  if create_bot 4 3<<<../bad; then exit 1; fi
+  if rename_bot 3<<<'Viper AI Store'; then exit 1; fi
+  rename_bot 3<<<'فروشگاه دوم'
+  [[ $(display_name) == 'فروشگاه دوم' ]]
+  output=$(instances_menu 3<<<$'N\n4\nفروشگاه سوم\n\n0')
+  [[ "$output" == *'فروشگاه دوم'*'2 running, 2 existing'*'فروشگاه سوم'* ]]
+  [[ $(instance_names 4 | wc -l) == 2 ]]
+  index_bots
+  backup_bot export
+  file=$(find "$hub/exports" -name '*.tar.gz')
+  [[ $(stat -c %a "$file") == 600 ]]
+  [[ $(tar -xOf "$file" "var/lib/$svc/db") == "$svc" ]]
+  [[ $(tar -xOf "$file" "etc/$svc/display-name") == 'فروشگاه دوم' ]]
+  tar -tzf "$file" "etc/systemd/system/$svc.service"
+  if tar -tzf "$file" | grep -q 'viper-store/'; then exit 1; fi
+  for type in 1 2 3; do
+    create_bot "$type" 3</dev/null
+    choose "$type"
+    [[ -d "$hub/app" && -d "$hub/config" && -d "$hub/data" ]]
+  done
+  rm "$hub/app"
+  ln -s /dev/null "$hub/app"
+  if link_hub; then exit 1; fi
+  [[ $(readlink "$hub/app") == /dev/null ]]
+)
+echo 'Bot naming, file isolation and private export checks passed.'
