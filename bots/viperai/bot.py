@@ -710,6 +710,765 @@ LOAD_HINTS = {
 }
 
 
+def terms_info(s, oid, en):
+    r = s.one("select * from terms where oid=?", oid)
+    if not r or not r["started"]:
+        return "", []
+    now = int(time.time())
+    info = ""
+    rows = []
+    for field, label in (
+        ("days", "Subscription" if en else "اشتراک"),
+        ("warranty", "Warranty" if en else "گارانتی"),
+    ):
+        if not r[field]:
+            continue
+        end = r["started"] + 86400 * r[field]
+        left = max(0, (end - now + 86399) // 86400)
+        info += f"\n{label} · " + (
+            (f"{left} days left" if en else f"{left} روز باقی‌مانده")
+            if left
+            else ("Expired" if en else "پایان یافته")
+        )
+        info += " · " + time.strftime("%Y-%m-%d", time.gmtime(end + 12600))
+        if field == "days" and s.one(
+            "select 1 from orders o join product p on o.pid=p.id where o.id=? and p.active",
+            oid,
+        ):
+            rows.append(
+                [
+                    button(
+                        StoreUI(s, en)("repeat_subscription"),
+                        "p:" + str(s.one("select pid from orders where id=?", oid)[0]),
+                    )
+                ]
+            )
+        elif field == "warranty" and left:
+            rows.append([button(StoreUI(s, en)("claim_ticket"), "claim:" + oid)])
+    return info, rows
+
+
+def desk(bot, uid, action, step, msg, send, results, home, panel, ui, agent):
+    s = bot.s
+    en = ui.lang == "en"
+
+    def tr(f, e):
+        return e if en else f
+
+    now = int(time.time())
+    key, _, arg = (action or step).partition(":")
+    text = (msg.get("text") or msg.get("caption") or "").strip()
+    back = button(ui("b_back_4cbfa"), "support")
+
+    def prompt(state, label, dest="support", rows=None):
+        s.run("update users set step=? where uid=?", state, uid)
+        return send(
+            label, (rows or []) + [[button(ui("b_cancel_ca764"), dest, "danger")]]
+        )
+
+    if action == "support":
+        s.run("update users set step='ticket' where uid=?", uid)
+        return send(
+            ui("t_support_vipersu_363ee"),
+            [
+                [button(ui("b_new_ticket_a2d5b"), "subject")],
+                [button(ui("b_my_tickets_7c89d"), "mine")],
+                [button(ui("b_back_4cbfa"), "home")],
+            ],
+        )
+    if key == "subject":
+        if action or not 1 <= len(text) <= 80 or "\n" in text:
+            return prompt("subject", ui("t_subject_8d7e1"), "home", rows=[[back]])
+        return prompt("ticket:" + text, ui("t_message_never_s_3f8f1"))
+    if key == "request":
+        return prompt("ticket:📦 درخواست محصول", ui("t_which_product_d_81200"))
+    if key in ("issue", "claim"):
+        if not s.one("select 1 from orders where uid=? and id=?", uid, arg):
+            raise ValueError
+        if key == "claim" and not s.one(
+            "select 1 from terms where oid=? and warranty>0 and started+warranty*86400>?",
+            arg,
+            now,
+        ):
+            return send(tr("گارانتی تمام شده است.", "Warranty expired."), [[back]])
+        return prompt(
+            "caseorder:" + key + ":" + arg,
+            ui("t_describe_the_is_ff612"),
+            "order:" + arg,
+        )
+    if key in ("mine", "inbox", "archive"):
+        team = key != "mine"
+        if team and not agent:
+            return send(ui("invalid"))
+        page = int(arg or 0)
+        if not 0 <= page <= 1000000:
+            raise ValueError
+        where = (
+            "state='closed'"
+            if key == "archive"
+            else "state!='closed'" if team else "uid=?"
+        )
+        data = s.run(
+            "select c.* from cases c join tickets t on t.id=c.id where "
+            + where
+            + " order by (state='open') desc,updated desc,c.id desc limit 11 offset ?",
+            *(() if team else (uid,)),
+            page * 10,
+        ).fetchall()
+        route = "desk" if team else "thread"
+        rows = [
+            [
+                button(
+                    {"open": "⏳", "answered": "💬", "closed": "🔒"}[r["state"]]
+                    + f" #{r['id']} · {r['subject'][:34]}",
+                    f"{route}:{r['id']}",
+                )
+            ]
+            for r in data[:10]
+        ]
+        nav = ([button(ui("prev"), f"{key}:{page-1}")] if page else []) + (
+            [button(ui("next"), f"{key}:{page+1}")] if len(data) > 10 else []
+        )
+        if nav:
+            rows.append(nav)
+        if team:
+            rows.append(
+                [
+                    button(
+                        "فعال" if key == "archive" else "بسته‌شده",
+                        "inbox" if key == "archive" else "archive",
+                    ),
+                    button("پاسخ‌های آماده", "canned"),
+                ]
+            )
+        return send(
+            ("🎫 صندوق پشتیبانی" if team else ui("t_my_tickets_4055c"))
+            + (
+                "\n⏳ "
+                + tr("منتظر پاسخ", "Pending")
+                + " · 💬 "
+                + tr("پاسخ داده شده", "Answered")
+                + " · 🔒 "
+                + tr("بسته", "Closed")
+                if data
+                else tr("\nموردی پیدا نشد.", "\nNo tickets.")
+            ),
+            rows + [[panel if team and uid == bot.admin else home if team else back]],
+            private=True,
+        )
+    if key == "canned" and agent:
+        rows = [
+            [button(f"#{r[0]} · {r[1][:32]}", f"template:{r[0]}")]
+            for r in s.run("select * from canned order by id")
+        ]
+        return send(
+            "پاسخ‌های آماده",
+            rows
+            + (
+                [[button("افزودن", "newtemplate")]]
+                if uid == bot.admin and len(rows) < 20
+                else []
+            )
+            + [[button("بازگشت", "inbox")]],
+        )
+    if key == "template" and agent:
+        body = s.one("select body from canned where id=?", arg)
+        if not body:
+            raise ValueError
+        return send(
+            body[0],
+            (
+                [[button("حذف", "deltemplate:" + arg, "danger")]]
+                if uid == bot.admin
+                else []
+            )
+            + [[button("بازگشت", "canned")]],
+        )
+    if key in ("newtemplate", "deltemplate") and uid == bot.admin:
+        if key == "newtemplate":
+            if action or not 1 <= len(text) <= 1500:
+                return prompt(
+                    "newtemplate", "پاسخ آماده را بفرستید. حداکثر ۱۵۰۰ حرف", "canned"
+                )
+            if s.one("select count(*) from canned")[0] >= 20:
+                raise ValueError
+            s.run("insert into canned(body) values(?)", text)
+        else:
+            s.run("delete from canned where id=?", arg)
+        return send("ثبت شد.", [[button("پاسخ‌های آماده", "canned")]])
+    new = not action and key in ("ticket", "caseorder")
+    if not new and key not in (
+        "thread",
+        "desk",
+        "reply",
+        "follow",
+        "closecase",
+        "closeown",
+        "reopen",
+        "useanswer",
+        "answer",
+    ):
+        return None
+    if "successful_payment" in msg:
+        return None
+    oid = None
+    staff = key in ("desk", "reply", "closecase", "useanswer", "answer")
+    if staff and not agent:
+        return send(ui("invalid"))
+    if new:
+        customer = uid
+        subject = arg or tr("پشتیبانی", "Support")
+        if key == "caseorder":
+            kind, oid = arg.split(":")
+            if not s.one("select 1 from orders where id=? and uid=?", oid, uid):
+                raise ValueError
+            if kind == "claim" and not s.one(
+                "select 1 from terms where oid=? and warranty>0 and started+warranty*86400>?",
+                oid,
+                now,
+            ):
+                return send(tr("گارانتی تمام شده است.", "Warranty expired."))
+            subject = (
+                (
+                    tr("🛡 گارانتی", "Warranty")
+                    if kind == "claim"
+                    else tr("مشکل سفارش", "Order issue")
+                )
+                + " #"
+                + oid
+            )
+    else:
+        tid, _, extra = arg.partition(":")
+        r = s.one(
+            "select c.*,t.uid from cases c join tickets t on t.id=c.id where c.id=?",
+            tid,
+        )
+        if not r or (not staff and uid != r["uid"]):
+            raise ValueError
+        customer, subject, oid = r["uid"], r["subject"], r["oid"]
+        route = ("desk:" if staff else "thread:") + tid
+        if key in ("closeown", "closecase", "reopen"):
+            state = "open" if key == "reopen" else "closed"
+            if (r["state"] == "closed") != (key == "reopen"):
+                return send(ui("invalid"))
+            s.run("update cases set state=?,updated=? where id=?", state, now, tid)
+            if staff:
+                send(
+                    (
+                        "Ticket closed"
+                        if for_user(s, customer).lang == "en"
+                        else "تیکت بسته شد"
+                    )
+                    + f" #{tid}",
+                    [[button("🎫 #" + tid, "thread:" + tid)]],
+                    customer,
+                    True,
+                )
+            elif state == "open":
+                send(
+                    f"تیکت #{tid} دوباره باز شد.",
+                    [[button("مشاهده", "desk:" + tid)]],
+                    bot.admin,
+                    True,
+                )
+            return send(
+                tr("وضعیت تغییر کرد.", "Status updated."),
+                [[button("🎫 #" + tid, route)]],
+            )
+        if key in ("thread", "desk"):
+            offset = int(extra or 0)
+            if not 0 <= offset <= 1000000:
+                raise ValueError
+            posts = s.run(
+                "select * from posts where tid=? order by id desc limit 5 offset ?",
+                tid,
+                offset * 4,
+            ).fetchall()
+            for item in reversed(posts[:4]):
+                body, media, file = json.loads(s.box.decrypt(item["content"]))
+                label = (
+                    tr("پشتیبانی", "Support")
+                    if item["staff"]
+                    else tr("مشتری", "Customer")
+                )
+                stamp = (
+                    time.strftime(" · %m/%d %H:%M", time.gmtime(item["stamp"] + 12600))
+                    if item["stamp"]
+                    else ""
+                )
+                send(f"#{tid} · {label}{stamp}\n" + body, [], private=True)
+                if media:
+                    results.append(
+                        (
+                            "sendPhoto" if media == "photo" else "sendDocument",
+                            {"chat_id": uid, media: file, "protect_content": True},
+                        )
+                    )
+            nav = (
+                [button(tr("قدیمی‌تر", "Older"), route + ":" + str(offset + 1))]
+                if len(posts) > 4
+                else []
+            ) + (
+                [button(tr("جدیدتر", "Newer"), route + ":" + str(offset - 1))]
+                if offset
+                else []
+            )
+            rows = [nav] if nav else []
+            if r["state"] != "closed":
+                rows.append(
+                    [
+                        button(
+                            ui("b_help_cb0d4") if staff else ui("b_follow_up_bc790"),
+                            ("reply:" if staff else "follow:") + tid,
+                        ),
+                        button(
+                            ui("close_ticket"),
+                            ("closecase:" if staff else "closeown:") + tid,
+                            "danger",
+                        ),
+                    ]
+                )
+            elif not staff:
+                rows.append([button(ui("reopen_ticket"), "reopen:" + tid)])
+            if oid and (not staff or uid == bot.admin):
+                rows.append(
+                    [button("📦 #" + oid, ("inspect:" if staff else "order:") + oid)]
+                )
+            rows.append([button(ui("b_back_4cbfa"), "inbox" if staff else "mine")])
+            return send(
+                f"🎫 #{tid} · {subject}"
+                + (f"\n👤 {customer}" if staff else "")
+                + ("\n🔒" if r["state"] == "closed" else ""),
+                rows,
+                private=True,
+            )
+        if r["state"] == "closed":
+            return send(
+                tr("تیکت بسته شده است.", "Ticket closed."),
+                [[button("🎫 #" + tid, route)]],
+            )
+        if action and key in ("reply", "follow"):
+            choices = (
+                [
+                    [button(row[1][:36], f"useanswer:{tid}:{row[0]}")]
+                    for row in s.run("select * from canned")
+                ]
+                if staff
+                else []
+            )
+            return prompt(
+                action, ui("t_your_message_0190d") + f" · #{tid}", route, choices
+            )
+        if key in ("useanswer", "answer"):
+            template = s.one("select body from canned where id=?", extra)
+            if not template:
+                raise ValueError
+            if key == "useanswer":
+                return send(
+                    f"#{tid}\n" + template[0],
+                    [[button("ارسال", "answer:" + arg)], [button("لغو", route)]],
+                )
+            text = template[0]
+    media = file = ""
+    if not action and msg.get("photo"):
+        media, file = "photo", msg["photo"][-1]["file_id"]
+    elif not action and msg.get("document"):
+        media, file = "document", msg["document"]["file_id"]
+    if (
+        new
+        and not agent
+        and s.setting("flag:spam", "1") == "1"
+        and s.one(
+            "select count(*) from tickets t join posts p on t.id=p.tid where t.uid=? and p.staff=0 and p.stamp>?",
+            uid,
+            now - 60,
+        )[0]
+        >= 6
+    ):
+        return prompt(
+            step,
+            tr(
+                "برای تیکت جدید یک دقیقه صبر کنید.",
+                "Wait one minute before opening a new ticket.",
+            ),
+        )
+    if not (text or file) or len(text) > 3000:
+        return prompt(
+            step,
+            tr(
+                "متن تا ۳۰۰۰ حرف، عکس یا فایل بفرستید.",
+                "Send text up to 3000 characters, a photo or file.",
+            ),
+            "support" if new else route,
+        )
+    if new:
+        tid = str(s.run("insert into tickets(uid,body) values(?,'')", uid).lastrowid)
+        s.run("insert into cases values(?,?,?,'open',?)", tid, subject, oid, now)
+    s.post(tid, uid, staff, [text, media, file], now)
+    if staff:
+        cu = for_user(s, customer)
+        send(
+            cu("case_reply", id=str(tid)) + "\n" + text,
+            [
+                [
+                    button(cu("b_follow_up_bc790"), "follow:" + tid),
+                    button("🎫 #" + tid, "thread:" + tid),
+                ]
+            ],
+            customer,
+            True,
+        )
+        if media:
+            results.append(
+                (
+                    "sendPhoto" if media == "photo" else "sendDocument",
+                    {"chat_id": customer, media: file, "protect_content": True},
+                )
+            )
+        return send(
+            ui("t_help_2274d"),
+            [[button("مشاهده", "desk:" + tid), button("صندوق", "inbox")]],
+        )
+    for admin in {bot.admin} | {
+        r[0] for r in s.run("select uid from staff where role in ('support','both')")
+    }:
+        send(
+            f"🎫 #{tid} · {uid}\n{subject}\n"
+            + (text if admin == bot.admin else "پیام جدید")
+            + ("\n📎 پیوست در تیکت" if media else ""),
+            [[button("مشاهده", "desk:" + tid), button("پاسخ", "reply:" + tid)]],
+            admin,
+            True,
+        )
+    return send(
+        (
+            ui("case_received", id=str(tid))
+            if oid
+            else "✅ "
+            + ui("t_ticket_submitte_8e75c")
+            + f" #{tid}"
+            + tr(". به‌زودی بررسی می‌شود.", ". We will review it shortly.")
+        ),
+        [
+            [button(ui("shop"), "shop")],
+            [button(ui("wallet"), "wallet"), button(ui("profile"), "profile")],
+            [button(ui("support"), "support"), button(ui("orders"), "orders")],
+            [button(ui("lang"), "lang")],
+        ],
+        private=True,
+    )
+
+
+def report(s, period):
+    now = int(time.time())
+    day = (now + 12600) // 86400 * 86400 - 12600
+    if period not in ("day", "week", "month"):
+        raise ValueError
+    days = {"day": 1, "week": 7, "month": 30}[period]
+    start = day - (days - 1) * 86400
+    data = s.run(
+        """select (stamp-?)/86400,sum(total),sum(cost),count(*),sum(qty)
+       from sales join orders on sales.oid=orders.id where stamp>=? and status='paid' group by 1""",
+        start,
+        start,
+    ).fetchall()
+    revenue, cost, count, qty = [sum(r[i] for r in data) for i in range(1, 5)]
+    values = [0] * days
+    for r in data:
+        values[min(r[0], days - 1)] = r[1]
+    peak = max(values) or 1
+    chart = "".join("▁▂▃▄▅▆▇█"[int(v * 7 / peak)] for v in values)
+    return f"📊 {days} روز تا امروز · تهران\n{count} سفارش · {qty} عدد\nفروش ${revenue/100:,.2f}\nهزینه ثبت‌شده ${cost/100:,.2f}\nسود ناخالص برآوردی ${(revenue-cost)/100:,.2f}\n\nروند روزانه فروش از قدیم به جدید\n{chart}\nبیشترین فروش روزانه ${max(values)/100:,.2f}"
+
+
+def operations(s, uid, action, step, text, send, ask, panel, home, owner, analyst):
+    k, _, a = (action or step).partition(":")
+    if k == "report" and analyst:
+        return send(
+            report(s, a or "week"),
+            [
+                [
+                    button("امروز", "report:day"),
+                    button("۷ روز", "report:week"),
+                    button("۳۰ روز", "report:month"),
+                ],
+                [panel if owner else home],
+            ],
+        )
+    if not owner:
+        return None
+    back = button("بازگشت", "ops")
+    if k == "ops":
+        rows = [
+            [button("📊 گزارش و سود", "report"), button("🧑‍💻 مدیران", "team")],
+            [
+                button("🚫 محدودیت کاربران", "restrictions"),
+                button("📋 فعالیت مدیران", "audit"),
+            ],
+            [button("پاسخ‌های آماده", "canned"), button("لغو احراز کارت", "unverify")],
+        ]
+        for code, name, default in FLAGS:
+            rows.append(
+                [
+                    button(
+                        ("✅ " if s.setting("flag:" + code, default) == "1" else "▫️ ")
+                        + name,
+                        "switch:" + code,
+                    )
+                ]
+            )
+        return send(
+            "مدیریت فروشگاه\nآخرین بکاپ خودکار · "
+            + s.setting("lastbackup", "هنوز ثبت نشده"),
+            rows + [[panel]],
+        )
+    if k == "switch":
+        default = {x: z for x, _, z in FLAGS}.get(a)
+        if default is None:
+            raise ValueError
+        s.save("flag:" + a, "0" if s.setting("flag:" + a, default) == "1" else "1")
+        return operations(s, uid, "ops", "", "", send, ask, panel, home, owner, analyst)
+    if k == "team":
+        rows = [
+            [button(f"حذف {r[0]} · {r[1]}", "removeagent:" + str(r[0]), "danger")]
+            for r in s.run("select * from staff")
+        ]
+        return send(
+            "پشتیبان فقط تیکت‌ها را می‌بیند. تحلیلگر فقط گزارش تجمیعی فروش را می‌بیند.",
+            rows
+            + [
+                [
+                    button("پشتیبان", "assign:support"),
+                    button("تحلیلگر", "assign:analyst"),
+                    button("هر دو", "assign:both"),
+                ],
+                [back],
+            ],
+        )
+    if k == "restrictions":
+        return send(
+            "محدودیت خرید و پیام‌های جدید کاربر",
+            [
+                [button("مسدود", "blockuser"), button("رفع مسدودی", "unblockuser")],
+                [back],
+            ],
+        )
+    if k in ("assign", "blockuser", "unblockuser", "unverify"):
+        if action:
+            return ask(
+                action, "شناسه عددی کاربری که قبلاً ربات را شروع کرده وارد کنید."
+            )
+        if (
+            not text.isdecimal()
+            or len(text) > 16
+            or int(text) == uid
+            or not s.one("select 1 from users where uid=?", int(text))
+        ):
+            raise ValueError
+        target = str(int(text))
+        return send(
+            f"شناسه کاربر · {target}\nعملیات · {step}",
+            [[button("تأیید", f"applyuser:{target}:{step}", "danger")], [back]],
+        )
+    if k == "applyuser":
+        target, cmd, *role = a.split(":")
+        target = int(target)
+        if target == uid or not s.one("select 1 from users where uid=?", target):
+            raise ValueError
+        if cmd == "assign" and role and role[0] in ("support", "analyst", "both"):
+            if s.setting(f"blocked:{target}") == "1":
+                raise ValueError
+            s.run("replace into staff values(?,?)", target, role[0])
+        elif cmd in ("blockuser", "unblockuser"):
+            if cmd == "blockuser":
+                s.run("delete from staff where uid=?", target)
+            s.save(f"blocked:{target}", "1" if cmd == "blockuser" else "0")
+        elif cmd == "unverify":
+            if not s.run(
+                "update identity set proof=null,state='rejected' where uid=? and state='verified'",
+                target,
+            ).rowcount:
+                return send("این کاربر کارت تأییدشده ندارد.", [[back]])
+        else:
+            raise ValueError
+        return send("ثبت شد.", [[back]])
+    if k == "removeagent":
+        s.run("delete from staff where uid=?", a)
+        return send("دسترسی لغو شد.", [[back]])
+    if k == "audit":
+        page = int(a or 0)
+        data = s.run(
+            "select * from audit order by id desc limit 16 offset ?", page * 15
+        ).fetchall()
+        rows = ([[button("قدیمی‌تر", f"audit:{page+1}")]] if len(data) > 15 else []) + [
+            [back]
+        ]
+        return send(
+            "📋 فعالیت مدیران\n"
+            + "\n".join(
+                time.strftime("%m/%d %H:%M", time.gmtime(r["stamp"] + 12600))
+                + f" · {r['uid']} · {r['event']}"
+                for r in data[:15]
+            ),
+            rows,
+        )
+    if k in ("policy", "duration", "warranty", "low", "duplicate"):
+        pid = str(int(a))
+        p = s.one("select * from product where id=?", pid)
+        if not p:
+            raise ValueError
+        terms = json.loads(s.setting("term:" + pid, "[0,0]"))
+        low = s.setting("low:" + pid, "3")
+        cost = int(s.setting("cost:" + pid, "0"))
+        if k == "duplicate":
+            name = p["name"][:29] + " · کپی " + secrets.token_hex(3)
+            new = str(
+                s.run(
+                    "insert into product(category,name,price,details,active) values(?,?,?,?,0)",
+                    p["category"],
+                    name,
+                    p["price"],
+                    p["details"],
+                ).lastrowid
+            )
+            for prefix in (
+                "term:",
+                "low:",
+                "delivery:",
+                "cost:",
+                "tiers:",
+                "template:",
+                "priced:",
+                "color:p",
+            ):
+                if s.setting(prefix + pid):
+                    s.save(prefix + new, s.setting(prefix + pid))
+            for field in ("name", "details"):
+                if field == "details" or len(p["name"]) <= 29:
+                    set_icons(s, field, new, get_icons(s, field, pid))
+            return send(
+                "کپی مخفی و بدون موجودی ساخته شد.",
+                [[button("ویرایش محصول", "manage:" + new)]],
+            )
+        if k != "policy":
+            if action or not text.isdecimal() or len(text) > 4:
+                return ask(
+                    k + ":" + pid, "عدد صحیح از ۰ تا ۹۹۹۹ بفرستید. صفر برای خاموش کردن."
+                )
+            if k == "low":
+                low = str(int(text))
+                s.save("low:" + pid, low)
+                s.save("warn:" + pid, "")
+            else:
+                terms[int(k == "warranty")] = int(text)
+                s.save("term:" + pid, json.dumps(terms))
+        return send(
+            f"{p['name']}\nاشتراک {terms[0]} روز · گارانتی {terms[1]} روز\nهشدار موجودی {low} عدد\nهزینه هر واحد ${cost/100:.2f} · حاشیه سود {(p['price']-cost)*100/p['price']:.1f}٪\nمدت‌ها از تحویل سفارش‌های جدید محاسبه می‌شوند. صفر یعنی غیرفعال.",
+            [
+                [
+                    button("مدت اشتراک", "duration:" + pid),
+                    button("مدت گارانتی", "warranty:" + pid),
+                ],
+                [button("حد هشدار", "low:" + pid), button("هزینه خرید", "cost:" + pid)],
+                [button("کپی محصول", "duplicate:" + pid)],
+                [button("بازگشت", "manage:" + pid)],
+            ],
+        )
+
+
+FLAGS = [
+    ("maintenance", "حالت تعمیرات", "0"),
+    ("backup", "بکاپ خودکار روزانه", "1"),
+    ("renew", "یادآوری تمدید", "1"),
+    ("cart", "یادآوری خرید نیمه‌کاره", "1"),
+    ("stock", "هشدار کمبود موجودی", "1"),
+    ("spam", "کنترل اسپم", "1"),
+]
+
+
+def scheduled(s, now, notify):
+    owner = int(os.getenv("ADMIN_ID") or 0)
+    if (
+        owner
+        and os.getenv("STORE_DIR")
+        and s.setting("flag:backup", "1") == "1"
+        and int(s.setting("backup-at", "0")) <= now
+    ):
+        try:
+            name = commerce.snapshot(s)
+        except (OSError, sqlite3.Error):
+            s.save("backup-at", str(now + 3600))
+            notify(owner, "⚠️ ذخیره بکاپ ناموفق بود. فضای دیسک را بررسی کنید.", "ops")
+        else:
+            s.save("backup-at", str(now + 86400))
+            s.save("lastbackup", name)
+    if owner and s.setting("flag:stock", "1") == "1":
+        for p in s.run("select id,name from product where active=1").fetchall():
+            pid = str(p[0])
+            low = int(s.setting("low:" + pid, "3"))
+            remaining = s.available(pid)
+            key = "warn:" + pid
+            state = s.method(pid) if low and remaining <= low else ""
+            if state != s.setting(key):
+                s.save(key, state)
+                if state:
+                    notify(owner, f"📦 {p[1]} · موجودی {remaining}", "manage:" + pid)
+    s.run("delete from abandoned where stamp<?", now - 86400)
+    if s.setting("flag:maintenance") == "1":
+        return
+    if s.setting("flag:cart", "1") == "1":
+        for r in s.run(
+            "select a.*,p.name,p.active from abandoned a join product p on a.pid=p.id where stamp<=? limit 100",
+            now - 1800,
+        ).fetchall():
+            uid = r["uid"]
+            s.run("delete from abandoned where uid=?", uid)
+            if (
+                not r["active"]
+                or s.available(r["pid"]) < r["qty"]
+                or s.setting(f"blocked:{uid}") == "1"
+                or s.setting(f"mute:{uid}") == "1"
+                or int(s.setting(f"cart-sent:{uid}", "0")) > now - 86400
+                or s.one(
+                    "select 1 from orders where uid=? and (status in ('pending','review','authorized') or (pid=? and created>=?))",
+                    uid,
+                    r["pid"],
+                    r["stamp"],
+                )
+            ):
+                continue
+            s.save(f"cart-sent:{uid}", str(now))
+            notify(
+                uid,
+                for_user(s, uid)("unfinished") + f" · {r['name']} × {r['qty']}",
+                "p:" + str(r["pid"]),
+            )
+    if s.setting("flag:renew", "1") == "1":
+        for r in s.run(
+            """select t.*,o.uid,o.pid,s.title from terms t join orders o on o.id=t.oid join sales s on s.oid=t.oid
+         where days>0 and status='paid' and started+days*86400>? and started+days*86400<=? and (one=0 and started+days*86400<=? or three=0) limit 100""",
+            now,
+            now + 259200,
+            now + 86400,
+        ).fetchall():
+            left = 1 if r["started"] + r["days"] * 86400 <= now + 86400 else 3
+            s.run(
+                "update terms set three=1,one=? where oid=?", int(left == 1), r["oid"]
+            )
+            uid = r["uid"]
+            if (
+                r["days"] <= left
+                or s.setting(f"blocked:{uid}") == "1"
+                or s.setting(f"mute:{uid}") == "1"
+            ):
+                continue
+            notify(
+                uid,
+                for_user(s, uid)("renew" + str(left)) + f" · {r['title']} #{r['oid']}",
+                "order:" + r["oid"],
+            )
+
+
 class Bot:
     def __init__(self, db, admin):
         self.s = db
@@ -719,7 +1478,9 @@ class Bot:
         s = self.s
         if "pre_checkout_query" in update:
             q = update["pre_checkout_query"]
-            ok = commerce.review_stars(s, q, q["from"]["id"])
+            ok = s.setting(
+                "blocked:" + str(q["from"]["id"])
+            ) != "1" and commerce.review_stars(s, q, q["from"]["id"])
             data = dict(pre_checkout_query_id=q["id"], ok=ok)
             if not ok:
                 data["error_message"] = (
@@ -826,9 +1587,137 @@ class Bot:
 
         s.expire()
         step = user["step"]
+        role = s.one("select role from staff where uid=?", uid)
+        role = role[0] if role else ""
+        agent = owner or role in ("support", "both")
+        analyst = owner or role in ("analyst", "both")
+        if "successful_payment" in msg:
+            step = ""
+            text = ""
+        else:
+            now = int(time.time())
+            request = (action or step).partition(":")[0]
+            if (
+                not owner
+                and s.setting(f"blocked:{uid}") == "1"
+                and request
+                not in ("orders", "order", "codes", "cancel", "receipt", "tx", "retry")
+            ):
+                return send(
+                    t(
+                        "دسترسی محدود شده است. @vipersupp",
+                        "Access restricted. @vipersupp",
+                    ),
+                    [[button(ui("orders"), "orders")]],
+                )
+            if (
+                not owner
+                and s.setting("flag:maintenance") == "1"
+                and request
+                in (
+                    "shop",
+                    "cat",
+                    "browse",
+                    "p",
+                    "qty",
+                    "pay",
+                    "custom",
+                    "change",
+                    "buyeremail",
+                    "editemail",
+                    "promo",
+                    "card",
+                    "bsc",
+                    "topup",
+                )
+            ):
+                return send(
+                    t(
+                        "فروشگاه در حال تعمیر است. سفارش‌ها و پشتیبانی در دسترس‌اند.",
+                        "Under maintenance. Orders and support are available.",
+                    ),
+                    [
+                        [
+                            button(ui("orders"), "orders"),
+                            button(ui("support"), "support"),
+                        ]
+                    ],
+                )
+            if (
+                not owner
+                and not role
+                and s.setting("flag:spam", "1") == "1"
+                and request
+                not in ("receipt", "tx", "retry", "cancel", "order", "codes")
+            ):
+                s.run(
+                    "insert into limits values(?,?,1) on conflict(uid) do update set n=case when stamp<=excluded.stamp-10 then 1 else n+1 end,stamp=case when stamp<=excluded.stamp-10 then excluded.stamp else stamp end",
+                    uid,
+                    now,
+                )
+                n = s.one("select n from limits where uid=?", uid)[0]
+                if n > 25:
+                    return (
+                        send(t("چند ثانیه صبر کنید.", "Please wait a few seconds."), [])
+                        if n == 26
+                        else []
+                    )
+            if (owner or role) and request and request != "audit":
+                event = (action or step).split(":")
+                # Only record action identifiers, never message bodies, credentials or file IDs.
+                safe = (
+                    event[0][:30]
+                    if re.fullmatch("[a-zA-Z0-9_]+", event[0])
+                    else "input"
+                )
+                if safe in (
+                    "applyuser",
+                    "removeagent",
+                    "manage",
+                    "reply",
+                    "closecase",
+                    "duration",
+                    "warranty",
+                    "low",
+                    "duplicate",
+                    "choosemethod",
+                    "inspect",
+                    "switch",
+                    "bank",
+                    "yes",
+                    "no",
+                    "complete",
+                    "price",
+                    "load",
+                    "cost",
+                    "toggle",
+                    "assign",
+                    "policy",
+                    "swap",
+                    "answer",
+                    "finish",
+                ):
+                    safe += ":" + ":".join(
+                        x for x in event[1:3] if re.fullmatch("[a-zA-Z0-9_]{1,24}", x)
+                    )
+                s.run(
+                    "insert into audit(uid,stamp,event) values(?,?,?)", uid, now, safe
+                )
+
         s.run("update users set step='' where uid=?", uid)
         if owner and not action.startswith("finish:"):
             s.run("delete from settings where k=?", "completion:" + str(uid))
+        if "successful_payment" not in msg:
+            handled = desk(
+                self, uid, action, step, msg, send, results, home, panel, ui, agent
+            )
+            if handled is not None:
+                return handled
+            handled = operations(
+                s, uid, action, step, text, send, ask, panel, home, owner, analyst
+            )
+            if handled is not None:
+                return handled
         if owner and (
             action.startswith("design") or (not action and step.startswith("design"))
         ):
@@ -850,28 +1739,7 @@ class Bot:
             action = ""
         if not action and step and text:
             task, _, arg = step.partition(":")
-            if task == "ticket":
-                if arg:
-                    text = arg + "\n" + text
-                tid = s.run(
-                    "insert into tickets(uid,body) values(?,?)", uid, text[:1500]
-                ).lastrowid
-                send(
-                    f"🎫 #{tid} · {uid}\n" + text[:1500],
-                    [[button(ui("b_help_cb0d4"), f"reply:{tid}")]],
-                    self.admin,
-                )
-                return send(ui("t_ticket_submitte_8e75c") + f" #{tid}")
             if owner:
-                if task == "reply":
-                    ticket = s.one(
-                        "select * from tickets where id=? and reply is null", arg
-                    )
-                    if not ticket:
-                        raise ValueError
-                    s.run("update tickets set reply=? where id=?", text[:2000], arg)
-                    send(f"🎫 #{arg}\n" + text[:2000], target=ticket["uid"])
-                    return send(ui("t_help_2274d"), [[panel]])
                 if task == "addcat":
                     parent = int(arg)
                     node = s.one("select path from categories where id=?", parent)
@@ -1085,7 +1953,7 @@ class Bot:
                     True,
                 )
                 send(
-                    f"🛠 سفارش پرداخت‌شده #{oid}\n{commerce.METHODS[kind][0]}",
+                    f"🛠 سفارش پرداخت‌شده #{oid} × {order['qty']}\n{commerce.METHODS[kind][0]}",
                     [[button("بررسی و انجام", "inspect:" + oid)]],
                     self.admin,
                     True,
@@ -1320,14 +2188,36 @@ class Bot:
 
         def quote(pid, qty, code="", email=""):
             kind = s.method(pid)
-            if kind in commerce.MANUAL and qty != 1:
-                raise ValueError
-            if kind in commerce.NEEDS_EMAIL and not email:
+            if kind in commerce.NEEDS_EMAIL and not commerce.valid_emails(email, qty):
+                if not 1 <= qty <= min(10, s.available(pid)):
+                    return send(
+                        t(
+                            "تعداد از ظرفیت یا سقف ۱۰ ایمیل بیشتر است.",
+                            "Quantity exceeds availability or the 10 email limit.",
+                        )
+                    )
+                s.run(
+                    "delete from drafts where uid=? and json_extract(data,'$[0]')=?",
+                    uid,
+                    pid,
+                )
                 if not s.one(
                     "select 1 from product where active and id=?", pid
                 ) or not s.available(pid):
                     return send(ui("t_quote_expired_o_2e094"))
-                return ask(f"buyeremail:{pid}:{kind}", ui("ask_email"))
+                return ask(
+                    f"buyeremail:{pid}:{kind}:{qty}:" + json.dumps(code),
+                    ui("ask_email")
+                    + (
+                        "\n"
+                        + t(
+                            f"{qty} ایمیل متفاوت، هر کدام در یک سطر",
+                            f"{qty} distinct email addresses, one per line",
+                        )
+                        if qty > 1
+                        else ""
+                    ),
+                )
             total = commerce.price(s, uid, pid, qty, code) if pid else qty
             if not pid and not 100 <= total <= 10000000:
                 raise ValueError
@@ -1377,7 +2267,16 @@ class Bot:
                     )
                     body += "\n📧 " + email
                     rows.append([button(ui("edit_email"), "editemail:" + token)])
-                if kind not in commerce.MANUAL:
+                s.run(
+                    "replace into abandoned values(?,?,?,?)",
+                    uid,
+                    pid,
+                    qty,
+                    int(time.time()),
+                )
+                if kind in commerce.NEEDS_EMAIL:
+                    stock = min(stock, 10)
+                if stock > 1:
                     rows.append(
                         [
                             button(ui("b_pay_f5ae7"), f"change:{token}:{max(1,qty-1)}"),
@@ -1443,12 +2342,11 @@ class Bot:
             )
 
         if not action and step.startswith("buyeremail:"):
-            _, pid, kind = step.split(":")
+            _, pid, kind, *rest = step.split(":", 4)
+            qty, code = (int(rest[0]), json.loads(rest[1])) if rest else (1, "")
             if kind != s.method(pid):
                 return send(ui("t_quote_expired_o_2e094"))
-            if not commerce.valid_email(text):
-                return ask(step, ui("ask_email"))
-            return quote(int(pid), 1, email=text)
+            return quote(int(pid), qty, code, text)
         if key == "qty":
             pid, price, qty = map(int, arg.split(":"))
             if s.one("select 1 from product where id=? and price=?", pid, price):
@@ -1502,7 +2400,7 @@ class Bot:
                 email = s.box.decrypt(encrypted.encode()).decode() if encrypted else ""
                 if key == "editemail" and kind in commerce.NEEDS_EMAIL:
                     s.run("delete from drafts where token=?", token)
-                    return ask(f"buyeremail:{pid}:{kind}", ui("ask_email"))
+                    return quote(pid, qty, code)
                 if key == "promo":
                     try:
                         return quote(pid, qty, text.upper(), email)
@@ -1821,14 +2719,18 @@ class Bot:
                     s.set_method(pid, selected)
                     key, arg = "manage", pid
                 else:
-                    counts = dict(s.run(
-                        "select kind,count(*) from stock where pid=? and oid is null group by kind",
-                        pid,
-                    ))
+                    counts = dict(
+                        s.run(
+                            "select kind,count(*) from stock where pid=? and oid is null group by kind",
+                            pid,
+                        )
+                    )
                     rows = [
                         [
                             button(
-                                ("✓ " if k == current else "") + names[0] + f" · {counts.get(k, 0)}",
+                                ("✓ " if k == current else "")
+                                + names[0]
+                                + f" · {counts.get(k, 0)}",
                                 f"choosemethod:{pid}:{k}",
                             )
                         ]
@@ -1860,18 +2762,26 @@ class Bot:
                     "email": "پس از ارسال دعوت یا انجام فعال‌سازی، پیام تأیید را برای مشتری بنویسید.",
                     "manual": "پس از انجام سفارش، نتیجه را برای مشتری بنویسید.",
                 }[f["kind"]]
+                qty = s.one("select qty from orders where id=?", arg)[0]
+                if f["kind"] == "self":
+                    prompt += (
+                        f"\n{qty} لینک متفاوت، هر کدام در یک سطر و به ترتیب ایمیل‌ها."
+                    )
                 return ask(action, prompt)
             if not action and step.startswith("complete:") and text:
                 oid = step.split(":")[1]
                 f = s.fulfillment(oid)
                 if not f or f["state"] != "waiting":
                     return send("این سفارش قبلاً انجام شده است.", [[panel]])
-                if len(text) > 1500 or (
-                    f["kind"] == "self" and not commerce.valid_link(text)
+                if len(text) > 3500 or (
+                    f["kind"] == "self"
+                    and not commerce.valid_links(
+                        text, s.one("select qty from orders where id=?", oid)[0]
+                    )
                 ):
                     return ask(
                         step,
-                        "نتیجه نامعتبر است. حداکثر ۱۵۰۰ حرف و برای حساب شخصی فقط لینک HTTPS معتبر بفرستید.",
+                        "نتیجه نامعتبر است. حداکثر ۳۵۰۰ حرف و برای حساب شخصی فقط لینک HTTPS معتبر بفرستید.",
                     )
                 token = secrets.token_hex(6)
                 s.save(
@@ -2097,7 +3007,7 @@ class Bot:
                     f = s.fulfillment(oid)
                     if f and f["kind"] in commerce.MANUAL and o["status"] == "paid":
                         title = s.one("select title from sales where oid=?", oid)[0]
-                        summary = f"#{oid} · {title}\n{commerce.METHODS[f['kind']][0]} · {money(o['total'])}\n👤 {o['uid']}"
+                        summary = f"#{oid} · {title} × {o['qty']}\n{commerce.METHODS[f['kind']][0]} · {money(o['total'])}\n👤 {o['uid']}"
                         if f["state"] == "waiting":
                             if f["email"]:
                                 summary += "\n📧 " + s.box.decrypt(f["email"]).decode()
@@ -2197,7 +3107,7 @@ class Bot:
                     ui("t_admin_9db85"),
                     [
                         [button("🎨 شخصی‌سازی متن و دکمه‌ها", "design", "success")],
-                        [button(ui("work_queue"), "waiting")],
+                        [button(ui("ops"), "ops"), button(ui("work_queue"), "waiting")],
                         [button(ui("b_admin_8b8ce"), "tree:0")],
                         [
                             button(ui("b_admin_c893d"), "create"),
@@ -2271,22 +3181,6 @@ class Bot:
                 return send(
                     ui("t_stock_32d56"), page(rows, "inventory", arg, [[panel]])
                 )
-            if key == "inbox":
-                return send(
-                    ui("t_stock_8b193"),
-                    [
-                        [button(f"#{r[0]} {r[1][:32]}", f"reply:{r[0]}")]
-                        for r in s.run(
-                            "select id,body from tickets where reply is null limit 40"
-                        )
-                    ]
-                    + [[panel]],
-                )
-            if key == "reply":
-                r = s.one("select body from tickets where id=?", arg)
-                if not r:
-                    raise ValueError
-                return ask(action, r[0] + "\nپاسخ را بفرستید.")
             if key in ("load", "price"):
                 return ask(
                     action,
@@ -2333,6 +3227,7 @@ class Bot:
                     + notice,
                     [
                         [button(ui("choose_delivery"), "methods:" + arg)],
+                        [button(ui("policy"), "policy:" + arg)],
                         [
                             button(
                                 (
@@ -2480,9 +3375,14 @@ class Bot:
                 product=Caption(title, icons),
                 stock=str(stock),
                 price=money(p["price"]),
-                tiers=tiers if kind not in commerce.MANUAL else "",
+                tiers=tiers,
             )
             body += "\n" + ui("method_" + kind)
+            days, warranty = json.loads(s.setting("term:" + arg, "[0,0]"))
+            if days:
+                body += "\n" + t(f"اشتراک {days} روزه", f"{days}-day subscription")
+            if warranty:
+                body += "\n" + t(f"گارانتی {warranty} روزه", f"{warranty}-day warranty")
             rows = []
             if stock and (
                 user["balance"]
@@ -2509,72 +3409,33 @@ class Bot:
             if owner:
                 rows.append([button(ui("choose_delivery"), "methods:" + arg)])
             return send(body, rows)
-        if key == "support":
-            s.run("update users set step='ticket' where uid=?", uid)
-            return send(
-                ui("t_support_vipersu_363ee"),
-                [
+        if key == "subscriptions":
+            rows = []
+            for item in s.run(
+                "select t.oid,s.title,started+days*86400 as ends from terms t join sales s on t.oid=s.oid join orders o on o.id=t.oid where o.uid=? and days>0 and started is not null and status='paid' order by ends desc",
+                uid,
+            ):
+                days = max(0, (item[2] - int(time.time()) + 86399) // 86400)
+                label = t(
+                    f"{days} روز" if days else "منقضی",
+                    f"{days} days" if days else "Expired",
+                )
+                rows.append(
                     [
-                        button(ui("b_new_ticket_a2d5b"), "subject"),
-                        button(ui("b_my_tickets_7c89d"), "mine"),
-                    ],
-                    [button(ui("b_order_issue_bd583"), "orders")],
-                    [home],
-                ],
-            )
-        if key == "subject":
-            return ask(key, ui("t_subject_8d7e1"))
-        if not action and step == "subject":
-            return ask(
-                "ticket:" + text[:100],
-                ui("t_message_never_s_3f8f1"),
-            )
-        if key == "request":
-            return ask(
-                "ticket:📦 درخواست محصول",
-                ui("t_which_product_d_81200"),
-            )
-        if key == "issue":
-            if not s.one("select 1 from orders where uid=? and id=?", uid, arg):
-                raise ValueError
-            return ask(
-                "ticket:#" + arg,
-                ui("t_describe_the_is_ff612"),
-            )
-        if key == "mine":
-            return send(
-                ui("t_my_tickets_4055c"),
-                page(
-                    [
-                        [
-                            button(
-                                ("✅ " if r[2] else "⏳ ") + f"#{r[0]} {r[1][:32]}",
-                                f"thread:{r[0]}",
-                            )
-                        ]
-                        for r in s.run(
-                            "select id,body,reply from tickets where uid=? order by id desc",
-                            uid,
+                        button(
+                            f"{label} · {item[1][:33]} · #{item[0]}", "order:" + item[0]
                         )
-                    ],
-                    "mine",
+                    ]
+                )
+            return send(
+                t("اشتراک‌های من", "My subscriptions"),
+                page(
+                    rows,
+                    "subscriptions",
                     arg,
-                    [[home]],
+                    [[button(ui("orders"), "orders")], [home]],
                 ),
             )
-        if key == "thread":
-            r = s.one("select body,reply from tickets where uid=? and id=?", uid, arg)
-            if not r:
-                raise ValueError
-            return send(
-                r[0] + "\n\n💬 " + (r[1] or ui("t_waiting_08b23")),
-                [[button(ui("b_follow_up_bc790"), "follow:" + arg)], [home]],
-                private=True,
-            )
-        if key == "follow":
-            if not s.one("select 1 from tickets where uid=? and id=?", uid, arg):
-                raise ValueError
-            return ask("ticket:↩ #" + arg, ui("t_your_message_0190d"))
         if key == "orders":
             rows = [
                 [button(f"#{o[0]} · {o[1]} · {o[2]}", "order:" + o[0])]
@@ -2585,7 +3446,20 @@ class Bot:
             ]
             return send(
                 ui("t_orders_a8c43") + f" · {len(rows)}",
-                page(rows, "orders", arg, [[home]]),
+                page(
+                    rows,
+                    "orders",
+                    arg,
+                    [
+                        [
+                            button(
+                                t("📅 اشتراک‌های من", "My subscriptions"),
+                                "subscriptions",
+                            )
+                        ],
+                        [home],
+                    ],
+                ),
             )
         if key == "order":
             o = s.one(
@@ -2637,6 +3511,8 @@ class Bot:
                 status = ui("pending_work")
             elif delivery and delivery["state"] == "done":
                 status = ui("finished_msg")
+            extra, buttons = terms_info(s, arg, en)
+            rows = buttons + rows
             return send(
                 ui(
                     "order_card",
@@ -2646,7 +3522,8 @@ class Bot:
                     status=status,
                     total=money(o["total"]),
                     date=time.strftime("%Y/%m/%d %H:%M UTC", time.gmtime(o["created"])),
-                ),
+                )
+                + extra,
                 rows,
             )
         if key == "codes":
@@ -2675,7 +3552,9 @@ class Bot:
                 )
             ]
             return send(ui("historytitle") + "\n" + "\n".join(lines))
-        if key in ("profile", "news"):
+        if key in ("profile", "news", "mutealerts"):
+            if key == "mutealerts":
+                s.save(f"mute:{uid}", "0" if s.setting(f"mute:{uid}") == "1" else "1")
             if key == "news":
                 s.run("update members set news=1-news where uid=?", uid)
             news = s.one("select news from members where uid=?", uid)[0]
@@ -2705,6 +3584,13 @@ class Bot:
                                 else ui("b_subscribe_to_ne_b1346")
                             ),
                             "news",
+                        )
+                    ],
+                    [
+                        button(
+                            t("یادآوری خرید و تمدید", "Purchase reminders")
+                            + (" 🔕" if s.setting(f"mute:{uid}") == "1" else " 🔔"),
+                            "mutealerts",
                         )
                     ],
                     [home],
@@ -2744,6 +3630,11 @@ class Bot:
                         btn["icon_custom_emoji_id"] = icon
         if owner:
             rows.append([panel])
+        else:
+            if agent:
+                rows.append([button("🎫 پشتیبانی", "inbox")])
+            if analyst:
+                rows.append([button("📊 گزارش", "report")])
         return send(ui("welcome"), rows)
 
 
@@ -2774,6 +3665,7 @@ def maintenance(s):
         )
 
     s.expire()
+    scheduled(s, now, notify)
     for r in s.run(
         "select id from orders where status='authorized' and expires<? and not exists(select 1 from notices where oid=id)",
         now,
