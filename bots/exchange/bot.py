@@ -17,7 +17,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.utils.text_decorations import html_decoration
 from urllib.parse import urlsplit
 import jdatetime
-from engine import Market, parse, norm, fmt, fmt_amount, fmt_rate, readable_unit_rate, Request, ASSETS, COINS, FIAT, STARS_CODE, History, with_chart_range
+from engine import Market, parse, norm, fmt, fmt_amount, fmt_rate, readable_unit_rate, Request, ASSETS, COINS, FIAT, STARS_CODE, History, with_chart_range, card_range_24h
 from renderer import render
 from assets.market_plus import FastMarket, calculate, smart_parse, start_web
 from assets.sponsor_gate import SponsorGate, channel_info, MAX_CHANNELS, private_event
@@ -827,9 +827,16 @@ async def config(m:Message):
         ids=[e.custom_emoji_id for e in (src.entities or src.caption_entities or []) if e.custom_emoji_id]
         await m.answer('\n'.join(ids) or 'ایموجی پرمیوم را ریپلای کنید.'); return
     if cmd=='/health':
-        for name,fn in [('Nobitex',lambda:market.nob('USDT')),('CoinGecko',lambda:market.usd('BTC')),('Forex',market.fx)]:
-            try: await fn(); await m.answer(name+': OK')
-            except Exception: await m.answer(name+': unavailable')
+        async def check(name,fn):
+            try:
+                q=await asyncio.wait_for(fn(),7)
+                return name+': OK'+(' | '+fmt_rate(q.rate) if hasattr(q,'rate') else '')
+            except Exception as exc:
+                return name+': '+type(exc).__name__+(' | HTTP '+str(exc.response.status_code) if isinstance(exc,httpx.HTTPStatusError) else '')
+        rows=await asyncio.gather(*(check(name,fn) for name,fn in [
+            ('Alanchand USD/IRT',market.dollar),('Nobitex USDT/IRT',lambda:market.nob('USDT')),
+            ('CoinGecko BTC/USD',lambda:market.usd('BTC')),('TGJU',market.market_rows),('Forex',market.fx)]))
+        await m.answer('\n'.join(rows))
         return
     if cmd=='/setemoji':
         k,_,v=value.partition(' ')
@@ -1309,7 +1316,7 @@ async def run_admin(m,bot,cmd,tail):
         elif cmd=='/cache':
             seconds=int(tail)
             if not 5<=seconds<=60: raise ValueError('ttl')
-            market.quote_ttl=seconds; save('quote_ttl',str(seconds)); market.quotes.clear(); photo_cache.clear(); fast_market.clear()
+            market.quote_ttl=seconds; save('quote_ttl',str(seconds)); market.quotes.clear(); market.quote_failures.clear(); photo_cache.clear(); fast_market.clear()
         elif cmd=='/providers':
             lines=[f'{host} {"OFF" if host in market.disabled else "ON"} · OK {v["ok"]} · ERR {v["errors"]} · {v["last_ms"]}ms' for host,v in sorted(market.provider_stats.items())]
             await m.answer('\n'.join(lines) or 'هنوز درخواستی ثبت نشده.'); return
@@ -1318,7 +1325,7 @@ async def run_admin(m,bot,cmd,tail):
             if host not in market.provider_stats or switch not in ('on','off'): raise ValueError('provider')
             if switch=='on': market.disabled.discard(host)
             else: market.disabled.add(host)
-            market.cache.clear(); market.quotes.clear(); market.nob_retry_after=0; photo_cache.clear(); fast_market.clear(); save('disabled_providers',json.dumps(sorted(market.disabled)))
+            market.cache.clear(); market.quotes.clear(); market.quote_failures.clear(); market.nob_retry_after=0; photo_cache.clear(); fast_market.clear(); save('disabled_providers',json.dumps(sorted(market.disabled)))
         elif cmd=='/channeladd':
             chat,minutes,assets=tail.split(maxsplit=2); minutes=int(minutes)
             if not re.fullmatch(r'@[A-Za-z0-9_]{5,32}|-100[0-9]{5,18}',chat) or not 5<=minutes<=1440: raise ValueError('channel')
@@ -1903,6 +1910,26 @@ async def quote_message(m:Message,bot:Bot):
     track(m.from_user.id,req)
     await send_quote(m,bot,req)
 
+async def send_quote_text_fallback(m,req):
+    """Image and Telegram media failures must not hide an available rate."""
+    target,q,extra=await snapshot(req)
+    q=card_range_24h(q,History())
+    extra=[(code,card_range_24h(x,History())) for code,x in extra]
+    try:
+        text=caption(req,target,q,extra,False,True)
+        return await m.reply(text,parse_mode='HTML')
+    except (TelegramBadRequest,ValueError,TypeError,KeyError):
+        # Independent plain-text fallback if a custom caption is invalid.
+        lines=[f'{fmt_amount(req.amount)} {req.base} = {shown_price(req.amount*q.rate,target)} {unit_name(target)}']
+        for code,x in extra:lines.append(f'{shown_price(req.amount*x.rate,code)} {unit_name(code)}')
+        if any('last recorded; not live' in x.source for _,x in [(target,q),*extra]):
+            for code,x in [(target,q),*extra]:
+                if 'last recorded; not live' in x.source:
+                    lines.append('آخرین نرخ ثبت‌شده '+unit_name(code)+': '+datetime.fromtimestamp(x.ts,ZoneInfo('Asia/Tehran')).strftime('%Y-%m-%d %H:%M')+' (لحظه‌ای نیست)')
+        if any('estimate' in x.source.lower() or 'reference' in x.source.lower() for _,x in [(target,q),*extra]):lines.append('نرخ مرجع یا محاسباتی')
+        lines.append('@viperping')
+        return await m.reply('\n'.join(lines))
+
 async def send_quote(m:Message,bot:Bot,req):
     started=time.monotonic()
     try:
@@ -1921,7 +1948,12 @@ async def send_quote(m:Message,bot:Bot,req):
         latency.append(time.monotonic()-started)
         if len(latency)>200: del latency[:-200]
     except Exception as e:
-        logging.warning('Quote failed: %s',type(e).__name__)
+        logging.warning('Quote card failed %s/%s: %s',req.base,req.target or default_target(req.base),type(e).__name__)
+        try:
+            await send_quote_text_fallback(m,req)
+            return
+        except Exception as fallback:
+            logging.warning('Quote text failed %s/%s: %s',req.base,req.target or default_target(req.base),type(fallback).__name__)
         if req.base==STARS_CODE or req.target==STARS_CODE:
             await send_stars(m)
         else:
