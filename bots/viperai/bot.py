@@ -194,24 +194,19 @@ def product_fields(db, product, prefix="", separator=" › ", details=False):
 
 
 def plain_fallback(payload):
-    # A rejected premium icon should not remove the price distinction.
-    entities = payload.get("entities", [])
-    ordinary = [e for e in entities if e["type"] != "custom_emoji"]
-    has_custom_button = any(
-        b.get("icon_custom_emoji_id")
-        for row in payload.get("reply_markup", {}).get("inline_keyboard", [])
-        for b in row
-    )
-    if ordinary and (len(ordinary) != len(entities) or has_custom_button):
-        payload["entities"] = ordinary
-        changed = True
-    else:
-        changed = bool(payload.pop("entities", None))
+    # Retry a rejected keyboard icon without losing product emoji in the body.
+    removed = False
     for row in payload.get("reply_markup", {}).get("inline_keyboard", []):
         for btn in row:
             if btn.pop("icon_custom_emoji_id", None):
-                changed = True
-    return changed
+                removed = True
+    if removed:
+        return True
+    entities = payload.pop("entities", [])
+    ordinary = [e for e in entities if e["type"] != "custom_emoji"]
+    if ordinary and len(ordinary) < len(entities):
+        payload["entities"] = ordinary
+    return bool(entities)
 
 
 # Keep Telegram entity offsets when a translated caption is joined to dynamic text.
@@ -445,15 +440,21 @@ def alert_caption(template, product, cents, old, stock, rate, en):
     return body
 
 
-def product_alerts(s, p, old, send):
+def low_stock_caption(s, product, remaining, ui):
+    heading, icons = product_fields(s, product, separator=" — ")
+    return ui("stock_warning", product=Caption(heading, icons), stock=str(remaining))
+
+
+def product_alerts(s, p, old, send, preview_uid=None):
     pid = p["id"]
     stock = s.available(pid)
     rate = int(s.setting("toman", os.getenv("TOMAN_RATE") or "0"))
     heading, icons = product_fields(s, p, separator=" — ")
-    for row in s.run(
+    recipients = [(preview_uid,)] if preview_uid is not None else s.run(
         "select uid from watch where pid=? union select uid from members where news=1",
         pid,
-    ):
+    )
+    for row in recipients:
         uid = row[0]
         if s.setting(f"blocked:{uid}") == "1":
             continue
@@ -1623,7 +1624,7 @@ def scheduled(s, now, notify):
             s.save("backup-at", str(now + 86400))
             s.save("lastbackup", name)
     if owner and s.setting("flag:stock", "1") == "1":
-        for p in s.run("select id,name from product where active=1").fetchall():
+        for p in s.run("select id,name,category from product where active=1").fetchall():
             pid = str(p[0])
             low = int(s.setting("low:" + pid, "3"))
             remaining = s.available(pid)
@@ -1632,7 +1633,11 @@ def scheduled(s, now, notify):
             if state != s.setting(key):
                 s.save(key, state)
                 if state:
-                    notify(owner, f"📦 {p[1]} · موجودی {remaining}", "manage:" + pid)
+                    notify(
+                        owner,
+                        low_stock_caption(s, p, remaining, for_user(s, owner)),
+                        "manage:" + pid,
+                    )
     s.run("delete from abandoned where stamp<?", now - 86400)
     if s.setting("flag:maintenance") == "1":
         return
@@ -3421,9 +3426,19 @@ class Bot:
                     f"فروش موفق {n} · {money(rev)}\nهزینه ثبت‌شده {money(cost)}\nسود ناخالص برآوردی {money(rev-cost)}\nکاربران {s.one('select count(*) from users')[0]}\nموجودی آزاد {s.one('select count(*) from stock where oid is null')[0]}",
                     [[panel]],
                 )
+            if key == "stockpreview":
+                product = s.one("select * from product where id=?", arg)
+                if not product:
+                    raise ValueError
+                send("پیش‌نمایش خصوصی اعلان مشتری و هشدار مدیر", [])
+                product_alerts(s, product, 0, send, preview_uid=uid)
+                return send(
+                    low_stock_caption(s, product, s.available(arg), ui),
+                    [[button(ui("stock_manage"), "manage:" + arg)]],
+                )
             if key == "alertsettings":
                 return send(
-                    "🔔 اعلان‌های محصول\nبرای دنبال‌کننده‌های محصول و اعضای خبرنامه ارسال می‌شود. برای آیکون پرمیوم، ایموجی دلخواه را از تلگرام بفرستید.",
+                    "🔔 اعلان‌های محصول\nموجودی و تخفیف برای دنبال‌کننده‌ها و اعضای خبرنامه است. هشدار کمبود فقط برای مدیر است. برای آیکون پرمیوم، ایموجی دلخواه را از تلگرام بفرستید.",
                     [
                         [
                             button(
@@ -3432,7 +3447,7 @@ class Bot:
                             )
                             for lang in ("fa", "en")
                         ]
-                        for item in ("available", "drop", "alertbuy")
+                        for item in ("available", "drop", "alertbuy", "stock_warning", "stock_manage")
                     ]
                     + [[button(ui("b_admin_10c14"), "toman")], [panel]],
                 )
@@ -3597,6 +3612,7 @@ class Bot:
                         [button(ui("choose_delivery"), "methods:" + arg)],
                         [button(ui("numeric_stock"), "number:" + arg)],
                         [button(ui("policy"), "policy:" + arg)],
+                        [button(ui("stock_preview"), "stockpreview:" + arg)],
                         [
                             button(
                                 (
@@ -4031,11 +4047,12 @@ def maintenance(s):
     s.save("maintenance", str(now))
 
     def notify(uid, text, action):
+        label = "stock_manage" if action.startswith("manage:") else "noticebtn"
         payload = dict(
             chat_id=uid,
             text=text,
             reply_markup={
-                "inline_keyboard": [[button(for_user(s, uid)("noticebtn"), action)]]
+                "inline_keyboard": [[button(for_user(s, uid)(label), action)]]
             },
         )
         if getattr(text, "icons", None):
