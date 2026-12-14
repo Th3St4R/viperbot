@@ -51,6 +51,9 @@ choose(){
     4) svc=viper-store; folder=viperai; admin=ADMIN_ID; token=BOT_TOKEN;;
     *) return 1;;
   esac
+  local -a titles=('' 'Cloud Manager' 'Viper Exchange' 'Viper AI' 'Viper AI Store')
+  bot_title="${titles[$1]}"
+  hub="/srv/viperbot/${svc#viper-}/${instance:-_default}"
   base_id="$1"; instance_name="$instance"
   if [[ -n "$instance" ]]; then svc+="--$instance"; fi
   root=/opt/$svc; conf=/etc/$svc/bot.env; state=/var/lib/$svc
@@ -106,6 +109,114 @@ for port in range(8766,9766):
 sys.exit('No available Mini App port')
 PY
 }
+# Stable service IDs stay independent of editable display names.
+bot_present(){
+  [[ -e "$root" || -e "${conf%/*}" || -e "$state" || -e "$unit" ]]
+}
+display_name(){
+  local label=''
+  if [[ -f "${conf%/*}/display-name" ]]; then
+    IFS= read -r label < "${conf%/*}/display-name" || label=''
+  fi
+  if [[ -n "$label" && "$label" != *[[:cntrl:]]* ]]; then
+    printf '%s' "$label"
+  else
+    printf '%s' "${instance_name:-$bot_title}"
+  fi
+}
+save_name(){
+  local tmp
+  [[ -d "${conf%/*}" && ! -L "${conf%/*}" ]] || return 1
+  tmp=$(mktemp "${conf%/*}/.name-XXXXXX") || return 1
+  if ! printf '%s\n' "$1" > "$tmp" || ! mv -fT "$tmp" "${conf%/*}/display-name"; then
+    rm -f "$tmp"; return 1
+  fi
+}
+# The hub is private to root. Never replace a foreign directory or shortcut.
+link_hub() (
+  local dir pair path target
+  umask 077
+  for dir in /srv/viperbot "${hub%/*}" "$hub" "$hub/exports"; do
+    if [[ ! -e "$dir" ]]; then mkdir -m 700 -- "$dir" || return 1; fi
+    [[ -d "$dir" && ! -L "$dir" && $(stat -c '%u:%a' "$dir") == "$EUID:700" ]] || return 1
+  done
+  for pair in "app:$root" "config:${conf%/*}" "data:$state" "service:$unit" "backups:/var/backups/viperbot/$svc"; do
+    path="$hub/${pair%%:*}"; target=${pair#*:}
+    if [[ -L "$path" ]]; then
+      [[ $(readlink "$path") == "$target" ]] || return 1
+    else
+      ln -sT -- "$target" "$path" || return 1
+    fi
+  done
+)
+index_bots() (
+  local id name
+  for id in 1 2 3 4; do
+    while IFS= read -r name; do
+      choose "$id" "$name"
+      if bot_present; then link_hub || echo "Check private folder: $hub" >&2; fi
+    done < <(printf '\n'; instance_names "$id")
+  done
+)
+# Work in a subshell so returning never redirects stop/update to a sibling.
+create_bot() (
+  local id="$1" name label slug current count=0 running=0
+  local -a labels=()
+  while IFS= read -r name; do
+    choose "$id" "$name"
+    bot_present || continue
+    current=$(display_name)
+    labels+=("$current")
+    count=$((count+1))
+    if [[ $(status_line) == active ]]; then running=$((running+1)); fi
+    printf '  %s  [%s]\n' "$current" "$svc"
+  done < <(printf '\n'; instance_names "$id")
+  choose "$id"
+  label="$bot_title"
+  if ((count)); then
+    printf '  %s - %s running, %s existing. Use a separate bot token.\n' "$bot_title" "$running" "$count"
+    read -r -p '  Name for the new bot (e.g. shop2, blank cancels) > ' label <&3 || return 0
+    [[ -n "$label" ]] || return 0
+    valid_label "$label" || return 1
+    for current in "${labels[@]}"; do
+      [[ "${current,,}" != "${label,,}" ]] || { echo 'Name already in use.'; return 1; }
+    done
+    slug=${label,,}
+    if ! valid_instance "$slug"; then
+      slug=$(printf '%s' "$label" | sha256sum) || return 1
+      slug="bot-${slug:0:12}"
+    fi
+    choose "$id" "$slug" || return 1
+    if bot_present; then echo 'Service ID already exists. Choose another name.'; return 1; fi
+  fi
+  printf '  Installing %s - %s\n' "$label" "$svc"
+  install_bot || { echo 'Install failed. Inspect output.'; return 1; }
+  if [[ "$label" != "${instance_name:-$bot_title}" ]]; then
+    save_name "$label" || echo 'Installed, but display name could not be saved. Use R to retry.'
+  fi
+  if link_hub; then echo "Files: $hub"; else echo "Check folder permissions: $hub"; fi
+)
+valid_label(){
+  [[ -n "$1" && ${#1} -le 48 && "$1" != *[[:cntrl:]]* && "$1" != */* && "$1" != *\\* && "$1" != . && "$1" != .. ]] ||
+    { echo 'Use 1-48 characters without path separators or control characters.'; return 1; }
+}
+rename_bot() (
+  local label id=$base_id selected=$svc instance_name_saved=$instance_name name other duplicate=0
+  read -r -p '  New display name (blank cancels) > ' label <&3 || return 0
+  [[ -n "$label" ]] || return 0
+  valid_label "$label" || return 1
+  while IFS= read -r name; do
+    choose "$id" "$name"
+    if [[ "$svc" != "$selected" ]] && bot_present; then
+      other=$(display_name)
+      [[ "${other,,}" != "${label,,}" ]] || duplicate=1
+    fi
+  done < <(printf '\n'; instance_names "$id")
+  if ((duplicate)); then echo 'Name already in use.'; return 1; fi
+  choose "$id" "$instance_name_saved"
+  save_name "$label" || { echo 'Could not save name.'; return 1; }
+  echo "Display name saved. Service and paths unchanged: $svc"
+)
 # END INSTANCE HELPERS
 cloud_idle(){
   [[ "$folder" == cloud-manager ]] || return 0
@@ -152,13 +263,15 @@ install_bot(){
   VIPER_INSTANCE="$instance_name" VIPER_MINIAPP_PORT="$port" bash "$TMP/repo/bots/$folder/install.sh" <&3
 }
 backup_bot(){
-  local archive
-  install -d -m 700 "/var/backups/viperbot/$svc" || return 1
-  archive=$(mktemp "/var/backups/viperbot/$svc/backup-XXXXXXXX.tar.gz") || return 1
+  local archive dest="/var/backups/viperbot/$svc"
+  if [[ ${1:-} == export ]] && link_hub; then dest="$hub/exports"; fi
+  install -d -m 700 "$dest" || return 1
+  archive=$(mktemp "$dest/$svc-$(date -u +%Y%m%d-%H%M%S)-XXXXXXXX.tar.gz") || return 1
   local -a paths=()
   [[ ! -d "/etc/$svc" ]] || paths+=("etc/$svc")
   [[ ! -d "$state" ]] || paths+=("var/lib/$svc")
   [[ ${#paths[@]} -gt 0 ]] || { rm -f "$archive"; return 1; }
+  if [[ ${1:-} == export && -f "$unit" ]]; then paths+=("etc/systemd/system/$svc.service"); fi
   tar -czf "$archive" -C / "${paths[@]}" || { rm -f "$archive"; return 1; }
   chmod 600 "$archive" || return 1
   echo "Backup: $archive (contains private settings; never share)"
@@ -468,11 +581,14 @@ render_main_menu(){
 render_bot_menu(){
   local raw
   raw=$(status_line)
-  ui_header "$svc" "Service management"
+  ui_header "$(display_name)" "Service management - $svc"
+  printf '  Files: %s\n' "$hub"
   printf '  Status: %s\n' "$(ui_state "$raw")"
   ui_section '01 - INSTALL & UPDATE'
-  ui_item 1 'Install - restore'
+  if installed; then ui_item 1 'Install another bot'; else ui_item 1 'Install - restore'; fi
   ui_item 2 'Update bot'
+  ui_item N 'New instance of this bot'
+  ui_item R 'Rename this bot locally'
   ui_section '02 - SERVICE'
   ui_item 3 'Start + enable auto-start'
   ui_item 4 'Stop'
@@ -481,7 +597,7 @@ render_bot_menu(){
   ui_item 7 'Recent logs'
   ui_section '03 - SETTINGS & MAINTENANCE'
   ui_item 8 'Change configuration'
-  ui_item 9 'Backup data + configuration'
+  ui_item 9 'Export backup for migration'
   ui_item 10 'Uninstall (keep data)'
   ui_item 11 'Repair - recover service'
   if [[ "$folder" == ai ]]; then ui_item 12 'AI providers - API keys'; fi
@@ -497,7 +613,7 @@ show_overview(){
   for entry in "${entries[@]}"; do
     id=${entry%%:*}; name=''; [[ "$entry" != *:* ]] || name=${entry#*:}
     choose "$id" "$name"; raw=$(status_line)
-    ui_section "$svc"; printf '  Status: %s\n' "$(ui_state "$raw")"
+    ui_section "$(display_name) - $svc"; printf '  Status: %s\n' "$(ui_state "$raw")"
     if installed; then
       enabled=$(systemctl is-enabled "$svc" 2>/dev/null || true)
       pid=$(systemctl show "$svc" --property=MainPID --value 2>/dev/null || true)
@@ -505,6 +621,7 @@ show_overview(){
       if [[ "$memory" =~ ^[0-9]+$ && "${#memory}" -lt 19 ]]; then memory="$((memory/1024/1024)) MiB"; else memory='n/a'; fi
       printf '  Auto-start: %-14s PID: %-8s RAM: %s\n' "${enabled:-unknown}" "${pid:-n/a}" "$memory"
     fi
+    printf '  Files: %s\n' "$hub"
     printf '  Data: %s\n' "$state"
     if [[ -f "$conf" ]]; then printf '  Configuration: present (secrets hidden)\n'; else printf '  Configuration: not found\n'; fi
   done
@@ -541,12 +658,13 @@ instances_menu(){
     entries=()
     for type in 1 2 3 4; do
       while IFS= read -r name; do
-        [[ -n "$name" ]] || continue
-        choose "$type" "$name"; entries+=("$type:$name")
-        ui_bot_row "${#entries[@]}" "$svc" "$(status_line)"
-      done < <(instance_names "$type")
+        choose "$type" "$name"
+        bot_present || continue
+        entries+=("$type:$name")
+        ui_bot_row "${#entries[@]}" "$(display_name) [$svc]" "$(status_line)"
+      done < <(printf '\n'; instance_names "$type")
     done
-    if [[ "${#entries[@]}" == 0 ]]; then printf '  No additional instances yet.\n'; fi
+    if [[ "${#entries[@]}" == 0 ]]; then printf '  No bots yet.\n'; fi
     ui_item N 'New bot instance'
     ui_item 0 'Back'
     read -r -p '  Select option > ' selection <&3 || return
@@ -556,13 +674,7 @@ instances_menu(){
         ui_item 1 'Cloud Manager'; ui_item 2 'Viper Exchange'; ui_item 3 'Viper AI'; ui_item 4 'Viper AI Store'
         read -r -p '  Bot type > ' type <&3 || continue
         [[ "$type" =~ ^(1|2|3|4)$ ]] || { echo 'Invalid type.'; pause_menu; continue; }
-        read -r -p '  Unique name (lowercase, e.g. shop) > ' name <&3 || continue
-        choose "$type" "$name" || { echo 'Invalid name (1-16 lowercase letters/digits/hyphens, starts with a letter, no trailing hyphen).'; pause_menu; continue; }
-        [[ -n "$name" ]] || { echo 'A name is required.'; pause_menu; continue; }
-        if [[ -e "$root" || -e "$conf" || -e "$state" || -e "$unit" || -e "$disabled" || -d "/etc/$svc" ]]; then
-          echo 'Instance already exists. Select it from the list.'; pause_menu; continue
-        fi
-        install_bot || echo 'Install failed; inspect output. Existing instances were not modified.'
+        create_bot "$type" || true
         pause_menu;;
       *)
         if [[ "$selection" =~ ^[1-9][0-9]{0,5}$ ]] && ((selection<=${#entries[@]})); then
@@ -612,7 +724,14 @@ bot_menu(){
       echo 'Install - restore this bot first (option 1).'; pause_menu; continue
     fi
     case "$action" in
-      1) install_bot || echo 'Install failed; inspect output.'; pause_menu;;
+      1) if [[ -f "$disabled" ]] || { ! installed && bot_present; }; then
+           install_bot || echo 'Restore failed. Inspect output.'
+         else
+           create_bot "$base_id" || true
+         fi
+         pause_menu;;
+      n|N) create_bot "$base_id" || true; pause_menu;;
+      r|R) if installed; then rename_bot || true; else echo 'Install this bot first.'; fi; pause_menu;;
       2) update_bot || echo 'Update failed; inspect output.'; pause_menu;;
       3) systemctl enable --now "$svc" && echo 'Service started.' || echo 'Start failed.'; pause_menu;;
       4) cloud_idle && systemctl stop "$svc" && echo 'Service stopped.' || echo 'Stop failed or blocked.'; pause_menu;;
@@ -622,8 +741,8 @@ bot_menu(){
       8) edit_config || echo 'Configuration action failed.'; pause_menu;;
       9) if installed && cloud_idle; then
            was=0; systemctl is-active --quiet "$svc" && was=1 || true
-           if systemctl stop "$svc"; then backup_bot || echo 'Backup failed'; fi
-           [[ $was == 0 ]] || systemctl start "$svc" || true
+           if systemctl stop "$svc"; then backup_bot export || echo 'Backup failed'; else echo 'Could not stop service. Backup skipped.'; fi
+           [[ $was == 0 ]] || systemctl start "$svc" || echo "Restart failed. Check $svc."
          else echo 'Backup unavailable or blocked.'; fi; pause_menu;;
       10) uninstall_bot || echo 'Removal failed.'; pause_menu;;
       11) repair_bot || { echo 'Repair failed; check logs.'; pause_menu; };;
@@ -670,6 +789,7 @@ monitor_menu(){
     pause_menu
   done
 }
+index_bots
 ui_init
 while true; do
   render_main_menu
