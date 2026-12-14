@@ -305,7 +305,9 @@ class Store:
         self.set_method(pid, kind)
         delta = target - busy - free
         if delta > 0:
-            self.supply(pid, (secrets.token_hex(16) for _ in range(delta)), capacity=True)
+            self.supply(
+                pid, (secrets.token_hex(16) for _ in range(delta)), capacity=True
+            )
         elif delta < 0:
             self.run(
                 """delete from stock where id in (
@@ -1505,20 +1507,20 @@ UI_ITEMS.update(
         "delivered": ("orders", "b", "📦", "📦", "primary"),
         "returnhome": ("orders", "b", "🏠", "🏠", "primary"),
         "inspectbtn": ("admin", "b", "جزئیات", "Details", "primary"),
-        "alertbuy": ("alerts", "b", "🛍 خرید", "🛍 Buy", "primary"),
+        "alertbuy": ("alerts", "b", "🛒 خرید", "🛒 Buy", "primary"),
         "noticebtn": ("alerts", "b", "🛍", "🛍", "primary"),
         "available": (
             "alerts",
             "t",
-            "🔔 موجود شد!\n{product} · {price} · 📦 {stock}",
-            "🔔 Back in stock!\n{product} · {price} · 📦 {stock}",
+            "😎 موجود شد!\n\n{product}\n💵 {price}",
+            "😎 Back in stock!\n\n{product}\n💵 {price}",
             "",
         ),
         "drop": (
             "alerts",
             "t",
-            "🏷 کاهش قیمت! {old} → {price} (−{percent})\n{product} · 📦 {stock}",
-            "🏷 Price drop! {old} → {price} (−{percent})\n{product} · 📦 {stock}",
+            "🏷️ کاهش قیمت!\n\n{product}\n💵 {old} ← {price} ({percent} ارزان‌تر)",
+            "🏷️ Price drop!\n\n{product}\n💵 {old} → {price} ({percent} off)",
             "",
         ),
         "historytitle": ("wallet", "t", "💳 گردش حساب", "💳 Transactions", ""),
@@ -1593,7 +1595,13 @@ UI_ITEMS.update(
             "Pending activations",
             "primary",
         ),
-        "numeric_stock": ("stock", "b", "🔢 تنظیم موجودی عددی", "Set numeric stock", "primary"),
+        "numeric_stock": (
+            "stock",
+            "b",
+            "🔢 تنظیم موجودی عددی",
+            "Set numeric stock",
+            "primary",
+        ),
         "add_capacity": ("stock", "b", "افزودن ظرفیت", "Add capacity", "primary"),
         "choose_delivery": (
             "stock",
@@ -1673,3 +1681,288 @@ UI_ITEMS.update(
         ),
     }
 )
+
+
+UI_TITLES["alertbuy"] = "دکمه خرید زیر اعلان‌ها"
+UI_ITEMS.update(
+    {
+        "alert_edit": (
+            "admin",
+            "b",
+            "🔔 متن و دکمه اعلان‌ها",
+            "🔔 Product alerts",
+            "primary",
+        ),
+        "category_edit": (
+            "stock",
+            "b",
+            "✏️ عنوان و ایموجی دسته",
+            "Edit category button",
+            "primary",
+        ),
+        "subs_btn": ("orders", "b", "📅 اشتراک‌های من", "My subscriptions", "primary"),
+        "mute_on": (
+            "wallet",
+            "b",
+            "🔔 یادآوری خرید و تمدید",
+            "🔔 Purchase reminders",
+            "primary",
+        ),
+        "mute_off": (
+            "wallet",
+            "b",
+            "🔕 یادآوری خرید و تمدید",
+            "🔕 Purchase reminders",
+            "primary",
+        ),
+        "quantity_btn": ("pay", "b", "{qty}", "{qty}", "primary"),
+    }
+)
+
+UI_ITEMS.update(
+    {
+        "older_btn": ("nav", "b", "قدیمی\u200cتر", "Older", "primary"),
+        "newer_btn": ("nav", "b", "جدیدتر", "Newer", "primary"),
+        "active_btn": ("help", "b", "فعال", "Open", "primary"),
+        "closed_btn": ("help", "b", "بسته\u200cشده", "Closed", "primary"),
+        "switch_maintenance": ("tools", "b", "حالت تعمیرات", "حالت تعمیرات", "primary"),
+        "switch_backup": (
+            "tools",
+            "b",
+            "بکاپ خودکار روزانه",
+            "بکاپ خودکار روزانه",
+            "primary",
+        ),
+        "switch_renew": ("tools", "b", "یادآوری تمدید", "یادآوری تمدید", "primary"),
+        "switch_cart": (
+            "tools",
+            "b",
+            "یادآوری خرید نیمه\u200cکاره",
+            "یادآوری خرید نیمه\u200cکاره",
+            "primary",
+        ),
+        "switch_stock": (
+            "tools",
+            "b",
+            "هشدار کمبود موجودی",
+            "هشدار کمبود موجودی",
+            "primary",
+        ),
+        "switch_spam": ("tools", "b", "کنترل اسپم", "کنترل اسپم", "primary"),
+        "ctrl_0b6e2c1": ("tools", "b", "بازگشت", "بازگشت", "primary"),
+        "ctrl_67acf55": ("tools", "b", "انصراف", "انصراف", "primary"),
+        "ctrl_c0b231c": ("tools", "b", "✏️ ویرایش", "✏️ ویرایش", "primary"),
+        "ctrl_15825b2": ("tools", "b", "🎨 رنگ", "🎨 رنگ", "primary"),
+        "ctrl_94af4ff": (
+            "tools",
+            "b",
+            "جایگزینی بخشی از متن",
+            "جایگزینی بخشی از متن",
+            "primary",
+        ),
+        "ctrl_9701a1e": ("tools", "b", "فقط ایموجی", "فقط ایموجی", "primary"),
+        "ctrl_fb394cd": ("tools", "b", "📊 گزارش و سود", "📊 گزارش و سود", "primary"),
+        "ctrl_eacdc4a": (
+            "tools",
+            "b",
+            "🧑\u200d💻 مدیران",
+            "🧑\u200d💻 مدیران",
+            "primary",
+        ),
+        "ctrl_47ae524": (
+            "tools",
+            "b",
+            "🚫 محدودیت کاربران",
+            "🚫 محدودیت کاربران",
+            "primary",
+        ),
+        "ctrl_57cfa87": (
+            "tools",
+            "b",
+            "📋 فعالیت مدیران",
+            "📋 فعالیت مدیران",
+            "primary",
+        ),
+        "ctrl_d24d2f1": (
+            "tools",
+            "b",
+            "پاسخ\u200cهای آماده",
+            "پاسخ\u200cهای آماده",
+            "primary",
+        ),
+        "ctrl_d054208": ("tools", "b", "لغو احراز کارت", "لغو احراز کارت", "primary"),
+        "ctrl_6dd407c": ("tools", "b", "فارسی", "فارسی", "primary"),
+        "ctrl_9e41828": ("tools", "b", "English", "English", "primary"),
+        "ctrl_3607686": (
+            "tools",
+            "b",
+            "📁 دسته\u200cها و محصولات",
+            "📁 دسته\u200cها و محصولات",
+            "primary",
+        ),
+        "ctrl_aaea70f": ("tools", "b", "ذخیره", "ذخیره", "success"),
+        "ctrl_e11747e": ("tools", "b", "بازنشانی", "بازنشانی", "danger"),
+        "ctrl_f39afa3": ("tools", "b", "مشاهده", "مشاهده", "primary"),
+        "ctrl_cce0eb0": ("tools", "b", "صندوق", "صندوق", "primary"),
+        "ctrl_da352e6": ("tools", "b", "پاسخ", "پاسخ", "primary"),
+        "ctrl_bd4cd5a": ("tools", "b", "امروز", "امروز", "primary"),
+        "ctrl_b57c3c1": ("tools", "b", "۷ روز", "۷ روز", "primary"),
+        "ctrl_1668b30": ("tools", "b", "۳۰ روز", "۳۰ روز", "primary"),
+        "ctrl_c64876e": ("tools", "b", "مسدود", "مسدود", "primary"),
+        "ctrl_f8f7894": ("tools", "b", "رفع مسدودی", "رفع مسدودی", "primary"),
+        "ctrl_329252f": ("tools", "b", "تأیید", "تأیید", "danger"),
+        "ctrl_3345761": ("tools", "b", "مدت اشتراک", "مدت اشتراک", "primary"),
+        "ctrl_fc280ae": ("tools", "b", "مدت گارانتی", "مدت گارانتی", "primary"),
+        "ctrl_15f3e94": ("tools", "b", "حد هشدار", "حد هشدار", "primary"),
+        "ctrl_c652189": ("tools", "b", "هزینه خرید", "هزینه خرید", "primary"),
+        "ctrl_92ffc26": ("tools", "b", "کپی محصول", "کپی محصول", "primary"),
+        "ctrl_21ae4b5": ("tools", "b", "پشتیبان", "پشتیبان", "primary"),
+        "ctrl_0412236": ("tools", "b", "تحلیلگر", "تحلیلگر", "primary"),
+        "ctrl_e2fbb8c": ("tools", "b", "هر دو", "هر دو", "primary"),
+        "ctrl_97c11cf": ("tools", "b", "قدیمی\u200cتر", "قدیمی\u200cتر", "primary"),
+        "ctrl_aec088a": ("tools", "b", "ویرایش محصول", "ویرایش محصول", "primary"),
+        "ctrl_1b58d39": ("tools", "b", "لغو", "لغو", "primary"),
+        "ctrl_cd85219": ("tools", "b", "🎫 پشتیبانی", "🎫 پشتیبانی", "primary"),
+        "ctrl_ee1baec": ("tools", "b", "📊 گزارش", "📊 گزارش", "primary"),
+        "ctrl_01ef1fe": ("tools", "b", "افزودن به ابتدا", "افزودن به ابتدا", "primary"),
+        "ctrl_dff7bdb": ("tools", "b", "حذف", "حذف", "danger"),
+        "ctrl_2431af8": ("tools", "b", "ارسال", "ارسال", "primary"),
+        "ctrl_5b60855": ("tools", "b", "بررسی و انجام", "بررسی و انجام", "primary"),
+        "ctrl_d49ff50": ("tools", "b", "بررسی عکس کارت", "بررسی عکس کارت", "primary"),
+        "ctrl_38ab683": ("tools", "b", "تأیید و ارسال", "تأیید و ارسال", "success"),
+        "ctrl_83b8a0d": (
+            "tools",
+            "b",
+            "صف فعال\u200cسازی",
+            "صف فعال\u200cسازی",
+            "primary",
+        ),
+        "ctrl_e0f6222": (
+            "tools",
+            "b",
+            "🎨 شخصی\u200cسازی متن و دکمه\u200cها",
+            "🎨 شخصی\u200cسازی متن و دکمه\u200cها",
+            "success",
+        ),
+        "ctrl_ee7c1fb": ("tools", "b", "افزودن", "افزودن", "primary"),
+        "ctrl_b36f12b": (
+            "tools",
+            "b",
+            "ثبت به عنوان یک کد",
+            "ثبت به عنوان یک کد",
+            "primary",
+        ),
+        "ctrl_b5ba8db": (
+            "tools",
+            "b",
+            "رنگ دسته\u200cها و محصولات",
+            "رنگ دسته\u200cها و محصولات",
+            "primary",
+        ),
+        "ctrl_da3e068": (
+            "tools",
+            "b",
+            "انجام و ارسال نتیجه",
+            "انجام و ارسال نتیجه",
+            "success",
+        ),
+    }
+)
+UI_ITEMS.update(
+    {
+        "order_button": ("orders", "b", "📦 #{id}", "📦 #{id}", "primary"),
+        "case_button": ("help", "b", "🎫 #{id}", "🎫 #{id}", "primary"),
+        "case_open_btn": (
+            "help",
+            "b",
+            "⏳ #{id} · {title}",
+            "⏳ #{id} · {title}",
+            "primary",
+        ),
+        "case_answered_btn": (
+            "help",
+            "b",
+            "💬 #{id} · {title}",
+            "💬 #{id} · {title}",
+            "primary",
+        ),
+        "case_closed_btn": (
+            "help",
+            "b",
+            "🔒 #{id} · {title}",
+            "🔒 #{id} · {title}",
+            "primary",
+        ),
+        "remove_staff": (
+            "tools",
+            "b",
+            "حذف {uid} · {title}",
+            "حذف {uid} · {title}",
+            "danger",
+        ),
+        "kyc_button": ("bank", "b", "احراز {uid}", "احراز {uid}", "primary"),
+        "receipt_button": ("bank", "b", "رسید {id}", "رسید {id}", "primary"),
+        "order_row": (
+            "orders",
+            "b",
+            "#{id} · {title} · {status}",
+            "#{id} · {title} · {status}",
+            "primary",
+        ),
+        "subscription_row": (
+            "orders",
+            "b",
+            "{status} · {title} · #{id}",
+            "{status} · {title} · #{id}",
+            "primary",
+        ),
+        "pending_btn": ("admin", "b", "#{id} · {title}", "#{id} · {title}", "primary"),
+        "template_reply": ("help", "b", "{title}", "{title}", "primary"),
+        "template_row": ("help", "b", "#{id} · {title}", "#{id} · {title}", "primary"),
+        "section_main": ("tools", "b", "خانه و زبان", "خانه و زبان", "primary"),
+        "section_shop": ("tools", "b", "فروشگاه و جستجو", "فروشگاه و جستجو", "primary"),
+        "section_pay": ("tools", "b", "خرید و پرداخت", "خرید و پرداخت", "primary"),
+        "section_wallet": (
+            "tools",
+            "b",
+            "کیف پول و پروفایل",
+            "کیف پول و پروفایل",
+            "primary",
+        ),
+        "section_orders": ("tools", "b", "سفارش و تحویل", "سفارش و تحویل", "primary"),
+        "section_help": ("tools", "b", "پشتیبانی", "پشتیبانی", "primary"),
+        "section_alerts": ("tools", "b", "اعلان\u200cها", "اعلان\u200cها", "primary"),
+        "section_bank": ("tools", "b", "بررسی پرداخت", "بررسی پرداخت", "primary"),
+        "section_admin": ("tools", "b", "پنل مدیریت", "پنل مدیریت", "primary"),
+        "section_stock": ("tools", "b", "مدیریت محصول", "مدیریت محصول", "primary"),
+        "section_nav": (
+            "tools",
+            "b",
+            "مسیریابی و خطاها",
+            "مسیریابی و خطاها",
+            "primary",
+        ),
+        "section_tools": (
+            "tools",
+            "b",
+            "دکمه\u200cهای مدیریت و ویرایش",
+            "دکمه\u200cهای مدیریت و ویرایش",
+            "primary",
+        ),
+    }
+)
+
+for _code, _label in {
+    "primary": "🔵 آبی",
+    "success": "🟢 سبز",
+    "danger": "🔴 قرمز",
+    "default": "پیش‌فرض تلگرام",
+    "reset": "بازنشانی",
+}.items():
+    UI_ITEMS["palette_" + _code] = (
+        "tools",
+        "b",
+        _label,
+        _label,
+        _code if _code != "reset" else "default",
+    )
