@@ -1346,3 +1346,57 @@ class FinancialCardColorTests(unittest.TestCase):
         im=Image.open(BytesIO(render('USDT','IRT',q,History()))).convert('RGB')
         check(im,(680,657),HIGH_STYLE)
         check(im,(936,657),LOW_STYLE)
+
+
+class RollingDayCardTests(unittest.IsolatedAsyncioTestCase):
+    def test_strict_window_and_range(self):
+        from engine import Quote, History, candle_rows, recent_history, card_range_24h
+        now=1800000000
+        rows=[(now-48*3600,206698,270000,206698,269000),
+              (now-3600,290000,295000,289000,293000),
+              (now-1800,293000,296000,292000,294000),
+              (now+900,100000,100000,100000,100000)]
+        bars=candle_rows(rows)
+        h=recent_history(History(bars,'15m','Nobitex','available'),now)
+        self.assertEqual(len(h.candles),2)
+        self.assertEqual(min(c.low for c in h.candles),Decimal(289000))
+        self.assertFalse(recent_history(History(bars,'1D','TGJU','daily'),now))
+        q=Quote(Decimal(294000),'Nobitex',now,-.34,Decimal(300000),Decimal(288000),'24h')
+        self.assertEqual(card_range_24h(q,h),q)
+        q2=Quote(Decimal(294000),'TGJU',now,None,Decimal(308499),Decimal(206698),'market session')
+        self.assertIsNone(card_range_24h(q2,h).low)
+
+    async def test_no_daily_fallback_for_default_card_mode(self):
+        from unittest.mock import AsyncMock
+        from engine import History,Quote
+        import time
+        m=Market()
+        try:
+            q=Quote(Decimal(294000),'Nobitex',time.time(),None,None,None,'24h')
+            m.nob_history=AsyncMock(return_value=History())
+            m.iran_daily=AsyncMock(side_effect=AssertionError('daily fallback forbidden'))
+            self.assertFalse(await m.chart('USDT','IRT',q,interval='24H'))
+            self.assertEqual([x.args[-1] for x in m.nob_history.await_args_list],['15','60'])
+            m.iran_daily.assert_not_awaited()
+            self.assertFalse(await m.chart('TRY','IRT',interval='24H'))
+            m.iran_daily.assert_not_awaited()
+        finally:await m.close()
+
+    async def test_card_rejects_daily_history_even_if_provider_returns_it(self):
+        import time
+        from unittest.mock import AsyncMock,patch
+        from engine import Quote,History,candle_rows
+        from assets.market_plus import FastMarket
+        now=time.time()
+        q=Quote(Decimal(293800),'Nobitex',now,-.34,Decimal(299000),Decimal(290000),'24h')
+        h=History(candle_rows([(now-3*86400,206698,270000,206698,269000),(now-86400,269000,295000,268000,293000)]),'1D','TGJU','daily')
+        m=Market();f=FastMarket(m,lambda:'Viper','/tmp/no-art')
+        try:
+            m.cached_rate=AsyncMock(return_value=q)
+            m.chart=AsyncMock(return_value=h)
+            with patch('assets.market_plus.render',return_value=b'card') as render:
+                _,out,_,_=await f.get(Request(Decimal(1),'USDT','IRT'))
+                self.assertEqual(out.low,Decimal(290000))
+                self.assertFalse(render.call_args.args[3])
+                self.assertEqual(m.chart.call_args.kwargs['interval'],'24H')
+        finally:await f.close();await m.close()
