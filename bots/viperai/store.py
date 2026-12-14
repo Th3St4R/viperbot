@@ -1966,3 +1966,17 @@ for _code, _label in {
         _label,
         _code if _code != "reset" else "default",
     )
+
+UI_TITLES.update({
+    "stock_warning": "هشدار کمبود مدیر",
+    "stock_manage": "دکمه مدیریت موجودی",
+})
+UI_ITEMS.update({
+    "stock_warning": (
+        "alerts", "t",
+        "📦 هشدار کمبود موجودی\n\n{product}\nموجودی قابل فروش · {stock}",
+        "📦 Low stock\n\n{product}\nAvailable · {stock}", "",
+    ),
+    "stock_manage": ("alerts", "b", "📦 مدیریت موجودی", "Manage stock", "primary"),
+    "stock_preview": ("stock", "b", "👁 پیش‌نمایش اعلان‌ها", "Preview alerts", "primary"),
+})

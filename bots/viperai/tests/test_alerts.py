@@ -126,3 +126,43 @@ class Alerts(unittest.TestCase):
         self.assertFalse(self.customer(jobs, 3))
         self.act(1, "toggle:1")
         self.assertFalse(self.customer(self.act(1, "toggle:1")))
+
+    def test_scheduled_warning_preserves_product_emoji(self):
+        import json
+        from unittest.mock import patch
+
+        self.edit("category1", "🧠 هوش مصنوعی", "🧠")
+        self.edit("name1", "🤖 ChatGPT plus", "🤖")
+        self.edit("stock_warning", "📦 هشدار\n{product} · {stock}", "📦")
+        self.edit("stock_manage", "🚀 مدیریت", "🚀")
+        self.s.run("create table queue(method,payload)")
+        self.s.save("flag:backup","0")
+        with patch.dict(bot.os.environ, ADMIN_ID="1"):
+            bot.maintenance(self.s)
+            self.s.save("maintenance","0")
+            bot.maintenance(self.s)
+        jobs = self.s.run("select payload from queue").fetchall()
+        self.assertEqual(len(jobs),1)
+        payload = json.loads(self.s.box.decrypt(jobs[0][0]))
+        self.assertEqual(payload["chat_id"],1)
+        self.assertEqual(spans(payload,"custom_emoji"),["📦","🧠","🤖"])
+        self.assertIn("ChatGPT plus · 2", payload["text"])
+        btn = payload["reply_markup"]["inline_keyboard"][0][0]
+        self.assertEqual(btn["callback_data"],"manage:1")
+        self.assertEqual(btn["icon_custom_emoji_id"],"876543")
+        self.assertTrue(bot.plain_fallback(payload))
+        self.assertNotIn("icon_custom_emoji_id",btn)
+        self.assertEqual(spans(payload,"custom_emoji"),["📦","🧠","🤖"])
+
+    def test_private_stock_preview(self):
+        self.act(2, "watch:1")
+        self.act(3, "news")
+        self.edit("name1", "🤖 ChatGPT plus", "🤖")
+        jobs = self.act(1,pick(self.act(1,"manage:1"),"stockpreview:"))
+        self.assertEqual([p["chat_id"] for _,p in jobs],[1,1,1])
+        for _, payload in jobs[1:]:
+            self.assertEqual(spans(payload,"custom_emoji"),["🤖"])
+        self.assertEqual(pick(jobs,"p:"),"p:1")
+        self.assertEqual(pick(jobs,"manage:"),"manage:1")
+        self.assertNotIn("manage:1",str(self.act(2,"stockpreview:1")))
+        self.assertFalse(self.s.setting("warn:1"))
