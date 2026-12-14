@@ -42,6 +42,21 @@ def valid_email(value):
     )
 
 
+def valid_emails(value, qty):
+    lines = value.splitlines()
+    return (
+        len(value) <= 2000
+        and len(lines) == qty
+        and len(set(value.lower().splitlines())) == qty
+        and all(map(valid_email, lines))
+    )
+
+
+def valid_links(value, qty):
+    links = value.splitlines()
+    return len(links) == qty and len(set(links)) == qty and all(map(valid_link, links))
+
+
 def valid_link(value):
     from urllib.parse import urlsplit
 
@@ -108,6 +123,42 @@ class Store:
         CREATE INDEX IF NOT EXISTS category_parent ON categories(parent);
         CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT);
         """)
+        self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS cases(id INTEGER PRIMARY KEY REFERENCES tickets(id), subject TEXT, oid TEXT, state TEXT, updated INTEGER);
+        CREATE TABLE IF NOT EXISTS posts(id INTEGER PRIMARY KEY, tid INTEGER REFERENCES tickets(id), sender INTEGER, staff INTEGER, stamp INTEGER, content BLOB);
+        CREATE INDEX IF NOT EXISTS by_case ON posts(tid,id);
+        CREATE TABLE IF NOT EXISTS staff(uid INTEGER PRIMARY KEY,role TEXT);
+        CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,uid INTEGER,stamp INTEGER,event TEXT);
+        CREATE TABLE IF NOT EXISTS limits(uid INTEGER PRIMARY KEY,stamp INTEGER,n INTEGER);
+        CREATE TABLE IF NOT EXISTS terms(oid TEXT PRIMARY KEY REFERENCES orders(id),days INTEGER,warranty INTEGER,started INTEGER,three INTEGER DEFAULT 0,one INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS abandoned(uid INTEGER PRIMARY KEY,pid INTEGER,qty INTEGER,stamp INTEGER);
+        CREATE TABLE IF NOT EXISTS canned(id INTEGER PRIMARY KEY,body TEXT);
+        """)
+        if not self.setting("threads-v1"):
+            with self.db:
+                for r in self.run(
+                    "select * from tickets where id not in (select id from cases)"
+                ).fetchall():
+                    subject = (r["body"] or "").split("\n")[0][:80]
+                    self.run(
+                        "insert into cases values(?,?,null,?,0)",
+                        r["id"],
+                        subject,
+                        "answered" if r["reply"] else "open",
+                    )
+                    for staff, body in enumerate((r["body"], r["reply"])):
+                        if body:
+                            self.post(
+                                r["id"],
+                                0 if staff else r["uid"],
+                                staff,
+                                [body, "", ""],
+                                0,
+                            )
+                    self.run(
+                        "update tickets set body='',reply=null where id=?", r["id"]
+                    )
+                self.save("threads-v1", "1")
         self.payments()
         init(self)
         with self.db:
@@ -128,6 +179,22 @@ class Store:
                 self.category_id(row[0])
         if self.one("select 1 from stock limit 1"):
             self.box.decrypt(self.one("select secret from stock limit 1")[0])
+
+    def post(self, tid, uid, staff, data, now):
+        self.run(
+            "insert into posts(tid,sender,staff,stamp,content) values(?,?,?,?,?)",
+            tid,
+            uid,
+            int(staff),
+            now,
+            self.box.encrypt(json.dumps(data).encode()),
+        )
+        self.run(
+            "update cases set state=?,updated=? where id=?",
+            "answered" if staff else "open",
+            now,
+            tid,
+        )
 
     def category_id(self, path):
         parent = 0
@@ -169,12 +236,12 @@ class Store:
 
     def finish(self, oid, result):
         row = self.one(
-            "select f.*,o.uid from fulfillment f join orders o on o.id=f.oid where f.oid=? and o.status='paid' and f.state='waiting'",
+            "select f.*,o.uid,o.qty from fulfillment f join orders o on o.id=f.oid where f.oid=? and o.status='paid' and f.state='waiting'",
             oid,
         )
-        if not row or not result or len(result) > 1500:
+        if not row or not result or len(result) > 3500:
             raise ValueError
-        if row["kind"] == "self" and not valid_link(result):
+        if row["kind"] == "self" and not valid_links(result, row["qty"]):
             raise ValueError
         if not self.run(
             "update fulfillment set result=?,email=null,state='done' where oid=? and state='waiting'",
@@ -182,6 +249,7 @@ class Store:
             oid,
         ).rowcount:
             raise ValueError
+        self.run("update terms set started=? where oid=?", int(time.time()), oid)
         return row["uid"]
 
     def supply(self, pid, lines, capacity=False):
@@ -231,9 +299,9 @@ class Store:
 
     def reserve(self, uid, pid, qty, price, email=""):
         kind = self.method(pid)
-        if kind in MANUAL and qty != 1:
+        if kind in NEEDS_EMAIL and qty > 10:
             raise ValueError
-        if kind in NEEDS_EMAIL and not valid_email(email):
+        if kind in NEEDS_EMAIL and not valid_emails(email, qty):
             raise ValueError
         self.expire()
         p = self.one("select * from product where id=? and active=1", pid)
@@ -273,6 +341,11 @@ class Store:
             kind,
             self.box.encrypt(email.encode()) if kind in NEEDS_EMAIL else None,
         )
+        days, warranty = json.loads(self.setting("term:" + str(pid), "[0,0]"))
+        self.run(
+            "insert into terms(oid,days,warranty) values(?,?,?)", oid, days, warranty
+        )
+        self.run("delete from abandoned where uid=? and pid=?", uid, pid)
         return oid
 
     def settle(self, uid, oid, total, ref):
@@ -310,6 +383,12 @@ class Store:
                 "waiting" if f["kind"] in MANUAL else "done",
                 oid,
             )
+        if o["pid"]:
+            self.run("delete from abandoned where uid=? and pid=?", uid, o["pid"])
+            if not f or f["kind"] not in MANUAL:
+                self.run(
+                    "update terms set started=? where oid=?", int(time.time()), oid
+                )
         paid(self, o)
         return True
 
@@ -1003,15 +1082,15 @@ UI_ITEMS = {
     "t_support_vipersu_363ee": (
         "help",
         "t",
-        "🎧 بخش پشتیبانی · @vipersupp\nپیام خود را بنویسید یا انتخاب کنید.",
+        "❤️ بخش پشتیبانی",
         "🎧 Support · @vipersupp\nWrite a message or choose below.",
         "",
     ),
-    "t_subject_8d7e1": ("help", "t", "موضوع تیکت را بنویسید", "Subject", ""),
+    "t_subject_8d7e1": ("help", "t", "موضوع تیکت را بنویسید:", "Subject", ""),
     "t_message_never_s_3f8f1": (
         "help",
         "t",
-        "پیام خود را بنویسید. رمز یا کد ورود نفرستید.",
+        "پیام خود را بنویسید:\nعکس یا فایل هم پذیرفته می‌شود. رمز یا کد ورود نفرستید.",
         "Message. Never send passwords or login codes.",
         "",
     ),
@@ -1485,6 +1564,75 @@ UI_ITEMS.update(
             "b",
             "🚚 تغییر روش تحویل",
             "Change delivery method",
+            "primary",
+        ),
+    }
+)
+
+UI_ITEMS.update(
+    {
+        "unfinished": (
+            "alerts",
+            "t",
+            "🛍 خریدتان نیمه‌کاره ماند. قیمت و موجودی را دوباره بررسی کنید.",
+            "Your checkout was not completed. Check current availability and price.",
+            "",
+        ),
+        "renew3": (
+            "alerts",
+            "t",
+            "⏳ تا پایان اشتراک حداکثر ۳ روز مانده.",
+            "Your subscription ends within 3 days.",
+            "",
+        ),
+        "renew1": (
+            "alerts",
+            "t",
+            "⏰ اشتراک شما در ۲۴ ساعت آینده به پایان می‌رسد.",
+            "Your subscription expires within 24 hours.",
+            "",
+        ),
+        "ops": ("admin", "b", "⚙️ مدیریت پیشرفته", "Management", "primary"),
+        "policy": (
+            "stock",
+            "b",
+            "🛡 اشتراک، گارانتی و موجودی",
+            "Subscription, warranty and stock",
+            "primary",
+        ),
+    }
+)
+
+UI_ITEMS.update(
+    {
+        "case_received": (
+            "help",
+            "t",
+            "✅ گزارش شما ثبت شد (تیکت #{id}). به‌زودی بررسی می‌شود.",
+            "✅ Report received (ticket #{id}). We’ll review it shortly.",
+            "",
+        ),
+        "case_reply": (
+            "help",
+            "t",
+            "💬 پاسخ جدید برای تیکت #{id}:",
+            "💬 New reply for ticket #{id}:",
+            "",
+        ),
+        "close_ticket": ("help", "b", "بستن تیکت", "Close ticket", "danger"),
+        "reopen_ticket": ("help", "b", "بازگشایی", "Reopen", "primary"),
+        "claim_ticket": (
+            "orders",
+            "b",
+            "🛡 درخواست گارانتی",
+            "Warranty claim",
+            "primary",
+        ),
+        "repeat_subscription": (
+            "orders",
+            "b",
+            "🔄 خرید مجدد اشتراک",
+            "Buy subscription again",
             "primary",
         ),
     }
