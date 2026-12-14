@@ -291,6 +291,22 @@ class History:
     period: str=''
     def __bool__(self): return len(self.candles)>=2
 
+def recent_history(h,now=None):
+    """Only real intraday candles wholly within the trailing 24 hours."""
+    if not h:return History()
+    step={'1m':60,'5m':300,'15m':900,'30m':1800,'1H':3600,'4H':14400}.get(h.interval)
+    if step is None:return History()
+    now=time.time() if now is None else now
+    # CoinGecko OHLC timestamps are closing times; exchange candles open times.
+    closing=h.source=='CoinGecko'
+    bars=tuple(c for c in h.candles if
+        now-86400<=c.ts-(step if closing else 0)
+        and c.ts+(0 if closing else step)<=now)
+    if len(bars)<2 or now-bars[-1].ts>max(7200,2*step):return History()
+    full=bars[-1].ts-bars[0].ts>=86400-3*step and all(
+        b.ts-a.ts==step for a,b in zip(bars,bars[1:]))
+    return History(bars,h.interval,h.source,'24h' if full else 'available')
+
 def timestamp(value):
     if isinstance(value,(int,float)): return float(value)
     dt=datetime.fromisoformat(str(value).replace('Z','+00:00'))
@@ -629,44 +645,53 @@ class Market:
         return History(candles[-60:],'1D',source,'daily')
     async def nob_history(self,a,b,quote,resolution='15'):
         end=int(time.time())
-        step=900 if resolution=='15' else 86400
-        start=end-(86400 if resolution=='15' else 60*86400)
-        data=await self.get(('ohlc-nob',a,resolution),'https://apiv2.nobitex.ir/market/udf/history',{'symbol':a+'IRT','resolution':resolution,'from':start,'to':end},ttl=120 if resolution=='15' else 900)
+        step={'15':900,'60':3600,'D':86400}[resolution]
+        intraday=resolution!='D'
+        start=end-(86400 if intraday else 60*86400)
+        data=await self.get(('ohlc-nob',a,resolution),'https://apiv2.nobitex.ir/market/udf/history',{'symbol':a+'IRT','resolution':resolution,'from':start,'to':end},ttl=120 if intraday else 900)
         if data.get('s')!='ok':return History()
         volume=data.get('v')
         if not isinstance(volume,list) or len(volume)!=len(data['t']):volume=[None]*len(data['t'])
         candles=candle_rows(zip(data['t'],data['o'],data['h'],data['l'],data['c'],volume),D(10 if b=='IRR' else 1))
         candles=tuple(c for c in candles if start<=c.ts and c.ts+step<=end)
-        if len(candles)<2 or end-candles[-1].ts>(3600 if resolution=='15' else 5*86400):return History()
+        if len(candles)<2 or end-candles[-1].ts>(max(3600,2*step) if intraday else 5*86400):return History()
         if quote and not D('0.4')<=candles[-1].close/quote.rate<=D('2.5'):return History()
-        return History(candles[-96:] if resolution=='15' else candles[-45:],'15m' if resolution=='15' else '1D','Nobitex','24h' if resolution=='15' and candles[-1].ts-candles[0].ts>=22*3600 else 'available' if resolution=='15' else 'daily')
+        if intraday:
+            return recent_history(History(candles,'15m' if resolution=='15' else '1H','Nobitex','available'),end)
+        return History(candles[-45:],'1D','Nobitex','daily')
     async def chart(self,a,b,quote=None,interval=None):
         """Actual provider OHLC in requested currency; no synthetic crosses."""
+        strict=interval=='24H'
         try:
             if a in ('USD','USD_FREE') and b in ('IRT','IRR'):
                 # Historical TGJU candles are a different market reference;
                 # never present them as the new Alanchand sell series.
                 return History()
             if a in LOCAL_FX and b in ('IRT','IRR'):
+                if strict:return History()
                 scale=D(10 if b=='IRR' else 1)/LOCAL_FX_UNITS.get(a,D(1))
                 return await self.iran_daily(a+'_IRR_FREE','IRT',scale,quote)
             if a in ASSETS:
+                if strict:return History()
                 symbol,_,_,native,_=ASSETS[a]
                 if b!=native and not (native=='IRT' and b=='IRR'):return History()
                 return await self.iran_daily(symbol,native,D(10 if b=='IRR' else 1),quote)
             if a not in COINS:return History()
             if b in ('IRT','IRR'):
-                resolutions=('D',) if interval in ('1D','1W') else ('15','D')
+                resolutions=('15','60') if strict else ('D',) if interval in ('1D','1W') else ('15','D')
                 for res in resolutions:
                     try:
                         h=await self.nob_history(a,b,quote,res)
+                        if strict:h=recent_history(h)
                         if h:
+                            if strict and quote and not quote.source.startswith('Nobitex'):return History()
                             # If price comes from an unrelated estimate, do not
                             # treat the exchange's extrema as its live range.
                             if quote and not quote.source.startswith('Nobitex') and h.period!='daily':
                                 h=History(h.candles,h.interval,h.source,'separate market')
                             return h
                     except Exception:pass
+                if strict:return History()
                 if a in DAILY_CRYPTO_IRT:
                     return await self.iran_daily(a+'_IRR','IRT',D(10 if b=='IRR' else 1),quote)
                 return History()
@@ -686,6 +711,7 @@ class Market:
             if not daily:
                 try:
                     h=await kraken(15)
+                    if strict:h=recent_history(h)
                     if h:return h
                 except Exception:pass
                 try:
@@ -693,8 +719,10 @@ class Market:
                     candles=candle_rows((float(t)/1000,o,h,l,c) for t,o,h,l,c in data)
                     now=time.time();candles=tuple(c for c in candles if now-86400<=c.ts<=now)
                     if len(candles)>=2 and now-candles[-1].ts<=7200:
-                        return History(candles[-48:],'30m','CoinGecko','24h' if candles[-1].ts-candles[0].ts>=22*3600 else 'available')
+                        h=History(candles[-48:],'30m','CoinGecko','24h' if candles[-1].ts-candles[0].ts>=22*3600 else 'available')
+                        return recent_history(h) if strict else h
                 except Exception:pass
+            if strict:return History()
             try:
                 h=await kraken(1440)
                 if h:return h
