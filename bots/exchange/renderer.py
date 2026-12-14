@@ -121,8 +121,8 @@ def render_conversion(base,target,quote,amount=D(1),brand='Viper Exchange',extra
     put(156,631,'RATE PER UNIT',right-180,21,True,muted)
     put(156,671,'1 '+code(a)+' = '+money(v,c,True)+' '+code(c),right-180,35)
     if has_range:
-        stat_tile(d,(662,606,906,727),'HIGH / '+target,fmt_rate(quote.high),HIGH_STYLE)
-        stat_tile(d,(918,606,1162,727),'LOW / '+target,fmt_rate(quote.low),LOW_STYLE)
+        stat_tile(d,(662,606,906,727),('24H HIGH' if quote.period=='24h' else 'HIGH')+' / '+target,fmt_rate(quote.high),HIGH_STYLE)
+        stat_tile(d,(918,606,1162,727),('24H LOW' if quote.period=='24h' else 'LOW')+' / '+target,fmt_rate(quote.low),LOW_STYLE)
     if extra:put(132,751,'  •  '.join(money(amount*q.rate,c,amount==1)+' '+code(c) for c,q in extra),1025,27,True)
     put(132,806,conversion_basis(base,target,quote),1025,22,True,muted)
     stamp=datetime.fromtimestamp(quote.ts,timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
@@ -169,11 +169,19 @@ def render(base,target,quote,points,brand='Viper Exchange',extra=()):
         opening=bars[0].open;last=bars[-1].close
         delta=last-opening
         volume=sum((c.volume for c in bars),D(0)) if all(c.volume is not None for c in bars) else None
-        values=[('HIGH',fmt(hi),HIGH_STYLE),('LOW',fmt(lo),LOW_STYLE),('OPEN',fmt(opening),NEUTRAL_STYLE),('VOLUME' if volume is not None else 'NET MOVE',fmt(volume) if volume is not None else ('+' if delta>0 else '')+fmt(delta),NEUTRAL_STYLE if volume is not None or not delta else HIGH_STYLE if delta>0 else LOW_STYLE)]
+        # The provider's rolling 24h extrema and the visible completed
+        # candles may differ, especially near the current incomplete candle.
+        intraday=history.period in ('24h','available','separate market') and history.interval not in ('1D','1W')
+        verified=intraday and quote.period=='24h' and quote.high is not None and quote.low is not None and quote.high>=quote.low>0
+        high_label='24H HIGH' if verified else 'CHART HIGH'
+        low_label='24H LOW' if verified else 'CHART LOW'
+        values=[(high_label,fmt(quote.high if verified else hi),HIGH_STYLE),(low_label,fmt(quote.low if verified else lo),LOW_STYLE),('CHART OPEN',fmt(opening),NEUTRAL_STYLE),('CHART VOL' if volume is not None else 'CHART MOVE',fmt(volume) if volume is not None else ('+' if delta>0 else '')+fmt(delta),NEUTRAL_STYLE if volume is not None or not delta else HIGH_STYLE if delta>0 else LOW_STYLE)]
         for i,(label,val,style) in enumerate(values):
             x=105+i*273
             stat_tile(d,(x,389,x+261,465),label,val,style)
-        d.text((109,487),'PRICE HISTORY',font=font(22,True),fill=ink)
+        title='LAST 24H' if intraday else 'PRICE HISTORY'
+        if intraday and history.period!='24h':title+=' (PARTIAL)'
+        d.text((109,487),title,font=fit(d,title,390,22),fill=ink)
         tag=history.interval+' OHLC  •  '+history.source
         d.text((1190,498),tag,font=fit(d,tag,730,19,False),anchor='ra',fill=muted)
         x0,y0,x1,y1=290,540,1190,735 if volume is not None else 770
@@ -220,7 +228,7 @@ def render(base,target,quote,points,brand='Viper Exchange',extra=()):
             return dt.strftime('%d %b' if history.interval in ('1D','1W') else '%d %b %H:%M')
         for i in sorted({0,len(bars)//3,2*len(bars)//3,len(bars)-1}):
             x=xx(i);d.text((x,805),stamp(bars[i].ts),font=font(16),fill=muted,anchor='mm')
-        d.text((109,826),'Range: '+('+' if delta>0 else '')+fmt(delta)+'  |  '+f'{(last/opening-1)*100:+.2f}%  •  LAST CLOSE',font=fit(d,'Range: '+fmt(delta)+'  |  '+f'{(last/opening-1)*100:+.2f}%  •  LAST CLOSE',1080,18,False),fill=muted)
+        d.text((109,826),'Chart move: '+('+' if delta>0 else '')+fmt(delta)+'  |  '+f'{(last/opening-1)*100:+.2f}%  •  LAST CLOSE',font=fit(d,'Chart move: '+fmt(delta)+'  |  '+f'{(last/opening-1)*100:+.2f}%  •  LAST CLOSE',1080,18,False),fill=muted)
     else:
         d.text((109,430),'PRICE HISTORY',font=font(24,True),fill=ink)
         d.text((650,635),'HISTORY UNAVAILABLE',font=font(29,True),fill=muted,anchor='mm')
