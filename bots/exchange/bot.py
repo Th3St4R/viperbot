@@ -44,6 +44,7 @@ broadcast_task=None
 latency=[]
 ui_state=OrderedDict()
 recent=OrderedDict(); limits=OrderedDict(); work=asyncio.Semaphore(4)
+quote_wait_notices=OrderedDict()
 text_edit={}
 gift_cache=(0,[])
 
@@ -1888,7 +1889,17 @@ async def quote_message(m:Message,bot:Bot):
         return
     if m.from_user.id!=ADMIN and setting('maintenance')=='1':
         await public_send(m,'maintenance'); return
-    if not allowed(m.from_user.id): return
+    if not allowed(m.from_user.id):
+        # A recognized quote should not disappear silently when the user
+        # tests multiple currency spellings in quick succession.
+        uid=m.from_user.id
+        if uid!=ADMIN and db.execute('SELECT 1 FROM blocked WHERE uid=?',(uid,)).fetchone():return
+        now=time.monotonic()
+        if now-quote_wait_notices.get(uid,-100)>=5:
+            quote_wait_notices[uid]=now;quote_wait_notices.move_to_end(uid)
+            while len(quote_wait_notices)>10000:quote_wait_notices.popitem(last=False)
+            await m.reply(plain('wait'))
+        return
     track(m.from_user.id,req)
     await send_quote(m,bot,req)
 
