@@ -9,7 +9,7 @@ from io import BytesIO
 from datetime import datetime, timezone
 from PIL import Image, ImageDraw, ImageFilter, features
 from aiohttp import web
-from engine import parse, norm, fmt, fmt_rate, ASSETS, COINS, FIAT, STARS_CODE, History, Request, with_chart_range, with_verified_change, COUNTRY_ALIASES
+from engine import parse, norm, fmt, fmt_rate, ASSETS, COINS, FIAT, STARS_CODE, History, Request, with_chart_range, with_verified_change, COUNTRY_ALIASES, recent_history, card_range_24h
 from babel.numbers import get_currency_name
 from renderer import render, render_conversion, font, fit, blank_card, card_key
 
@@ -136,14 +136,16 @@ class FastMarket:
     def remember_photo(self,pic,file_id):
         k=hashlib.sha256(pic).digest(); self.files[k]=file_id; self.files.move_to_end(k)
         while len(self.files)>256: self.files.popitem(last=False)
-    async def history(self,a,b,q):
-        k=(a,b,q.source)
+    async def history(self,a,b,q,interval='24H'):
+        k=(a,b,q.source,interval)
         old=self.hist.get(k)
         if old and time.monotonic()-old[0]<(120 if old[1] else 20):
-            self.hist.move_to_end(k); return old[1]
+            self.hist.move_to_end(k); return recent_history(old[1]) if interval=='24H' else old[1]
         if k not in self.hist_tasks and len(self.hist_tasks)<24:
             async def fetch():
-                try: h=await asyncio.wait_for(self.market.chart(a,b,q),10)
+                try:
+                    h=await asyncio.wait_for(self.market.chart(a,b,q,interval=interval),10)
+                    if interval=='24H':h=recent_history(h)
                 except Exception: h=History()
                 self.hist[k]=(time.monotonic(),h)
                 if h:
@@ -160,7 +162,8 @@ class FastMarket:
         if (a in ('USD','USDT','TRY','EUR','AED') or (a,b) in DASH_PAIRS) and task:
             try:
                 await asyncio.wait_for(asyncio.shield(task),.65)
-                return self.hist.get(k,(0,History()))[1]
+                h=self.hist.get(k,(0,History()))[1]
+                return recent_history(h) if interval=='24H' else h
             except asyncio.TimeoutError:pass
         return History()
     def flight(self,k):
@@ -213,10 +216,10 @@ class FastMarket:
         if second:
             try:extra=[(other,await asyncio.wait_for(asyncio.shield(second),.30))]
             except Exception:pass
-        h=await self.history(a,target,q); q=with_verified_change(with_chart_range(q,h),h)
+        h=recent_history(await self.history(a,target,q)); q=card_range_24h(q,h)
         it,iq,ih=target,q,h
         if extra:
-            c,x=extra[0]; hh=await self.history(a,c,x); x=with_verified_change(with_chart_range(x,hh),hh); extra=[(c,x)]
+            c,x=extra[0]; hh=recent_history(await self.history(a,c,x)); x=card_range_24h(x,hh); extra=[(c,x)]
             # Use the requested/native currency whenever its history exists.
             # Keep the image pair identical to the requested quote.
         brand=self.brand()
@@ -291,7 +294,7 @@ class FastMarket:
                     # Use genuine daily history only to clarify missing/zero
                     # changes from TGJU. No mixed-provider USD percentage.
                     if mode=='iran' and 'Iran Market Data' in q.source and q.change in (None,0):
-                        h=await self.history(a,b,q)
+                        h=await self.history(a,b,q,interval='1D')
                         q=with_verified_change(q,h)
                     return q
                 except Exception:return None
