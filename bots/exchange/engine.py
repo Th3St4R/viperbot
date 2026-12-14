@@ -1,4 +1,4 @@
-import asyncio, os, re, time, unicodedata, math
+import asyncio, os, re, time, unicodedata, math, logging
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from zoneinfo import ZoneInfo
@@ -419,6 +419,7 @@ class Market:
         self.cache={}; self.locks={}; self.sem=asyncio.Semaphore(8)
         self.quotes={}; self.quote_locks={}; self.provider_stats={}; self.disabled=set(); self.quote_ttl=12
         self.nob_lock=asyncio.Lock();self.nob_retry_after=0
+        self.quote_failures={}; self.last_errors={}
     async def close(self): await self.http.aclose()
     async def get(self,key,url,params=None,ttl=30,headers=None,as_text=False):
         now=time.monotonic()
@@ -598,7 +599,33 @@ class Market:
         async with lock:
             old=self.quotes.get(key)
             if old and time.monotonic()-old[0]<self.quote_ttl:return old[1]
-            quote=await self.rate(a,b)
+            # Keep the original timestamp and source. During a transient outage,
+            # a recent verified observation is useful, but never a live price.
+            def recorded():
+                if not old:return None
+                q=old[1]
+                if not 0<=time.time()-q.ts<=900:return None
+                if any(x in q.source.lower() for x in ('estimate','reference','dated purchase','identity','unit conversion')):return None
+                if self.disabled:return None
+                source=q.source if 'last recorded; not live' in q.source else q.source+' (last recorded; not live)'
+                return replace(q,source=source,change=None,high=None,low=None,period=None,change_period=None,change_reference=None)
+            if time.monotonic()<self.quote_failures.get(key,0):
+                fallback=recorded()
+                if fallback:return fallback
+                raise ValueError('market temporarily unavailable')
+            try:
+                quote=await asyncio.wait_for(self.rate(a,b),5.5)
+            except (httpx.HTTPError,asyncio.TimeoutError,ValueError,KeyError,InvalidOperation) as exc:
+                self.last_errors[key]=type(exc).__name__
+                if len(self.last_errors)>2000:self.last_errors.pop(next(iter(self.last_errors)))
+                self.quote_failures[key]=time.monotonic()+3
+                if len(self.quote_failures)>2000:self.quote_failures.pop(next(iter(self.quote_failures)))
+                fallback=recorded()
+                if fallback:
+                    logging.warning('Market %s/%s temporarily unavailable (%s); serving dated quote',a,b,type(exc).__name__)
+                    return fallback
+                raise
+            self.quote_failures.pop(key,None); self.last_errors.pop(key,None)
             if len(self.quotes)>=2000:self.quotes.pop(next(iter(self.quotes)))
             self.quotes[key]=(time.monotonic(),quote)
             return quote
