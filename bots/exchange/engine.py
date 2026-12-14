@@ -541,6 +541,36 @@ class Market:
             hi,lo=optional_positive(row.get('dayHigh')),optional_positive(row.get('dayLow'))
             if not valid_range(hi,lo):hi=lo=None
             return Quote(positive(row['latest'])/10,'Nobitex (last trade; fetched)',fetched,finite_change(row.get('dayChange')),hi/10 if hi else None,lo/10 if lo else None,'24h')
+    async def wallex(self,code):
+        # Public direct TOMAN market. Never treat USDT as cash USD.
+        data=await self.get('wallex-markets','https://api.wallex.ir/v1/markets',ttl=15)
+        if data.get('success') is not True:raise ValueError('Wallex invalid response')
+        row=data['result']['symbols'][code+'TMN']
+        if row.get('baseAsset')!=code or row.get('quoteAsset')!='TMN':
+            raise ValueError('Wallex market unit mismatch')
+        stats=row['stats']
+        price=positive(stats['lastPrice'])
+        if optional_positive(stats.get('24h_volume')) is None:
+            raise ValueError('Wallex has no verified recent volume')
+        hi,lo=optional_positive(stats.get('24h_highPrice')),optional_positive(stats.get('24h_lowPrice'))
+        if not valid_range(hi,lo) or not lo<=price<=hi:hi=lo=None
+        ts=time.time()-max(0,time.monotonic()-self.cache['wallex-markets'][0]) if 'wallex-markets' in self.cache else time.time()
+        return Quote(price,'Wallex (backup; last trade; fetched)',ts,finite_change(stats.get('24h_ch')),hi,lo,'24h')
+
+    async def primary_or_backup(self,primary,backup):
+        # Prefer the fixed source; only use an actual alternative market if
+        # the primary fails. Each alternative retains its own source label.
+        try:
+            return await asyncio.wait_for(primary(),2.7)
+        except (httpx.HTTPError,asyncio.TimeoutError,ValueError,KeyError,InvalidOperation) as original:
+            try:return await asyncio.wait_for(backup(),2.5)
+            except (httpx.HTTPError,asyncio.TimeoutError,ValueError,KeyError,InvalidOperation):
+                raise original from None
+
+    async def backup_dollar(self):
+        q=await self.local_fx('USD')
+        return replace(q,source=q.source+' (backup; free-market reference)')
+
     async def usd(self,code):
         if code=='USD':return Quote(D(1),'USD',time.time())
         if code==STARS_CODE:
@@ -634,11 +664,12 @@ class Market:
         if {a,b}=={'IRT','IRR'}:return Quote(D(10 if a=='IRT' else '0.1'),'unit conversion',time.time())
         ca,cb,factor=self.canonical_pair(a,b)
         if (ca,cb)!=(a,b):return self.scaled_quote(await self.cached_rate(ca,cb),factor)
-        # A direct market never falls back to another source or a synthetic cross.
+        # Direct markets use the configured primary; a labeled direct-market backup is allowed on failure.
         if b=='IRT':
+            if a=='USD':return await self.primary_or_backup(self.dollar,self.backup_dollar)
             if a in FREE_FX:return await self.asset(FREE_FX[a])
             if a in LOCAL_FX:return await self.local_fx(a)
-            if a in COINS:return await self.nob(a)
+            if a in COINS:return await self.primary_or_backup(lambda:self.nob(a),lambda:self.wallex(a))
             if a in ASSETS and ASSETS[a][3]=='IRT':return await self.asset(a)
             x,y=await asyncio.gather(self.usd(a),self.cached_rate('USD','IRT'))
             return Quote(x.rate*y.rate,x.source+' / '+y.source+' (estimate)',min(x.ts,y.ts))
@@ -831,6 +862,7 @@ def conversion_basis(a,b,q):
     if {a,b}=={'USD','USDT'} and 'CoinGecko' in q.source:return 'GLOBAL USD / USDT'
     if 'estimate' in q.source.lower():return 'CROSS RATE (ESTIMATE)'
     if 'Alanchand' in q.source:return 'ALANCHAND / TEHRAN SELL'
+    if 'Wallex' in q.source:return 'WALLEX / BACKUP MARKET'
     if 'Nobitex' in q.source:return 'NOBITEX / LOCAL MARKET'
     if 'TGJU' in q.source:return 'TGJU / FREE MARKET'
     if 'CoinGecko' in q.source:return 'COINGECKO / GLOBAL MARKET'
