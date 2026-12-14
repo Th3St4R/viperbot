@@ -1299,3 +1299,29 @@ class DateShortcutTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('{local_time}',last.args[0])
         urls=[v.url for row in last.kwargs['reply_markup'].inline_keyboard for v in row]
         self.assertIn('https://t.me/examplebot?startgroup=true',urls)
+
+
+class EnglishTickerRegressionTests(unittest.IsolatedAsyncioTestCase):
+    def test_usd_spellings_and_canonical_priority(self):
+        from engine import ALIASES
+        from unittest.mock import patch
+        expected=Request(Decimal(1),'USD')
+        for s in ('usd','USD','Usd',' دلار ','دلار آمریکا','\u200eusd\u200f','ＵＳＤ','$USD','u\u200bsd','USD?','قیمت USD'):
+            self.assertEqual(parse(s),expected,s)
+        self.assertEqual(parse('100 USD to IRT'),Request(Decimal(100),'USD','IRT'))
+        self.assertEqual(parse('1 دلار BTC'),Request(Decimal(1),'USD','BTC'))
+        self.assertEqual(parse('12 usdt'),Request(Decimal(12),'USDT'))
+        with patch.dict(ALIASES,{'usd':'USDT','irt':'BTC'}):
+            self.assertEqual(parse('usd'),expected)
+            self.assertEqual(parse('100 usd irt'),Request(Decimal(100),'USD','IRT'))
+
+    async def test_usd_and_persian_dollar_dispatch_same_request(self):
+        import importlib
+        from unittest.mock import patch,AsyncMock
+        from types import SimpleNamespace
+        b=importlib.import_module('bot')
+        with patch.object(b,'capture_market_ui',AsyncMock(return_value=False)),patch.object(b,'capture_text',AsyncMock(return_value=False)),patch.object(b,'setting',return_value=''),patch.object(b,'allowed',return_value=True),patch.object(b,'track'),patch.object(b,'send_quote',AsyncMock()) as send:
+            for value in ('usd','USD','دلار','تتر'):
+                m=SimpleNamespace(text=value,from_user=SimpleNamespace(id=2,is_bot=False))
+                await b.quote_message(m,None)
+            self.assertEqual([x.args[2].base for x in send.await_args_list],['USD','USD','USD','USDT'])
