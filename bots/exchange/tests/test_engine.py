@@ -1325,3 +1325,24 @@ class EnglishTickerRegressionTests(unittest.IsolatedAsyncioTestCase):
                 m=SimpleNamespace(text=value,from_user=SimpleNamespace(id=2,is_bot=False))
                 await b.quote_message(m,None)
             self.assertEqual([x.args[2].base for x in send.await_args_list],['USD','USD','USD','USDT'])
+
+
+class FinancialCardColorTests(unittest.TestCase):
+    def test_high_low_color_tiles_with_and_without_history(self):
+        from renderer import render, HIGH_STYLE, LOW_STYLE, rgb
+        from engine import Quote, History, candle_rows
+        from PIL import Image
+        from io import BytesIO
+        import time
+        now=time.time()
+        q=Quote(Decimal('293569'),'fixture',now,9.12,Decimal('308500'),Decimal('266200'))
+        h=History(candle_rows([(now-3600,269024,300000,266200,290000),(now-1800,290000,308500,280000,293569)]),'30m','fixture','available')
+        def check(image,point,style):
+            actual=image.getpixel(point)
+            self.assertTrue(all(abs(a-b)<=15 for a,b in zip(actual,rgb(style[1]))),(point,actual,style))
+        im=Image.open(BytesIO(render('USDT','IRT',q,h))).convert('RGB')
+        check(im,(125,430),HIGH_STYLE)
+        check(im,(398,430),LOW_STYLE)
+        im=Image.open(BytesIO(render('USDT','IRT',q,History()))).convert('RGB')
+        check(im,(680,657),HIGH_STYLE)
+        check(im,(936,657),LOW_STYLE)
