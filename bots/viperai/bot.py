@@ -636,7 +636,9 @@ def editor(s, uid, action, step, msg, send, panel):
             if kind == "b"
             else "متن جدید را بفرستید."
         )
-        if fields:
+        if item == "completion_notice":
+            note += "\nمتغیرهای اختیاری (هر کدام حداکثر یک بار)\n{id} شماره سفارش · {title} محصول · {qty} تعداد"
+        elif fields:
             note += "\nاین متغیرها را هر کدام یک بار نگه دارید.\n" + "  ".join(fields)
         if item in ("available", "drop"):
             note += "\n{stock} برای نمایش موجودی اختیاری است. نرخ تومان از تنظیمات خوانده می‌شود."
@@ -770,6 +772,10 @@ def editor(s, uid, action, step, msg, send, panel):
         if fields and (
             (
                 variables(value) != fields
+                and not (
+                    item == "completion_notice"
+                    and variables(value) == sorted(set(variables(value)).intersection(fields))
+                )
                 and not (
                     item in ("available", "drop")
                     and variables(value) == sorted(fields + ["{stock}"])
@@ -3065,72 +3071,79 @@ class Bot:
                 ]
                 return send(
                     f"⏳ در انتظار انجام · {len(rows)}",
-                    page(rows, "waiting", arg, [[panel]]),
+                    page(rows, "waiting", arg, [
+                        [button(ui("completion_edit"), "designitem:" + ui.lang + ":completion_notice")],
+                        [panel],
+                    ]),
                 )
-            if key == "complete":
-                f = s.fulfillment(arg)
-                if not f or f["state"] != "waiting":
+            if key == "complete" or (not action and step.startswith("complete:")):
+                oid = arg if action else step.split(":")[1]
+                order = s.one(
+                    """select f.kind,o.uid,o.qty,o.pid,sales.title,p.name
+                    from fulfillment f join orders o on o.id=f.oid
+                    join sales on sales.oid=o.id left join product p on p.id=o.pid
+                    where f.oid=? and f.state='waiting' and o.status='paid'""",
+                    oid,
+                )
+                if not order or order["kind"] not in commerce.MANUAL:
                     return send("این سفارش در صف نیست.", [[panel]])
-                prompt = {
-                    "self": "لینک HTTPS فعال‌سازی روی سرویس اصلی را بفرستید. مشتری خودش وارد حساب می‌شود.",
-                    "email": "پس از ارسال دعوت یا انجام فعال‌سازی، پیام تأیید را برای مشتری بنویسید.",
-                    "manual": "پس از انجام سفارش، نتیجه را برای مشتری بنویسید.",
-                }[f["kind"]]
-                qty = s.one("select qty from orders where id=?", arg)[0]
-                if f["kind"] == "self":
-                    prompt += (
-                        f"\n{qty} لینک متفاوت، هر کدام در یک سطر و به ترتیب ایمیل‌ها."
-                    )
-                return ask(action, prompt)
-            if not action and step.startswith("complete:") and text:
-                oid = step.split(":")[1]
-                f = s.fulfillment(oid)
-                if not f or f["state"] != "waiting":
-                    return send("این سفارش قبلاً انجام شده است.", [[panel]])
-                if len(text) > 3500 or (
-                    f["kind"] == "self"
-                    and not commerce.valid_links(
-                        text, s.one("select qty from orders where id=?", oid)[0]
-                    )
-                ):
+                kind, qty = order["kind"], order["qty"]
+                if action and kind == "self":
                     return ask(
-                        step,
-                        "نتیجه نامعتبر است. حداکثر ۳۵۰۰ حرف و برای حساب شخصی فقط لینک HTTPS معتبر بفرستید.",
+                        action,
+                        f"{qty} لینک HTTPS متفاوت برای فعال‌سازی روی سرویس اصلی بفرستید، هر کدام در یک سطر و به ترتیب ایمیل‌ها.",
                     )
+                extra = "" if action else text
+                if not action and (
+                    not extra or len(extra) > 3500
+                    or (kind == "self" and not commerce.valid_links(extra, qty))
+                ):
+                    return ask(step, "نتیجه نامعتبر است. حداکثر ۳۵۰۰ حرف و برای حساب شخصی فقط لینک HTTPS معتبر بفرستید.")
+                recipient = for_user(s, order["uid"])
+                icons = get_icons(s, "name", order["pid"]) if order["name"] == order["title"] else []
+                notice = recipient(
+                    "completion_notice", id=oid, qty=str(qty),
+                    title=Caption(order["title"], icons),
+                )
+                result = commerce.format_delivery(kind, extra, recipient.lang == "en") if extra else ""
+                # Bind confirmation to the exact preview, including its emoji entities.
                 token = secrets.token_hex(6)
+                snapshot = [token, oid, extra, str(notice), notice.icons, result]
                 s.save(
                     "completion:" + str(uid),
-                    s.box.encrypt(json.dumps([token, oid, text]).encode()).decode(),
+                    s.box.encrypt(json.dumps(snapshot).encode()).decode(),
                 )
-                return send(
-                    f"پیش‌نمایش تحویل #{oid}\n{text}",
-                    [
-                        [button(ui("ctrl_38ab683"), "finish:" + token, "success")],
-                        [panel],
-                    ],
-                    private=True,
-                )
+                s.run("update users set step=? where uid=?", "complete:" + oid, uid)
+                hint = "برای تغییر، لینک‌ها را دوباره بفرستید." if kind == "self" else "برای افزودن یا تغییر توضیح، متن دلخواهتان را بفرستید."
+                send(f"پیش‌نمایش پیام مشتری · #{oid} · {order['title']} × {qty}\n{hint}", [], private=True)
+                controls = [
+                    [button(ui("ctrl_38ab683"), "finish:" + token, "success")],
+                    [button(ui("ctrl_0b6e2c1"), "inspect:" + oid)],
+                ]
+                send(notice, [] if result else controls, private=True)
+                if result:
+                    send(result, controls, private=True)
+                return results
             if key == "finish":
                 saved = s.setting("completion:" + str(uid))
-                if not saved:
+                snapshot = json.loads(s.box.decrypt(saved.encode())) if saved else []
+                if len(snapshot) != 6 or arg != snapshot[0]:
                     return send("این پیش‌نمایش دیگر معتبر نیست.", [[panel]])
-                token, oid, value = json.loads(s.box.decrypt(saved.encode()))
-                if arg != token:
-                    return send("پیش‌نمایش قدیمی است.", [[panel]])
-                customer = s.finish(oid, value)
+                _, oid, extra, notice, icons, result = snapshot
+                customer = s.finish(oid, extra or notice)
+                if not extra and icons:
+                    set_icons(s, "completion", oid, icons)
                 s.run("delete from settings where k=?", "completion:" + str(uid))
                 recipient = for_user(s, customer)
-                result = commerce.format_delivery(
-                    s.fulfillment(oid)["kind"], value, recipient.lang == "en"
-                )
-                send(
-                    recipient("finished_msg") + " #" + oid + "\n" + result,
-                    [[button(recipient("delivered"), "order:" + oid)]],
-                    customer,
-                    True,
-                )
+                buttons = [[
+                    button(recipient("order_button", id=oid), "order:" + oid),
+                    button(recipient("b_report_issue_f1f31"), "issue:" + oid),
+                ]]
+                send(Caption(notice, icons), [] if result else buttons, customer, True)
+                if result:
+                    send(result, buttons, customer, True)
                 return send(
-                    "نتیجه ثبت و در صف ارسال قرار گرفت.",
+                    "✅ سفارش تکمیل شد و پیام در صف ارسال قرار گرفت.",
                     [[button(ui("ctrl_83b8a0d"), "waiting")], [panel]],
                 )
             if key == "allorders":
@@ -3926,6 +3939,7 @@ class Bot:
                     commerce.format_delivery(delivery_kind(arg), line, en),
                     [],
                     private=True,
+                    icons=get_icons(s, "completion", arg),
                 )
             return send("#" + arg, [[button(ui("b_back_4cbfa"), "order:" + arg)]])
         if key == "wallet":
