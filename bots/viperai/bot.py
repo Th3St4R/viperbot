@@ -1571,6 +1571,22 @@ class Bot:
                 ]
             return send(prompt, rows)
 
+        def capacity_prompt(pid, kind, reason=""):
+            free, busy = s.capacity(pid, kind)
+            current = s.method(pid)
+            state = f"setqty:{pid}:{kind}:{current}:{free+busy}"
+            s.run("update users set step=? where uid=?", state, uid)
+            switch = ""
+            if kind != current:
+                switch = "با ثبت عدد، روش تحویل تغییر می‌کند. موجودی روش قبلی محفوظ می‌ماند.\n"
+            return send(
+                reason + commerce.METHODS[kind][0] + "\n" + switch
+                + f"ظرفیت فعلی {free+busy} · قابل فروش {free} · درگیر سفارش {busy}\n"
+                + "کل ظرفیت باقی‌مانده را بین ۰ و ۱۰۰۰۰ بفرستید، مثلاً ۳۰. "
+                + "رزروها و فعال‌سازی‌های در انتظار از این عدد کسر می‌شوند.",
+                [[button("لغو", "manage:" + pid)]],
+            )
+
         def invoice(oid, amount, address):
             info = s.one(
                 "select name,qty from orders o left join product p on p.id=o.pid where o.id=? and uid=?",
@@ -1689,6 +1705,7 @@ class Bot:
                     "complete",
                     "price",
                     "load",
+                    "setqty",
                     "cost",
                     "toggle",
                     "assign",
@@ -1722,6 +1739,32 @@ class Bot:
             action.startswith("design") or (not action and step.startswith("design"))
         ):
             return editor(s, uid, action, step, msg, send, panel)
+        # A plain number in automatic inventory may be either a code or a capacity.
+        if owner and not action.startswith("singlecode:"):
+            s.run("delete from settings where k='singlecode'")
+        if owner and action.startswith("singlecode:"):
+            saved = s.setting("singlecode")
+            if not saved:
+                return send(ui("invalid"))
+            token, pid, method, value = json.loads(s.box.decrypt(saved.encode()))
+            if action != "singlecode:" + token or s.method(pid) != method:
+                return send(ui("invalid"))
+            s.run("delete from settings where k='singlecode'")
+            step, action, text = "load:" + pid, "", value
+        elif owner and not action and step.startswith("load:") and text.isdecimal() and len(text) <= 5 and int(text) <= 10000:
+            pid = step.split(":")[1]
+            method = s.method(pid)
+            if method not in commerce.MANUAL:
+                rows = [[button(ui("numeric_stock"), "number:" + pid)]]
+                if method in ("legacy", "key"):
+                    token = secrets.token_hex(8)
+                    data = json.dumps([token, pid, method, text]).encode()
+                    s.save("singlecode", s.box.encrypt(data).decode())
+                    rows.append([button("ثبت به عنوان یک کد", "singlecode:" + token)])
+                return send(
+                    "برای تعیین تعداد فعال‌سازی، تنظیم موجودی عددی را بزنید. هنوز چیزی ثبت نشده.",
+                    rows + [[button("لغو", "manage:" + pid)]],
+                )
         if owner and step.startswith("load:") and not action and "document" in msg:
             imported = commerce.read_stock(msg["document"], os.environ["BOT_TOKEN"])
             if len(imported) > 10000:
@@ -1861,12 +1904,29 @@ class Bot:
                     set_icons(s, "details", pid, detail_icons)
                     s.run("delete from settings where k=?", draft_key)
                     action = f"manage:{pid}"
-                elif task in ("load", "price"):
+                elif task in ("load", "price", "setqty"):
+                    if task == "setqty":
+                        arg, selected, previous, expected = arg.split(":")
                     p = s.one("select * from product where id=?", int(arg))
                     if not p:
                         raise ValueError
                     alert = False
-                    if task == "load":
+                    if task == "setqty":
+                        free, busy = s.capacity(arg, selected)
+                        if s.method(arg) != previous or free + busy != int(expected):
+                            return capacity_prompt(arg, selected, "وضعیت محصول تغییر کرد. عدد را دوباره بررسی کنید.\n")
+                        if not text.isdecimal() or len(text) > 5 or int(text) > 10000:
+                            return capacity_prompt(arg, selected, "عدد صحیح از ۰ تا ۱۰۰۰۰ وارد کنید.\n")
+                        if int(text) < busy:
+                            return capacity_prompt(arg, selected, f"حداقل ظرفیت فعلی {busy} است. سفارش‌های جاری محفوظ می‌مانند.\n")
+                        old = s.available(arg)
+                        remaining = s.set_capacity(arg, selected, int(text))
+                        send(
+                            f"✅ ظرفیت {int(text)} ثبت شد.\nقابل فروش {remaining} · درگیر سفارش {busy}",
+                            [],
+                        )
+                        alert = not old and remaining > 0
+                    elif task == "load":
                         old = s.available(arg)
                         kind = s.method(arg)
                         if kind in commerce.MANUAL:
@@ -1914,7 +1974,7 @@ class Bot:
                         ):
                             recipient = for_user(s, w[0])
                             notice = recipient(
-                                "available" if task == "load" else "drop",
+                                "drop" if task == "price" else "available",
                                 product=Caption(heading, icons),
                                 price=f"${nowprice/100:.2f}",
                                 stock=stock,
@@ -3181,11 +3241,32 @@ class Bot:
                 return send(
                     ui("t_stock_32d56"), page(rows, "inventory", arg, [[panel]])
                 )
-            if key in ("load", "price"):
-                return ask(
-                    action,
-                    (LOAD_HINTS[s.method(arg)] if key == "load" else PRICE_HINT),
+            if key in ("number", "numkind", "load"):
+                pid, _, selected = arg.partition(":")
+                product = s.one("select name from product where id=?", pid)
+                if not product:
+                    raise ValueError
+                kind = s.method(pid)
+                if key == "numkind":
+                    return capacity_prompt(pid, selected)
+                if key == "number":
+                    if kind in commerce.MANUAL:
+                        return capacity_prompt(pid, kind)
+                    return send(
+                        f"🔢 {product[0]}\nبرای فعال‌سازی با موجودی عددی روش تحویل را انتخاب کنید. "
+                        "برای تحویل خودکار، هر واحد به کد، لینک یا حساب جدا نیاز دارد.",
+                        [[button(commerce.METHODS[k][0], f"numkind:{pid}:{k}")]
+                         for k in ("email", "self", "manual")]
+                        + [[button("بازگشت", "manage:" + pid)]],
+                    )
+                s.run("update users set step=? where uid=?", action, uid)
+                return send(
+                    LOAD_HINTS[kind] + f"\nموجودی قابل فروش فعلی {s.available(pid)}",
+                    [[button(ui("numeric_stock"), "number:" + pid)],
+                     [button("بازگشت", "manage:" + pid)]],
                 )
+            if key == "price":
+                return ask(action, PRICE_HINT)
             if (
                 key in ("manage", "toggle")
                 and s.setting("priced:" + arg)
@@ -3227,6 +3308,7 @@ class Bot:
                     + notice,
                     [
                         [button(ui("choose_delivery"), "methods:" + arg)],
+                        [button(ui("numeric_stock"), "number:" + arg)],
                         [button(ui("policy"), "policy:" + arg)],
                         [
                             button(

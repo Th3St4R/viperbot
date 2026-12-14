@@ -283,6 +283,41 @@ class Store:
             self.method(pid),
         )[0]
 
+    def capacity(self, pid, kind):
+        if kind not in MANUAL:
+            raise ValueError
+        return self.one(
+            """select count(*) filter (where stock.oid is null) as free,
+                      count(*) filter (where f.state in ('reserved','waiting')) as busy
+               from stock left join fulfillment f on f.oid=stock.oid
+               where stock.pid=? and stock.kind=?""",
+            pid,
+            kind,
+        )
+
+    def set_capacity(self, pid, kind, target):
+        # The caller runs in the same transaction as reservation and menu updates.
+        if not 0 <= target <= 10000 or kind not in MANUAL:
+            raise ValueError
+        free, busy = self.capacity(pid, kind)
+        if target < busy:
+            raise ValueError
+        self.set_method(pid, kind)
+        delta = target - busy - free
+        if delta > 0:
+            self.supply(pid, (secrets.token_hex(16) for _ in range(delta)), capacity=True)
+        elif delta < 0:
+            self.run(
+                """delete from stock where id in (
+                       select id from stock where pid=? and kind=? and oid is null
+                       order by id desc limit ?
+                   )""",
+                pid,
+                kind,
+                -delta,
+            )
+        return target - busy
+
     def expire(self):
         self.run(
             "update orders set status='expired' where status='pending' and expires<=?",
@@ -1558,6 +1593,7 @@ UI_ITEMS.update(
             "Pending activations",
             "primary",
         ),
+        "numeric_stock": ("stock", "b", "🔢 تنظیم موجودی عددی", "Set numeric stock", "primary"),
         "add_capacity": ("stock", "b", "افزودن ظرفیت", "Add capacity", "primary"),
         "choose_delivery": (
             "stock",
