@@ -659,6 +659,8 @@ def caption(req,target,q,extra,premium=True,defaults=False):
         text+='\n\n↔️ 1 '+esc(unit_name(a))+' = <b>'+esc(('$' if c=='USD' else '')+fmt_rate(v))+'</b> '+esc(unit_name(c))
     if {req.base,target}=={'USD','USDT'} and 'CoinGecko' in q.source:text+='\n🌐 نرخ جهانی دلار / تتر'
     if 'Alanchand' in q.source:text+='\n💵 نرخ فروش دلار نقدی تهران'
+    if 'backup' in q.source:
+        text+='\nمنبع جایگزین: '+('والکس' if 'Wallex' in q.source else 'TGJU / بازار آزاد' if 'TGJU' in q.source else esc(q.source))
     recorded=[(code,x) for code,x in [(target,q),*extra] if 'last recorded; not live' in x.source]
     if recorded:
         stamps=['آخرین نرخ ثبت‌شده '+esc(unit_name(code))+': '+jdatetime.datetime.fromgregorian(datetime=datetime.fromtimestamp(x.ts,ZoneInfo('Asia/Tehran'))).strftime('%Y/%m/%d | %H:%M') for code,x in recorded]
@@ -835,7 +837,7 @@ async def config(m:Message):
                 return name+': '+type(exc).__name__+(' | HTTP '+str(exc.response.status_code) if isinstance(exc,httpx.HTTPStatusError) else '')
         rows=await asyncio.gather(*(check(name,fn) for name,fn in [
             ('Alanchand USD/IRT',market.dollar),('Nobitex USDT/IRT',lambda:market.nob('USDT')),
-            ('CoinGecko BTC/USD',lambda:market.usd('BTC')),('TGJU',market.market_rows),('Forex',market.fx)]))
+            ('Wallex USDT/IRT',lambda:market.wallex('USDT')),('CoinGecko BTC/USD',lambda:market.usd('BTC')),('TGJU',market.market_rows),('Forex',market.fx)]))
         await m.answer('\n'.join(rows))
         return
     if cmd=='/setemoji':
@@ -1234,7 +1236,7 @@ async def alerts_loop(bot):
                 quotes.update(zip(batch,await asyncio.gather(*(rate_or_none(a,b) for a,b in batch))))
             for aid,uid,a,b,op,t in rows:
                 q=quotes.get((a,b))
-                if not q or time.time()-q.ts>900 or q.ts>time.time()+300 or not alert_met(op,q.rate,Decimal(t)): continue
+                if not q or 'last recorded; not live' in q.source or time.time()-q.ts>900 or q.ts>time.time()+300 or not alert_met(op,q.rate,Decimal(t)): continue
                 if not db.execute('SELECT 1 FROM alerts WHERE id=? AND active=1',(aid,)).fetchone(): continue
                 if db.execute('SELECT 1 FROM blocked WHERE uid=?',(uid,)).fetchone(): continue
                 if not (await sponsor_gate.check(bot,uid))[0]:continue
@@ -1927,6 +1929,7 @@ async def send_quote_text_fallback(m,req):
                 if 'last recorded; not live' in x.source:
                     lines.append('آخرین نرخ ثبت‌شده '+unit_name(code)+': '+datetime.fromtimestamp(x.ts,ZoneInfo('Asia/Tehran')).strftime('%Y-%m-%d %H:%M')+' (لحظه‌ای نیست)')
         if any('estimate' in x.source.lower() or 'reference' in x.source.lower() for _,x in [(target,q),*extra]):lines.append('نرخ مرجع یا محاسباتی')
+        if 'backup' in q.source:lines.append('منبع جایگزین: '+('والکس' if 'Wallex' in q.source else 'TGJU / بازار آزاد' if 'TGJU' in q.source else q.source))
         lines.append('@viperping')
         return await m.reply('\n'.join(lines))
 
