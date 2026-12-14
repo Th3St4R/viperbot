@@ -1862,8 +1862,8 @@ UI_ITEMS.update(
         "ctrl_da3e068": (
             "tools",
             "b",
-            "انجام و ارسال نتیجه",
-            "انجام و ارسال نتیجه",
+            "✅ تکمیل سفارش",
+            "✅ Complete order",
             "success",
         ),
     }
@@ -1980,3 +1980,16 @@ UI_ITEMS.update({
     "stock_manage": ("alerts", "b", "📦 مدیریت موجودی", "Manage stock", "primary"),
     "stock_preview": ("stock", "b", "👁 پیش‌نمایش اعلان‌ها", "Preview alerts", "primary"),
 })
+
+UI_ITEMS.update({
+    "completion_notice": (
+        "orders", "t",
+        "🎉 سفارش شما با موفقیت تکمیل شد!\n\n📦 {title} × {qty}\n🧾 شماره سفارش #{id}\n\n💛 ممنون که به وایپر اعتماد کردید.",
+        "🎉 Your order is complete!\n\n📦 {title} × {qty}\n🧾 Order #{id}\n\n💛 Thanks for choosing Viper.",
+        "",
+    ),
+    "completion_edit": (
+        "tools", "b", "✏️ ویرایش پیام تکمیل سفارش", "✏️ Edit completion message", "",
+    ),
+})
+UI_TITLES["completion_notice"] = "پیام تکمیل سفارش دستی"

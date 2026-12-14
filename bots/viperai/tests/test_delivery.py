@@ -63,7 +63,7 @@ class Delivery(unittest.TestCase):
         self.s.set_method(1, "legacy")
         self.paid(q)
         self.assertEqual(self.s.fulfillment(oid)["state"], "waiting")
-        self.act(1, "complete:" + oid)
+        self.assertNotIn("finish:", str(self.act(1, "complete:" + oid)))
         self.assertNotIn("finish:", str(self.act(1, text="http://example.org")))
         link = "https://example.org/activate"
         self.act(1, pick(self.act(1, text=link), "finish:"))
@@ -169,3 +169,56 @@ class Delivery(unittest.TestCase):
         menu = self.act(1, pick(self.act(1, manage), "methods:"))
         self.act(1, pick(menu, "choosemethod:1:legacy"))
         self.assertEqual(self.s.available(1), 1)
+
+    def test_quick_completion(self):
+        self.stock("email")
+        self.act(2, "qty:1:150:1")
+        oid, _ = self.pay(self.act(2, text="a@example.org"))
+        card = self.act(1, "inspect:" + oid)
+        self.assertIn("✅ تکمیل سفارش", str(card))
+        preview = self.act(1, pick(card, "complete:"), text="a@example.org")
+        self.assertNotIn("a@example.org", str(preview))
+        self.assertEqual(self.s.fulfillment(oid)["state"], "waiting")
+        confirm = pick(preview, "finish:")
+        jobs = self.act(1, confirm)
+        notices = [j for _, j in jobs if j["chat_id"] == 2]
+        self.assertEqual(len(notices), 1)
+        message = notices[0]["text"]
+        self.assertEqual(message, preview[-1][1]["text"])
+        self.assertIn("تکمیل شد", message)
+        self.assertIn(oid, message)
+        self.assertIn("Test", message)
+        self.assertEqual(self.s.delivery(2, oid), [message])
+        self.assertFalse(any(j["chat_id"] == 2 for _, j in self.act(1, confirm)))
+        self.assertNotIn("finish:", str(self.act(1, "complete:" + oid)))
+
+    def test_custom_completion(self):
+        self.stock("manual")
+        oid, _ = self.pay(self.act(2, "qty:1:150:1"))
+        shortcut = pick(self.act(1, "waiting"), "designitem:fa:completion_notice")
+        editor = self.act(1, shortcut)
+        self.act(1, pick(editor, "designedit:"))
+        msg = {
+            "chat": {"type": "private", "id": 1}, "from": {"id": 1},
+            "text": "🎉 انجام شد",
+            "entities": [{"type": "custom_emoji", "offset": 0, "length": 2, "custom_emoji_id": "123"}],
+        }
+        with self.s.db:
+            jobs = self.b.handle({"message": msg})
+        self.act(1, pick(jobs, "designsave:"))
+        preview = self.act(1, "complete:" + oid)
+        jobs = self.act(1, pick(preview, "finish:"))
+        notice = next(j for _, j in jobs if j["chat_id"] == 2)
+        self.assertEqual(notice["text"], msg["text"])
+        self.assertEqual(notice["entities"], msg["entities"])
+        self.assertEqual(self.act(2, "codes:" + oid)[0][1]["entities"], msg["entities"])
+
+    def test_completion_language_and_cancel(self):
+        self.stock("manual")
+        oid, _ = self.pay(self.act(2, "qty:1:150:1"))
+        self.act(2, "en")
+        preview = self.act(1, "complete:" + oid)
+        self.assertIn("Your order is complete", str(preview))
+        self.act(1, "inspect:" + oid)
+        self.act(1, pick(preview, "finish:"))
+        self.assertEqual(self.s.fulfillment(oid)["state"], "waiting")
