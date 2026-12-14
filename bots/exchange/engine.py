@@ -375,6 +375,14 @@ def finite_change(v):
 def valid_range(high,low):
     return high is not None and low is not None and high>=low>0
 
+def card_range_24h(q,h):
+    """Keep only verified rolling-24h provider extrema on ordinary cards."""
+    if q.period=='24h' and valid_range(q.high,q.low):
+        return q
+    # Intraday history can be incomplete at the window boundaries. Its
+    # extrema belong to the visible chart, not an asserted full-day range.
+    return replace(q,high=None,low=None)
+
 def with_chart_range(q,h):
     if valid_range(q.high,q.low): return q
     if h and h.period in ('24h','available'):
