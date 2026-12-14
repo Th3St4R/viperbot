@@ -191,6 +191,9 @@ DAILY_CRYPTO_IRT=frozenset(('USDT','BTC','BNB','DOGE','ADA','TRX','SOL','DOT','A
 ALIASES = {}
 def norm(s):
     s=unicodedata.normalize('NFKC',s).lower().translate(str.maketrans('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩يك','01234567890123456789یک'))
+    # Telegram may include invisible bidi controls or zero-width characters
+    # when a Latin ticker is pasted into a Persian conversation.
+    s=re.sub(r'[\u061c\u200b\u200d\u200e\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufe0e\ufe0f]','',s)
     s=s.replace('\u200c',' ').replace('٫','.').replace('٬',',')
     return ' '.join(s.split())
 def alias(code, names):
@@ -219,6 +222,13 @@ class Request:
     base: str
     target: str|None=None
 
+def resolve_asset(value):
+    """Canonical identifiers take precedence over descriptive catalog aliases."""
+    code=value.upper()
+    if code in FIAT or code in COINS or code in ASSETS or code==STARS_CODE:
+        return code
+    return ALIASES.get(value)
+
 def parse(text):
     s=norm(text)
     if len(s)>160: return None
@@ -226,7 +236,11 @@ def parse(text):
     s=re.sub(r'\s+(?:چنده|چقدر(?: است)?|چند است|چند میشه|؟|\?)$','',s).strip('؟? ')
     s=re.sub(r'\b(?:to|به|معادل)\b',' ',s).replace('/',' ')
     s=' '.join(s.split())
-    if s in ALIASES:return Request(D(1),ALIASES[s])
+    # Accept Telegram cashtags ($USD, $BTC) without treating arbitrary dollar
+    # amounts or unknown tags as currency requests.
+    s=re.sub(r'(?<!\S)\$(?=[a-z][a-z0-9_]*(?:\s|$))','',s)
+    direct=resolve_asset(s)
+    if direct:return Request(D(1),direct)
     amount=D(1)
     # Written numbers need a word boundary: "دوج" is DOGE, not "دو" + "ج".
     m=re.match(r'^(\d[\d,]*(?:\.\d+)?|\.\d+|(?:یک|دو|سه|چهار|پنج|ده|صد)(?=\s))(?:\s+|(?=[a-z\u0600-\u06ff]))',s)
@@ -239,10 +253,13 @@ def parse(text):
             if s.startswith(word+' '):
                 amount*=mult; s=s[len(word):].strip(); break
     if not 0<amount<=D('1e18'): return None
-    if s in ALIASES: return Request(amount,ALIASES[s])
-    for name in sorted(ALIASES,key=len,reverse=True):
-        if s.startswith(name+' ') and s[len(name)+1:] in ALIASES:
-            return Request(amount,ALIASES[name],ALIASES[s[len(name)+1:]])
+    direct=resolve_asset(s)
+    if direct:return Request(amount,direct)
+    # Try longest names first, resolving both legs by canonical ticker first.
+    boundaries=[i for i,c in enumerate(s) if c==' ']
+    for i in reversed(boundaries):
+        a,b=resolve_asset(s[:i]),resolve_asset(s[i+1:])
+        if a and b:return Request(amount,a,b)
     return None
 
 @dataclass
