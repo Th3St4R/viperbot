@@ -794,6 +794,7 @@ class FixedSourcePriceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(btc.source,a.source)
             m.usd=AsyncMock(side_effect=AssertionError('no USD cross'))
             m.get=AsyncMock(side_effect=RuntimeError('offline'))
+            m.wallex=AsyncMock(side_effect=ValueError('backup unavailable'))
             m.quotes.clear();m.cache.clear()
             for coin in ('USDT','BTC'):
                 with self.assertRaises((ValueError,RuntimeError)):
@@ -1400,3 +1401,65 @@ class RollingDayCardTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(render.call_args.args[3])
                 self.assertEqual(m.chart.call_args.kwargs['interval'],'24H')
         finally:await f.close();await m.close()
+
+
+class ReliableQuoteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_backup_direct_market_units_and_source(self):
+        import httpx,time
+        from unittest.mock import AsyncMock
+        from engine import Quote
+        m=Market()
+        try:
+            m.nob=AsyncMock(side_effect=httpx.ConnectError('offline'))
+            m.get=AsyncMock(return_value={'success':True,'result':{'symbols':{'USDTTMN':{
+                'baseAsset':'USDT','quoteAsset':'TMN','stats':{'lastPrice':'293800','24h_volume':'100',
+                '24h_highPrice':'296115','24h_lowPrice':'290318','24h_ch':-.34}}}}})
+            q=await m.cached_rate('USDT','IRT')
+            self.assertEqual((q.rate,q.high,q.low),(Decimal(293800),Decimal(296115),Decimal(290318)))
+            self.assertIn('Wallex (backup',q.source)
+            self.assertEqual((await m.cached_rate('USDT','IRR')).rate,Decimal(2938000))
+            m.dollar=AsyncMock(side_effect=httpx.ConnectError('offline'))
+            m.local_fx=AsyncMock(return_value=Quote(Decimal(294000),'Iran Market Data / TGJU',time.time(),period='market session'))
+            dollar=await m.cached_rate('USD','IRT')
+            self.assertIn('backup',dollar.source)
+            self.assertEqual(dollar.rate,Decimal(294000))
+            m.local_fx.assert_awaited_once_with('USD')
+            # No backup call when the primary is healthy.
+            m.quotes.clear()
+            m.dollar=AsyncMock(return_value=Quote(Decimal(295000),'Alanchand',time.time()))
+            self.assertEqual((await m.cached_rate('USD','IRT')).rate,Decimal(295000))
+            self.assertEqual(m.local_fx.await_count,1)
+        finally:await m.close()
+
+    async def test_temporary_outage_preserves_original_timestamp(self):
+        import time,httpx
+        from unittest.mock import AsyncMock
+        from engine import Quote
+        m=Market()
+        try:
+            q=Quote(Decimal(293800),'Nobitex',time.time()-50,-.34,Decimal(296115),Decimal(290318),'24h')
+            m.quotes['USDT','IRT']=(time.monotonic()-60,q)
+            m.rate=AsyncMock(side_effect=httpx.ConnectError('offline'))
+            last=await m.cached_rate('USDT','IRT')
+            self.assertEqual((last.rate,last.ts),(q.rate,q.ts))
+            self.assertIn('last recorded; not live',last.source)
+            self.assertIsNone(last.high)
+            self.assertIsNone(last.change)
+            m.quote_failures.clear()
+            m.quotes['USDT','IRT']=(time.monotonic()-60,Quote(q.rate,q.source,time.time()-901))
+            with self.assertRaises(httpx.ConnectError):await m.cached_rate('USDT','IRT')
+        finally:await m.close()
+
+    async def test_render_failure_still_replies_with_price(self):
+        import importlib,time
+        from unittest.mock import AsyncMock,patch
+        from types import SimpleNamespace
+        from engine import Quote
+        b=importlib.import_module('bot')
+        q=Quote(Decimal(293800),'Nobitex',time.time(),period='24h')
+        m=SimpleNamespace(reply=AsyncMock())
+        req=Request(Decimal(1),'USDT','IRT')
+        with patch.object(b,'produce',AsyncMock(side_effect=OSError('image unavailable'))),patch.object(b,'snapshot',AsyncMock(return_value=('IRT',q,[]))),patch.object(b,'caption',return_value='293,800 toman'),patch.object(b,'public_send',AsyncMock()) as err:
+            await b.send_quote(m,None,req)
+            m.reply.assert_awaited_once_with('293,800 toman',parse_mode='HTML')
+            err.assert_not_awaited()
