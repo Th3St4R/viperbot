@@ -309,7 +309,7 @@ def asset_icon(code,premium=True,defaults=False):
     d=json.loads(raw); fallback=esc(d['fallback'])
     return f'<tg-emoji emoji-id="{d["id"]}">{fallback}</tg-emoji>' if premium else fallback
 def known_code(code):
-    return bool(re.fullmatch(r'[A-Z0-9_]{1,20}',code)) and code in FIAT|set(COINS)|set(ASSETS)|{STARS_CODE}
+    return bool(re.fullmatch(r'[A-Z0-9_]{1,20}',code)) and (code in FIAT or code in COINS or code in ASSETS or code==STARS_CODE)
 
 ASSET_GROUPS={'crypto':'ارز دیجیتال','fiat':'ارز کشورها','market':'طلا، سکه و کالا','other':'استارز و سایر','saved':'ایموجی‌های تنظیم‌شده'}
 ASSET_PAGE_SIZE=12
