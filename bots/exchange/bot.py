@@ -6,6 +6,7 @@ import httpx
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from collections import OrderedDict
+from contextvars import ContextVar
 from dotenv import load_dotenv
 load_dotenv()
 from aiogram import Bot, Dispatcher, F
@@ -309,10 +310,31 @@ def asset_icon(code,premium=True,defaults=False):
 def known_code(code):
     return bool(re.fullmatch(r'[A-Z0-9_]{1,20}',code)) and code in FIAT|set(COINS)|set(ASSETS)|{STARS_CODE}
 
-SCOPES={'date':'پیام ساعت و تاریخ','welcome':'منوی شروع','quote':'پیام قیمت','iran_dashboard':'داشبورد بازار ایران','crypto_dashboard':'داشبورد کریپتو','gifts':'گیفت‌ها','stars':'استارز','nft':'NFT','collections':'مجموعه‌ها'}
+SCOPES={'global':'اسپانسر و افزودن به گروه (سراسری)','common':'دکمه‌های ثابت منوهای عمومی','date':'پیام ساعت و تاریخ','welcome':'منوی شروع','quote':'پیام قیمت','iran_dashboard':'داشبورد بازار ایران','crypto_dashboard':'داشبورد کریپتو','gifts':'گیفت‌ها','stars':'استارز','nft':'NFT','collections':'مجموعه‌ها'}
+COMMON_BUTTONS=(
+    ('⭐ ارزهای منتخب','w:favorites'),('🔔 هشدار قیمت','w:alerts'),
+    ('💼 سبد دارایی','w:portfolio'),('📈 نمودار','w:charts'),
+    ('📊 بازار ایران','plus:dash'),('💎 کریپتو','plus:crypto'),
+    ('🧮 ماشین حساب','plus:calc'),('🏠 خانه','u:home'),
+    ('۱۵ دقیقه','u:chart:15M'),('۳۰ دقیقه','u:chart:30M'),('۱ ساعت','u:chart:1H'),
+    ('۴ ساعت','u:chart:4H'),('روزانه','u:chart:1D'),('هفتگی','u:chart:1W'),
+    ('بازگشت','w:market'),('لغو','w:market'),
+    ('➕ افزودن ارز','u:add:fav'),('🔄 تازه‌سازی','w:favorites'),
+    ('➕ هشدار جدید','u:add:alert'),('➕ ثبت / ویرایش دارایی','u:add:holding'),
+    ('🔄 تازه‌سازی','w:portfolio'),('✅ حذف','u:confirmdel'),
+    ('📈 بیشتر یا مساوی','u:dir:up'),('📉 کمتر یا مساوی','u:dir:down'),
+    ('✅ بررسی عضویت','join:check'),('✨ Viper Mini App','miniapp'),
+)
+BUTTON_COLORS=(('پیش‌فرض',''),('🔵 آبی','primary'),('🟢 سبز','success'),('🔴 قرمز','danger'))
+
 def default_buttons(scope):
     def item(label,action,row,style='',icon='',fallback=''):
         return dict(label=label,action=action,row=row,style=style,icon=icon,fallback=fallback)
+    if scope=='global':
+        return [item(setting('sponsor_text','Viper Ping'),'sponsor',1,'primary','brand','🐍'),
+                item('افزودن به گروه','group',2,fallback='➕')]
+    if scope=='common':
+        return [dict(item(label,'cb:'+action,i+1),original_label=label) for i,(label,action) in enumerate(COMMON_BUTTONS)]
     if scope=='welcome':
         return [item('امکانات بازار','market',1,'primary',fallback='📊'),
                 item('افزودن به گروه','group',2,fallback='➕'),
@@ -454,6 +476,24 @@ def migrate_help_button():
 
 def specs_for(scope):
     raw=setting('buttons_'+scope)
+    if scope=='global':
+        defaults=default_buttons(scope)
+        if raw:
+            stored=json.loads(raw)
+            return [dict(next((v for v in stored if v.get('action')==d['action']),d),row=i+1) for i,d in enumerate(defaults)]
+        # Reuse existing customized labels, styles and premium icons without
+        # deleting any old per-screen settings. The global editor owns them now.
+        candidates=[]
+        for name in ('quote','date','welcome'):
+            value=setting('buttons_'+name)
+            if value:
+                try:candidates.extend(json.loads(value))
+                except (ValueError,TypeError):pass
+        value=setting('quote_buttons_v2_backup')
+        if value:
+            try:candidates.extend(json.loads(value))
+            except (ValueError,TypeError):pass
+        return [dict(next((v for v in candidates if v.get('action')==d['action']),d),row=i+1) for i,d in enumerate(defaults)]
     return json.loads(raw) if raw else default_buttons(scope)
 def valid_action(action,scope):
     if action.startswith('url:'):
@@ -467,7 +507,8 @@ def public_keyboard(scope,username='',premium=True,key='',page=0,count=0,slug=''
     rows={}
     for b in specs_for(scope) if specs is None else specs:
         action=b['action']
-        if action.startswith('url:'): attrs={'url':action[4:]}
+        if action.startswith('cb:') and scope=='common': attrs={'callback_data':'txt:noop'}
+        elif action.startswith('url:'): attrs={'url':action[4:]}
         elif action.startswith('quote:'): attrs={'callback_data':'q:'+action[6:]}
         elif action=='group' and username: attrs={'url':'https://t.me/'+username+'?startgroup=true'}
         elif action=='sponsor': attrs={'url':setting('sponsor',os.getenv('SPONSOR','https://t.me/viperping'))}
@@ -507,6 +548,76 @@ async def public_send(m,key,content='',scope=None,slug='',page=0,count=0,items=N
 
 def menu(rows):
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=a) for t,a in row] for row in rows])
+
+def global_button_markup(markup,username,premium=True):
+    """Two mandatory full-width rows, then existing functional controls."""
+    footer=public_keyboard('global',username,premium)
+    rows=list(footer.inline_keyboard) if footer else []
+    urls={b.url for row in rows for b in row if b.url}
+    overrides={(b['action'][3:],b['original_label']):b for b in specs_for('common')
+               if b.get('action','').startswith('cb:') and b.get('original_label')}
+    # Only customized static labels should override native style/icon.
+    if isinstance(markup,InlineKeyboardMarkup):
+        for row in markup.inline_keyboard:
+            kept=[]
+            for b in row:
+                if b.url in urls or (b.url and b.url.startswith('https://t.me/'+username+'?startgroup=')):
+                    continue
+                spec=overrides.get((b.callback_data or ('miniapp' if b.web_app else ''),b.text))
+                if spec and any(spec.get(k) for k in ('edited','emoji_id','fallback')):
+                    eid,fallback=button_icon_data(spec)
+                    label=spec['label'] if premium and eid or not fallback else fallback+' '+spec['label']
+                    b=b.model_copy(update=dict(text=label,style=spec.get('style') or None,icon_custom_emoji_id=eid if premium and eid else None))
+                kept.append(b)
+            if kept:rows.append(kept)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+public_response_context=ContextVar('public_response_context',default=False)
+
+async def public_update_context(handler,event,data):
+    # Restrict mandatory advertising to user responses, not admin previews,
+    # operational messages, backups, broadcasts, or the private image cache.
+    msg=getattr(event,'message',None)
+    cb=getattr(event,'callback_query',None)
+    inline=getattr(event,'inline_query',None)
+    user=getattr(msg or cb or inline,'from_user',None)
+    public=bool(user and not user.is_bot)
+    if public and user.id==ADMIN and not inline:
+        private=(msg or getattr(cb,'message',None))
+        if private and private.chat.type=='private':
+            action=cb.data or '' if cb else ''
+            command=(getattr(msg,'text',None) or '').split(' ',1)[0].split('@')[0]
+            admin_cmds={'/admin','/texts','/design','/buttons','/emojis','/setbrand','/setsponsor','/setad','/setemoji','/emojiid','/health','/marketadmin','/maintenance','/block','/unblock','/cache','/warm','/providers','/provider','/channeladd','/channeldel','/channels','/broadcast','/broadcastcancel'}
+            admin_action=action.startswith(('a:','txt:','bc:')) or (action.startswith('plus:') and action not in ('plus:calc','plus:dash','plus:dashhd','plus:crypto'))
+            admin_flow=(ui_state.get(ADMIN) or {}).get('stage','').startswith('admin_')
+            editing=text_edit.get('stage') in ('text_input','asset_code','asset_input','button_input','button_label')
+            public=not (admin_action or command in admin_cmds or (not cb and command!='/start' and (admin_flow or editing)))
+    token=public_response_context.set(public)
+    try:return await handler(event,data)
+    finally:public_response_context.reset(token)
+
+async def public_response_markup(make_request,bot,method):
+    if not public_response_context.get():return await make_request(bot,method)
+    kind=getattr(method,'__api_method__','')
+    if kind=='answerInlineQuery':
+        username=(await bot.me()).username
+        results=[v.model_copy(update={'reply_markup':global_button_markup(getattr(v,'reply_markup',None),username,False)}) for v in method.results]
+        return await make_request(bot,method.model_copy(update={'results':results}))
+    if kind not in ('sendMessage','sendPhoto','sendVideo','sendAnimation','sendAudio','sendDocument','sendVoice','sendSticker','editMessageText','editMessageCaption','editMessageMedia','editMessageReplyMarkup'):
+        return await make_request(bot,method)
+    old=getattr(method,'reply_markup',None)
+    if old is not None and not isinstance(old,InlineKeyboardMarkup):return await make_request(bot,method)
+    # Do not advertise above an administrator-only keyboard.
+    if old and any((b.callback_data or '').startswith(('txt:','a:','bc:')) for row in old.inline_keyboard for b in row) and kind=='editMessageReplyMarkup':
+        return await make_request(bot,method)
+    username=(await bot.me()).username
+    kb=global_button_markup(old,username)
+    try:return await make_request(bot,method.model_copy(update={'reply_markup':kb}))
+    except TelegramBadRequest as exc:
+        if 'message is not modified' in str(exc).lower():raise
+        if not any(b.icon_custom_emoji_id for row in kb.inline_keyboard for b in row):raise
+        kb=global_button_markup(old,username,False)
+        return await make_request(bot,method.model_copy(update={'reply_markup':kb}))
 def text_menu():
     return menu([[('📝 متن‌ها و قالب قیمت','txt:list:0')],[('📊 کپشن بازار ایران','txt:field:dashboard_caption'),('💎 کپشن کریپتو','txt:field:crypto_caption')],[('💎 ایموجی ارزها','txt:asset')],[('🗓 متن تاریخ','txt:field:date_message')],[('🎛 دکمه‌ها','txt:buttons')],[('بازگشت به مدیریت','a:home')]])
 def fields_menu(page):
@@ -521,6 +632,8 @@ def scope_menu():
     return menu([[(label,'txt:scope:'+k)] for k,label in SCOPES.items()]+[[('بازگشت','txt:menu')]])
 def buttons_menu(scope):
     rows=[[(str(i+1)+'. '+b['label'][:40],f'txt:button:{scope}:{i}')] for i,b in enumerate(specs_for(scope))]
+    if scope in ('global','common'):
+        return menu(rows+[[('پیش‌نمایش','txt:kbpreview:'+scope),('بازگردانی پیش‌فرض','txt:kbreset:'+scope)],[('بازگشت','txt:buttons')]])
     return menu(rows+[[('➕ افزودن','txt:add:'+scope),('پیش‌نمایش','txt:kbpreview:'+scope)],[('بازگردانی پیش‌فرض','txt:kbreset:'+scope)],[('بازگشت','txt:buttons')]])
 def begin(**kwargs):
     text_edit.clear(); text_edit.update(expires=time.monotonic()+900,nonce=secrets.token_urlsafe(10),**kwargs)
@@ -915,18 +1028,33 @@ async def text_action(c:CallbackQuery,bot:Bot):
     if action=='kbreset':
         begin(stage='preview',scope=scope,setting='buttons_'+scope,value='')
         await m.answer('دکمه‌های پیش‌فرض برگردند؟',reply_markup=confirm()); return
+    if scope in ('global','common') and action in ('add','bd','bu','bn','ba'):return
     if action=='add':
         if len(specs)>=24: await m.answer('حداکثر ۲۴ دکمه در هر بخش.'); return
         i=len(specs)
-    elif action in ('button','be','ba','bd','bu','bn'):
-        if len(p)!=4 or not p[3].isdigit() or int(p[3])>=len(specs): return
+    elif action in ('button','be','ba','bd','bu','bn','color','setcolor'):
+        if len(p)!=(5 if action=='setcolor' else 4) or not p[3].isdigit() or int(p[3])>=len(specs): return
         i=int(p[3])
     else: return
     if action=='button':
         b=specs[i]; tail=scope+':'+str(i)
         await m.answer('🎛 متن فعلی دکمه اینه:')
         await show_current_button(m,b)
-        await m.answer('چه تغییری می‌خوای بدی؟',reply_markup=menu([[('✏️ ویرایش متن و ایموجی','txt:be:'+tail),('حذف','txt:bd:'+tail)],[('⬆️ بالا','txt:bu:'+tail),('⬇️ پایین','txt:bn:'+tail)],[('تنظیمات پیشرفته','txt:ba:'+tail)],[('بازگشت','txt:scope:'+scope)]])); return
+        rows=[[('✏️ ویرایش متن و ایموجی','txt:be:'+tail),('🎨 رنگ دکمه','txt:color:'+tail)]]
+        if scope=='global' and b['action']=='sponsor':rows.append([('🔗 لینک اسپانسر','a:input:sponsor')])
+        if scope not in ('global','common'):
+            rows.extend([[('حذف','txt:bd:'+tail),('تنظیمات پیشرفته','txt:ba:'+tail)],[('⬆️ بالا','txt:bu:'+tail),('⬇️ پایین','txt:bn:'+tail)]])
+        await m.answer('چه تغییری می‌خوای بدی؟',reply_markup=menu(rows+[[('بازگشت','txt:scope:'+scope)]])); return
+    if action=='color':
+        tail=scope+':'+str(i)
+        await m.answer('رنگ دکمه را انتخاب کن:',reply_markup=menu([[(label,'txt:setcolor:'+tail+':'+str(j))] for j,(label,_) in enumerate(BUTTON_COLORS)]+[[('بازگشت','txt:button:'+tail)]]));return
+    if action=='setcolor':
+        if not p[4].isdigit() or int(p[4])>=len(BUTTON_COLORS):return
+        item=dict(specs[i],style=BUTTON_COLORS[int(p[4])][1],edited=True)
+        specs[i]=item
+        begin(stage='preview',scope=scope,setting='buttons_'+scope,value=json.dumps(specs,ensure_ascii=False))
+        await m.answer('پیش‌نمایش رنگ انتخابی:',reply_markup=label_preview(item))
+        await m.answer('ذخیره شود؟',reply_markup=confirm());return
     if action in ('bd','bu','bn'):
         if action=='bd': specs.pop(i)
         else:
@@ -977,7 +1105,7 @@ async def capture_text(m,bot):
         try:await m.answer('👀 پیش‌نمایش دکمه جدید:',reply_markup=label_preview(item))
         except TelegramBadRequest:
             await m.answer('⚠️ تلگرام این ایموجی را برای دکمه نپذیرفت. ایموجی دیگری یا متن معمولی بفرست.');return True
-        specs[i]=item
+        specs[i]=dict(item,edited=True)
         text_edit.update(stage='preview',setting='buttons_'+scope,value=json.dumps(specs,ensure_ascii=False))
         await m.answer('✅ همین تغییر ذخیره بشه؟',reply_markup=confirm());return True
     if stage=='button_input':
@@ -2040,6 +2168,8 @@ async def main():
     migrate_help_button()
     migrate_dashboard_caption()
     bot=Bot(TOKEN)
+    dp.update.outer_middleware(public_update_context)
+    bot.session.middleware(public_response_markup)
     dp.message.middleware(sponsor_gate);dp.callback_query.middleware(sponsor_gate)
     market.quote_ttl=int(setting('quote_ttl','12'))
     market.disabled=set(json.loads(setting('disabled_providers','[]')))
