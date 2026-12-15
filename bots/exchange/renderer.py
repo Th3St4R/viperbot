@@ -124,7 +124,9 @@ def render_conversion(base,target,quote,amount=D(1),brand='Viper Exchange',extra
         stat_tile(d,(662,606,906,727),('24H HIGH' if quote.period=='24h' else 'HIGH')+' / '+target,fmt_rate(quote.high),HIGH_STYLE)
         stat_tile(d,(918,606,1162,727),('24H LOW' if quote.period=='24h' else 'LOW')+' / '+target,fmt_rate(quote.low),LOW_STYLE)
     if extra:put(132,751,'  •  '.join(money(amount*q.rate,c,amount==1)+' '+code(c) for c,q in extra),1025,27,True)
-    put(132,806,conversion_basis(base,target,quote),1025,22,True,muted)
+    # Keep provider names out of public artwork. Preserve material rate qualifications.
+    if 'estimate' in quote.source.lower():put(132,806,'CROSS RATE (ESTIMATE)',1025,22,True,muted)
+    elif 'reference' in quote.source.lower() or 'dated purchase' in quote.source.lower():put(132,806,'REFERENCE RATE',1025,22,True,muted)
     if amount==1:put(1160,806,'24H CHART UNAVAILABLE',410,18,False,muted,'ra')
     stamp=datetime.fromtimestamp(quote.ts,timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
     if 'last recorded; not live' in quote.source:stamp='LAST RECORDED · '+stamp
@@ -146,8 +148,10 @@ def render(base,target,quote,points,brand='Viper Exchange',extra=()):
     d.text((105,108),name.upper(),font=fit(d,name.upper(),1090,36),fill=ink)
     pair=f'{base} / {target}'
     d.text((105,166),pair,font=fit(d,pair,520,27,False),fill=muted)
-    basis=conversion_basis(base,target,quote)
-    d.text((1190,180),basis,font=fit(d,basis,545,18),fill=muted,anchor='ra')
+    if 'estimate' in quote.source.lower():
+        d.text((1190,180),'ESTIMATED RATE',font=font(18,True),fill=muted,anchor='ra')
+    elif 'reference' in quote.source.lower() or 'dated purchase' in quote.source.lower():
+        d.text((1190,180),'REFERENCE RATE',font=font(18,True),fill=muted,anchor='ra')
     price=('$' if target=='USD' else '')+fmt_rate(quote.rate)
     d.text((102,220),price,font=fit(d,price,1080,100),fill=ink)
     unit='UNIT PRICE  ·  '+target
@@ -187,7 +191,8 @@ def render(base,target,quote,points,brand='Viper Exchange',extra=()):
         title='LAST 24H' if intraday else 'PRICE HISTORY'
         if intraday and history.period!='24h':title+=' (PARTIAL)'
         d.text((109,487),title,font=fit(d,title,390,22),fill=ink)
-        tag=history.interval+' OHLC  •  '+history.source
+        tag=history.interval+' OHLC'
+        if history.source.lower() not in quote.source.lower():tag+='  •  SEPARATE MARKET'
         d.text((1190,498),tag,font=fit(d,tag,730,19,False),anchor='ra',fill=muted)
         x0,y0,x1,y1=290,540,1190,735 if volume is not None else 770
         span=hi-lo;pad=span*D('.10') if span else max(abs(hi)*D('.002'),D('.000000000001'))
