@@ -568,6 +568,7 @@ def global_button_markup(markup,username,premium=True):
                     eid,fallback=button_icon_data(spec)
                     label=spec['label'] if premium and eid or not fallback else fallback+' '+spec['label']
                     b=b.model_copy(update=dict(text=label,style=spec.get('style') or None,icon_custom_emoji_id=eid if premium and eid else None))
+                if not premium and b.icon_custom_emoji_id:b=b.model_copy(update={'icon_custom_emoji_id':None})
                 kept.append(b)
             if kept:rows.append(kept)
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -631,7 +632,7 @@ def fields_menu(page):
 def scope_menu():
     return menu([[(label,'txt:scope:'+k)] for k,label in SCOPES.items()]+[[('بازگشت','txt:menu')]])
 def buttons_menu(scope):
-    rows=[[(str(i+1)+'. '+b['label'][:40],f'txt:button:{scope}:{i}')] for i,b in enumerate(specs_for(scope))]
+    rows=[[(str(i+1)+'. '+b['label'][:40],f'txt:button:{scope}:{i}')] for i,b in enumerate(specs_for(scope)) if scope=='global' or b['action'] not in ('sponsor','group')]
     if scope in ('global','common'):
         return menu(rows+[[('پیش‌نمایش','txt:kbpreview:'+scope),('بازگردانی پیش‌فرض','txt:kbreset:'+scope)],[('بازگشت','txt:buttons')]])
     return menu(rows+[[('➕ افزودن','txt:add:'+scope),('پیش‌نمایش','txt:kbpreview:'+scope)],[('بازگردانی پیش‌فرض','txt:kbreset:'+scope)],[('بازگشت','txt:buttons')]])
@@ -1022,11 +1023,14 @@ async def text_action(c:CallbackQuery,bot:Bot):
     if action=='scope':
         await m.answer('دکمه‌های '+SCOPES[scope],reply_markup=buttons_menu(scope)); return
     if action=='kbpreview':
-        try: await m.answer('پیش‌نمایش دکمه‌ها',reply_markup=public_keyboard(scope,(await bot.me()).username,key='preview',page=1,count=24,slug='PlushPepe-123',items=[InlineKeyboardButton(text='نمونه',url='https://fragment.com/gifts')]))
+        username=(await bot.me()).username
+        kb=public_keyboard(scope,username,key='preview',page=1,count=24,slug='PlushPepe-123',items=[InlineKeyboardButton(text='نمونه',url='https://fragment.com/gifts')])
+        if scope not in ('global','common'):kb=global_button_markup(kb,username)
+        try: await m.answer('پیش‌نمایش دکمه‌ها',reply_markup=kb)
         except TelegramBadRequest: await m.answer('تلگرام این دکمه یا ایموجی را نپذیرفت.')
         return
     if action=='kbreset':
-        begin(stage='preview',scope=scope,setting='buttons_'+scope,value='')
+        begin(stage='preview',scope=scope,setting='buttons_'+scope,value=json.dumps(default_buttons(scope),ensure_ascii=False) if scope=='global' else '')
         await m.answer('دکمه‌های پیش‌فرض برگردند؟',reply_markup=confirm()); return
     if scope in ('global','common') and action in ('add','bd','bu','bn','ba'):return
     if action=='add':
@@ -1053,7 +1057,8 @@ async def text_action(c:CallbackQuery,bot:Bot):
         item=dict(specs[i],style=BUTTON_COLORS[int(p[4])][1],edited=True)
         specs[i]=item
         begin(stage='preview',scope=scope,setting='buttons_'+scope,value=json.dumps(specs,ensure_ascii=False))
-        await m.answer('پیش‌نمایش رنگ انتخابی:',reply_markup=label_preview(item))
+        try:await m.answer('پیش‌نمایش رنگ انتخابی:',reply_markup=label_preview(item))
+        except TelegramBadRequest:await m.answer('پیش‌نمایش رنگ انتخابی:',reply_markup=label_preview(item,False))
         await m.answer('ذخیره شود؟',reply_markup=confirm());return
     if action in ('bd','bu','bn'):
         if action=='bd': specs.pop(i)
