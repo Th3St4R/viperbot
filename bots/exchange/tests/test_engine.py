@@ -1230,13 +1230,15 @@ class ObsoleteCaptionDeliveryTests(unittest.IsolatedAsyncioTestCase):
         old='عنوان دلخواه\n🕒 زمان و \u2067تغییرات\u2069 بر اساس داده موجود هر منبع.\nمتن دیگر'
         raw=json.dumps({'text':old,'entities':[]},ensure_ascii=False)
         settings={'text_'+k:raw for k in b.CAPTION_KEYS}
-        m=SimpleNamespace(chat=SimpleNamespace(type='group'),answer_photo=AsyncMock(return_value=SimpleNamespace(photo=[])))
+        m=SimpleNamespace(chat=SimpleNamespace(type='group'),bot=SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(username='examplebot'))),answer_photo=AsyncMock(return_value=SimpleNamespace(photo=[])))
         with patch.object(b,'setting',side_effect=lambda k,d='':settings.get(k,d)), \
              patch.object(b.fast_market,'grid_data',AsyncMock(return_value=([],b'fixture'))), \
              patch.object(b.fast_market,'photo',return_value=None):
             for mode in ('iran','crypto'):
                 await b.send_market_dashboard(m,mode)
                 self.assertEqual(m.answer_photo.call_args.kwargs['caption'],'عنوان دلخواه\nمتن دیگر')
+                rows=m.answer_photo.call_args.kwargs['reply_markup'].inline_keyboard
+                self.assertEqual(rows[1][0].url,'https://t.me/examplebot?startgroup=true')
             for key in b.CAPTION_KEYS:
                 for premium in (True,False):
                     self.assertEqual(b.tmpl(key,premium=premium),'عنوان دلخواه\nمتن دیگر')
@@ -1457,11 +1459,14 @@ class ReliableQuoteTests(unittest.IsolatedAsyncioTestCase):
         from engine import Quote
         b=importlib.import_module('bot')
         q=Quote(Decimal(293800),'Nobitex',time.time(),period='24h')
-        m=SimpleNamespace(reply=AsyncMock())
+        m=SimpleNamespace(reply=AsyncMock(),bot=SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(username='examplebot'))))
         req=Request(Decimal(1),'USDT','IRT')
         with patch.object(b,'produce',AsyncMock(side_effect=OSError('image unavailable'))),patch.object(b,'snapshot',AsyncMock(return_value=('IRT',q,[]))),patch.object(b,'caption',return_value='293,800 toman'),patch.object(b,'public_send',AsyncMock()) as err:
             await b.send_quote(m,None,req)
-            m.reply.assert_awaited_once_with('293,800 toman',parse_mode='HTML')
+            self.assertEqual(m.reply.await_count,1)
+            self.assertEqual(m.reply.await_args.args,('293,800 toman',))
+            self.assertEqual(m.reply.await_args.kwargs['parse_mode'],'HTML')
+            self.assertEqual(m.reply.await_args.kwargs['reply_markup'].inline_keyboard[1][0].url,'https://t.me/examplebot?startgroup=true')
             err.assert_not_awaited()
 
 
@@ -1491,7 +1496,7 @@ class SharedButtonsAndAssetPickerTests(unittest.IsolatedAsyncioTestCase):
             fallback=b.global_button_markup(old,'examplebot',False)
             self.assertIsNone(fallback.inline_keyboard[0][0].icon_custom_emoji_id)
 
-    async def test_middleware_public_reply_and_admin_exclusion(self):
+    async def test_middleware_only_keeps_explicit_feature_footer(self):
         import importlib
         from unittest.mock import AsyncMock,patch
         from types import SimpleNamespace
@@ -1499,14 +1504,24 @@ class SharedButtonsAndAssetPickerTests(unittest.IsolatedAsyncioTestCase):
         b=importlib.import_module('bot')
         bot=SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(username='examplebot')))
         send=AsyncMock()
-        method=SendMessage(chat_id=22,text='price')
+        method=SendMessage(chat_id=22,text='menu')
         with patch.object(b,'setting',side_effect=lambda k,d='':d):
             token=b.public_response_context.set(True)
-            try:await b.public_response_markup(send,bot,method)
+            try:
+                await b.public_response_markup(send,bot,method)
+                self.assertIsNone(send.await_args.args[1].reply_markup)
+                nav=method.model_copy(update={'reply_markup':b.market_menu()})
+                await b.public_response_markup(send,bot,nav)
+                self.assertFalse(any(x.url for row in send.await_args.args[1].reply_markup.inline_keyboard for x in row))
+                result=method.model_copy(update={'text':'price','reply_markup':b.keyboard('abc','examplebot')})
+                await b.public_response_markup(send,bot,result)
+                rows=send.await_args.args[1].reply_markup.inline_keyboard
+                self.assertIn('viperping',rows[0][0].url)
+                self.assertEqual(rows[1][0].url,'https://t.me/examplebot?startgroup=true')
+                self.assertEqual(rows[2][0].callback_data,'r:abc')
+                welcome=b.welcome_keyboard('examplebot')
+                self.assertFalse(any(x.url for row in welcome.inline_keyboard for x in row))
             finally:b.public_response_context.reset(token)
-            result=send.await_args.args[1]
-            self.assertEqual(len(result.reply_markup.inline_keyboard),2)
-            self.assertIn('viperping',result.reply_markup.inline_keyboard[0][0].url)
             send.reset_mock()
             await b.public_response_markup(send,bot,method)
             self.assertIsNone(send.await_args.args[1].reply_markup)
@@ -1546,3 +1561,21 @@ class SharedButtonsAndAssetPickerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(b.text_edit['code'],'USDT')
             self.assertEqual(b.text_edit['asset_page'],2)
             self.assertEqual(b.text_edit['asset_group'],'crypto')
+
+
+class FeatureOnlyFooterTests(unittest.IsolatedAsyncioTestCase):
+    async def test_result_and_error_with_same_scope(self):
+        import importlib
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock,patch
+        b=importlib.import_module('bot')
+        m=SimpleNamespace(bot=SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(username='examplebot'))),answer=AsyncMock())
+        with patch.object(b,'setting',side_effect=lambda k,d='':d):
+            await b.public_send(m,'nft_error',scope='nft',slug='PlushPepe-123')
+            urls=[x.url for row in m.answer.await_args.kwargs['reply_markup'].inline_keyboard for x in row]
+            self.assertEqual(urls,['https://t.me/nft/PlushPepe-123'])
+            await b.public_send(m,'nft','result',scope='nft',slug='PlushPepe-123',result=True)
+            urls=[x.url for row in m.answer.await_args.kwargs['reply_markup'].inline_keyboard for x in row]
+            self.assertEqual(urls[:2],['https://t.me/viperping','https://t.me/examplebot?startgroup=true'])
+            await b.public_send(m,'quote_error')
+            self.assertIsNone(m.answer.await_args.kwargs['reply_markup'])
