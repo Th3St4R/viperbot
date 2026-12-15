@@ -1463,3 +1463,86 @@ class ReliableQuoteTests(unittest.IsolatedAsyncioTestCase):
             await b.send_quote(m,None,req)
             m.reply.assert_awaited_once_with('293,800 toman',parse_mode='HTML')
             err.assert_not_awaited()
+
+
+class SharedButtonsAndAssetPickerTests(unittest.IsolatedAsyncioTestCase):
+    def test_footer_order_dedup_and_saved_styles(self):
+        import importlib,json
+        from unittest.mock import patch
+        from aiogram.types import InlineKeyboardMarkup,InlineKeyboardButton
+        b=importlib.import_module('bot')
+        sponsor='https://t.me/viperping'
+        group='https://t.me/examplebot?startgroup=true'
+        specs=[dict(label='VIP Sponsor',action='sponsor',row=9,style='danger',emoji_id='12345',fallback='🐍'),
+               dict(label='Add me',action='group',row=1,style='success')]
+        common=[dict(label='Market home',action='cb:w:market',original_label='بازگشت',row=1,style='primary',edited=True)]
+        values={'buttons_global':json.dumps(specs),'buttons_common':json.dumps(common),'sponsor':sponsor}
+        old=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text='old',url=sponsor),InlineKeyboardButton(text='old group',url=group)],[InlineKeyboardButton(text='بازگشت',callback_data='w:market')]])
+        with patch.object(b,'setting',side_effect=lambda k,d='':values.get(k,d)):
+            kb=b.global_button_markup(old,'examplebot')
+            rows=kb.inline_keyboard
+            self.assertEqual(len(rows),3)
+            self.assertEqual((rows[0][0].url,rows[1][0].url),(sponsor,group))
+            self.assertEqual((rows[0][0].style,rows[1][0].style),('danger','success'))
+            self.assertEqual(rows[0][0].icon_custom_emoji_id,'12345')
+            self.assertEqual(rows[2][0].text,'Market home')
+            self.assertEqual(rows[2][0].callback_data,'w:market')
+            self.assertEqual(b.global_button_markup(kb,'examplebot'),kb)
+            fallback=b.global_button_markup(old,'examplebot',False)
+            self.assertIsNone(fallback.inline_keyboard[0][0].icon_custom_emoji_id)
+
+    async def test_middleware_public_reply_and_admin_exclusion(self):
+        import importlib
+        from unittest.mock import AsyncMock,patch
+        from types import SimpleNamespace
+        from aiogram.methods import SendMessage
+        b=importlib.import_module('bot')
+        bot=SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(username='examplebot')))
+        send=AsyncMock()
+        method=SendMessage(chat_id=22,text='price')
+        with patch.object(b,'setting',side_effect=lambda k,d='':d):
+            token=b.public_response_context.set(True)
+            try:await b.public_response_markup(send,bot,method)
+            finally:b.public_response_context.reset(token)
+            result=send.await_args.args[1]
+            self.assertEqual(len(result.reply_markup.inline_keyboard),2)
+            self.assertIn('viperping',result.reply_markup.inline_keyboard[0][0].url)
+            send.reset_mock()
+            await b.public_response_markup(send,bot,method)
+            self.assertIsNone(send.await_args.args[1].reply_markup)
+
+    def test_asset_categories_cover_registry_and_pagination(self):
+        import importlib,json
+        from unittest.mock import patch
+        b=importlib.import_module('bot')
+        values={'asset_emoji_USDT':json.dumps({'id':'12345','fallback':'💎'})}
+        with patch.object(b,'setting',side_effect=lambda k,d='':values.get(k,d)),patch.dict(b.COINS,{'TESTCOIN':('test-coin','')}):
+            groups=b.asset_groups()
+            found=set().union(*(set(groups[k]) for k in ('fiat','crypto','market','other')))
+            expected={c for c in set(b.FIAT)|set(b.COINS)|set(b.ASSETS)|{b.STARS_CODE} if b.known_code(c)}
+            self.assertEqual(found,expected)
+            self.assertIn('TESTCOIN',groups['crypto'])
+            self.assertIn('USD',groups['fiat'])
+            self.assertEqual(groups['saved'],['USDT'])
+            page=groups['crypto'].index('USDT')//b.ASSET_PAGE_SIZE
+            _,kb=b.asset_page('crypto',page)
+            buttons=[x for row in kb.inline_keyboard for x in row]
+            item=next(x for x in buttons if x.callback_data.startswith('txt:assetpick:USDT:'))
+            self.assertEqual(item.icon_custom_emoji_id,'12345')
+            self.assertIn('✅',item.text)
+            self.assertTrue(all(len(x.callback_data.encode())<=64 for x in buttons))
+            _,last=b.asset_page('crypto',999999)
+            self.assertLessEqual(len(last.inline_keyboard),b.ASSET_PAGE_SIZE+2)
+
+    async def test_picker_preserves_return_page(self):
+        import importlib
+        from unittest.mock import AsyncMock,patch
+        from types import SimpleNamespace
+        b=importlib.import_module('bot')
+        m=SimpleNamespace(answer=AsyncMock())
+        with patch.object(b,'setting',side_effect=lambda k,d='':d),patch.object(b,'text_edit',{}):
+            await b.choose_asset_emoji(m,'USDT','crypto',2)
+            self.assertEqual(b.text_edit['stage'],'asset_input')
+            self.assertEqual(b.text_edit['code'],'USDT')
+            self.assertEqual(b.text_edit['asset_page'],2)
+            self.assertEqual(b.text_edit['asset_group'],'crypto')
