@@ -725,6 +725,20 @@ class Market:
         if intraday:
             return recent_history(History(candles,'15m' if resolution=='15' else '1H','Nobitex','available'),end)
         return History(candles[-45:],'1D','Nobitex','daily')
+    async def wallex_history(self,a,b,quote=None):
+        # Wallex officially documents hourly OHLC for TMN markets.
+        end=int(time.time())
+        data=await self.get(('ohlc-wallex',a,'60'),'https://api.wallex.ir/v1/udf/history',
+            {'symbol':a+'TMN','resolution':'60','from':end-86400,'to':end},ttl=120)
+        if data.get('s')!='ok':return History()
+        n=len(data['t'])
+        if not all(isinstance(data.get(k),list) and len(data[k])==n for k in ('o','h','l','c')):return History()
+        volume=data.get('v')
+        if not isinstance(volume,list) or len(volume)!=n:volume=[None]*n
+        candles=candle_rows(zip(data['t'],data['o'],data['h'],data['l'],data['c'],volume),D(10 if b=='IRR' else 1))
+        if quote and candles and not D('0.4')<=candles[-1].close/quote.rate<=D('2.5'):return History()
+        return recent_history(History(candles,'1H','Wallex','available'),end)
+
     async def chart(self,a,b,quote=None,interval=None):
         """Actual provider OHLC in requested currency; no synthetic crosses."""
         strict=interval=='24H'
@@ -744,6 +758,24 @@ class Market:
                 return await self.iran_daily(symbol,native,D(10 if b=='IRR' else 1),quote)
             if a not in COINS:return History()
             if b in ('IRT','IRR'):
+                if strict:
+                    # Prefer the source of the displayed quote. If its OHLC
+                    # is down, a separately labelled real exchange is valid.
+                    async def attempt(name,fn):
+                        try:
+                            h=recent_history(await asyncio.wait_for(fn(),2.5))
+                            if h:return h
+                            logging.info('History %s %s/%s: no recent candles',name,a,b)
+                        except Exception as exc:
+                            logging.info('History %s %s/%s: %s',name,a,b,type(exc).__name__)
+                        return History()
+                    nob=[('Nobitex '+res,lambda res=res:self.nob_history(a,b,quote,res)) for res in ('15','60')]
+                    wal=[('Wallex 60',lambda:self.wallex_history(a,b,quote))]
+                    providers=wal+nob if quote and quote.source.startswith('Wallex') else nob+wal
+                    for name,fn in providers:
+                        h=await attempt(name,fn)
+                        if h:return h
+                    return History()
                 resolutions=('15','60') if strict else ('D',) if interval in ('1D','1W') else ('15','D')
                 for res in resolutions:
                     try:
