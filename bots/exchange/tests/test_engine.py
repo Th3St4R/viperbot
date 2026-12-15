@@ -1377,6 +1377,7 @@ class RollingDayCardTests(unittest.IsolatedAsyncioTestCase):
         try:
             q=Quote(Decimal(294000),'Nobitex',time.time(),None,None,None,'24h')
             m.nob_history=AsyncMock(return_value=History())
+            m.wallex_history=AsyncMock(return_value=History())
             m.iran_daily=AsyncMock(side_effect=AssertionError('daily fallback forbidden'))
             self.assertFalse(await m.chart('USDT','IRT',q,interval='24H'))
             self.assertEqual([x.args[-1] for x in m.nob_history.await_args_list],['15','60'])
@@ -1596,3 +1597,53 @@ class FeatureOnlyFooterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(urls[:2],['https://t.me/viperping','https://t.me/examplebot?startgroup=true'])
             await b.public_send(m,'quote_error')
             self.assertIsNone(m.answer.await_args.kwargs['reply_markup'])
+
+
+class IntradayChartRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_wallex_hourly_fallback_preserves_toman_and_rolling_window(self):
+        import time
+        from engine import Quote,History
+        from unittest.mock import AsyncMock
+        m=Market()
+        try:
+            now=int(time.time())
+            hour=now//3600*3600
+            stamps=[hour-48*3600,hour-7200,hour-3600,hour]
+            data={'s':'ok','t':stamps,'o':[206698,290000,291000,292000],
+                  'h':[207000,292000,293000,293000],'l':[206000,289000,290000,291000],
+                  'c':[206900,291000,292000,292500],'v':[5,10,12,1]}
+            m.nob_history=AsyncMock(return_value=History())
+            m.get=AsyncMock(return_value=data)
+            q=Quote(Decimal(292000),'Nobitex',now,period='24h')
+            h=await m.chart('USDT','IRT',q,interval='24H')
+            self.assertEqual((h.source,h.interval),('Wallex','1H'))
+            self.assertEqual([x.ts for x in h.candles],stamps[1:3])
+            self.assertEqual(min(x.low for x in h.candles),Decimal(289000))
+            self.assertEqual(m.get.call_args.args[2]['symbol'],'USDTTMN')
+            self.assertEqual(m.get.call_args.args[2]['resolution'],'60')
+            self.assertEqual(q.source,'Nobitex')
+            self.assertEqual((await m.wallex_history('USDT','IRR')).candles[-1].close,Decimal(2920000))
+            m.nob_history.reset_mock()
+            await m.chart('USDT','IRT',Quote(q.rate,'Wallex (backup)',now),interval='24H')
+            m.nob_history.assert_not_awaited()
+        finally:await m.close()
+
+    async def test_cold_crypto_history_is_not_dropped_after_650ms(self):
+        import asyncio,time
+        from unittest.mock import AsyncMock,patch
+        from engine import Quote,History,candle_rows
+        from assets.market_plus import FastMarket
+        now=time.time();q=Quote(Decimal(292000),'Nobitex',now)
+        h=History(candle_rows([(now-3600,290000,292000,289000,291000),
+                               (now-1800,291000,293000,290000,292000)]),'15m','Nobitex','available')
+        m=Market();f=FastMarket(m,lambda:'Viper','/tmp/no-art')
+        async def slower(*args,**kwargs):
+            await asyncio.sleep(.8)
+            return h
+        try:
+            m.cached_rate=AsyncMock(return_value=q)
+            m.chart=AsyncMock(side_effect=slower)
+            with patch('assets.market_plus.render',return_value=b'card') as render:
+                await f.get(Request(Decimal(1),'USDT','IRT'))
+                self.assertTrue(render.call_args.args[3])
+        finally:await f.close();await m.close()
