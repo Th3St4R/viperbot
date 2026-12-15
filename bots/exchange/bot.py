@@ -698,7 +698,10 @@ async def public_response_markup(make_request,bot,method):
     # Ordinary replies, navigation and errors do not acquire advertising.
     # Result senders opt in explicitly via global_button_markup.
     if old is None:return await make_request(bot,method)
-    kb=customize_public_controls(old)
+    try:kb=customize_public_controls(old)
+    except (sqlite3.Error,ValueError,TypeError,KeyError) as exc:
+        logging.warning('Button customization unavailable: %s',type(exc).__name__)
+        kb=old
     try:return await make_request(bot,method.model_copy(update={'reply_markup':kb}))
     except TelegramBadRequest as exc:
         if 'message is not modified' in str(exc).lower():raise
@@ -2151,15 +2154,24 @@ async def quote_message(m:Message,bot:Bot):
     track(m.from_user.id,req)
     await send_quote(m,bot,req)
 
+async def optional_quote_footer(m):
+    """A broken customization must never suppress a valid text quote."""
+    try:
+        return global_button_markup(None,(await m.bot.me()).username,False)
+    except Exception as exc:
+        logging.warning('Quote footer unavailable: %s',type(exc).__name__)
+        return None
+
 async def send_quote_text_fallback(m,req):
     """Image and Telegram media failures must not hide an available rate."""
     target,q,extra=await snapshot(req)
     q=card_range_24h(q,History())
     extra=[(code,card_range_24h(x,History())) for code,x in extra]
+    kb=await optional_quote_footer(m)
     try:
         text=caption(req,target,q,extra,False,True)
-        return await m.reply(text,parse_mode='HTML',reply_markup=global_button_markup(None,(await m.bot.me()).username,False))
-    except (TelegramBadRequest,ValueError,TypeError,KeyError):
+        return await m.reply(text,parse_mode='HTML',reply_markup=kb)
+    except (TelegramBadRequest,ValueError,TypeError,KeyError,sqlite3.Error):
         # Independent plain-text fallback if a custom caption is invalid.
         lines=[f'{fmt_amount(req.amount)} {req.base} = {shown_price(req.amount*q.rate,target)} {unit_name(target)}']
         for code,x in extra:lines.append(f'{shown_price(req.amount*x.rate,code)} {unit_name(code)}')
@@ -2170,7 +2182,10 @@ async def send_quote_text_fallback(m,req):
         if any('estimate' in x.source.lower() or 'reference' in x.source.lower() for _,x in [(target,q),*extra]):lines.append('نرخ مرجع یا محاسباتی')
         if 'backup' in q.source:lines.append('منبع جایگزین: '+('والکس' if 'Wallex' in q.source else 'TGJU / بازار آزاد' if 'TGJU' in q.source else q.source))
         lines.append('@viperping')
-        return await m.reply('\n'.join(lines),reply_markup=global_button_markup(None,(await m.bot.me()).username,False))
+        try:return await m.reply('\n'.join(lines),reply_markup=kb)
+        except TelegramBadRequest:
+            if kb is None:raise
+            return await m.reply('\n'.join(lines))
 
 async def send_quote(m:Message,bot:Bot,req):
     started=time.monotonic()
