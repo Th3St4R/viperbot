@@ -18,6 +18,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.utils.text_decorations import html_decoration
 from urllib.parse import urlsplit
 import jdatetime
+from babel.numbers import get_currency_name
 from engine import Market, parse, norm, fmt, fmt_amount, fmt_rate, readable_unit_rate, Request, ASSETS, COINS, FIAT, STARS_CODE, History, with_chart_range, card_range_24h
 from renderer import render
 from assets.market_plus import FastMarket, calculate, smart_parse, start_web
@@ -309,6 +310,80 @@ def asset_icon(code,premium=True,defaults=False):
     return f'<tg-emoji emoji-id="{d["id"]}">{fallback}</tg-emoji>' if premium else fallback
 def known_code(code):
     return bool(re.fullmatch(r'[A-Z0-9_]{1,20}',code)) and code in FIAT|set(COINS)|set(ASSETS)|{STARS_CODE}
+
+ASSET_GROUPS={'crypto':'ارز دیجیتال','fiat':'ارز کشورها','market':'طلا، سکه و کالا','other':'استارز و سایر','saved':'ایموجی‌های تنظیم‌شده'}
+ASSET_PAGE_SIZE=12
+
+def asset_groups():
+    # Build from the same registries used by parse(), including the dynamic
+    # CoinGecko catalog, rather than maintaining a second hard-coded list.
+    fiat=set(FIAT)
+    crypto=set(COINS)-fiat
+    market_codes=set(ASSETS)-fiat-crypto
+    other={STARS_CODE}-fiat-crypto-market_codes
+    all_codes=fiat|crypto|market_codes|other
+    return {'crypto':sorted(c for c in crypto if known_code(c)),
+            'fiat':sorted(c for c in fiat if known_code(c)),
+            'market':sorted(c for c in market_codes if known_code(c)),
+            'other':sorted(c for c in other if known_code(c)),
+            'saved':sorted(c for c in all_codes if known_code(c) and setting('asset_emoji_'+c))}
+
+def asset_name(code):
+    if code in ('IRT','IRR'):return 'تومان ایران' if code=='IRT' else 'ریال ایران'
+    if code==STARS_CODE:return 'Telegram Stars'
+    if code in FIAT:return get_currency_name(code,locale='fa')
+    if code in ASSETS:
+        _,name,aliases,_,_=ASSETS[code]
+        return aliases.split('|')[0] or name
+    if code in COINS:
+        cid,aliases=COINS[code]
+        return aliases.split('|')[0] or cid.replace('-',' ').title()
+    return code
+
+def asset_category_menu():
+    groups=asset_groups()
+    return menu([[(label+' ('+str(len(groups[k]))+')','txt:assets:'+k+':0')] for k,label in ASSET_GROUPS.items()]
+                +[[('🔎 جستجو با نام یا کد','txt:assetsearch')],[('بازگشت','txt:menu')]])
+
+def asset_page(group,page):
+    codes=asset_groups()[group]
+    last=max(0,(len(codes)-1)//ASSET_PAGE_SIZE)
+    page=max(0,min(page,last))
+    buttons=[]
+    for code in codes[page*ASSET_PAGE_SIZE:(page+1)*ASSET_PAGE_SIZE]:
+        raw=setting('asset_emoji_'+code)
+        label=('✅ ' if raw else '')+code+' | '+asset_name(code)
+        attrs={}
+        if raw:
+            try:
+                data=json.loads(raw)
+                if str(data.get('id','')).isdigit():attrs['icon_custom_emoji_id']=str(data['id'])
+            except (ValueError,TypeError,AttributeError):pass
+        buttons.append([InlineKeyboardButton(text=label[:64],callback_data=f'txt:assetpick:{code}:{group}:{page}',**attrs)])
+    nav=[]
+    if page:nav.append(InlineKeyboardButton(text='‹ قبلی',callback_data=f'txt:assets:{group}:{page-1}'))
+    if page<last:nav.append(InlineKeyboardButton(text='بعدی ›',callback_data=f'txt:assets:{group}:{page+1}'))
+    if nav:buttons.append(nav)
+    buttons.append([InlineKeyboardButton(text='🔎 جستجو',callback_data='txt:assetsearch'),
+                    InlineKeyboardButton(text='بازگشت',callback_data='txt:asset')])
+    return f'💎 {ASSET_GROUPS[group]}\nصفحه {page+1} از {last+1} | {len(codes)} ارز\n✅ = ایموجی اختصاصی تنظیم شده',InlineKeyboardMarkup(inline_keyboard=buttons)
+
+async def show_asset_page(m,group,page):
+    text,kb=asset_page(group,page)
+    try:await m.answer(text,reply_markup=kb)
+    except TelegramBadRequest:
+        rows=[[b.model_copy(update={'icon_custom_emoji_id':None}) for b in row] for row in kb.inline_keyboard]
+        await m.answer(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+async def choose_asset_emoji(m,code,group='other',page=0):
+    if not known_code(code):return
+    begin(stage='asset_input',code=code,asset_group=group,asset_page=page)
+    controls=menu([[('🗑 حذف ایموجی اختصاصی','txt:assetclear:'+code)],
+                   [('بازگشت','txt:assets:'+group+':'+str(page))]])
+    try:
+        await m.answer(f'<b>{esc(code)} | {esc(asset_name(code))}</b>\n\nایموجی فعلی: {asset_icon(code)}\n\nایموجی پرمیوم جدید را در یک پیام بفرست.',parse_mode='HTML',reply_markup=controls)
+    except TelegramBadRequest:
+        await m.answer(f'{code} | {asset_name(code)}\nایموجی پرمیوم جدید را بفرست.',reply_markup=controls)
 
 SCOPES={'global':'اسپانسر و افزودن به گروه (سراسری)','common':'دکمه‌های ثابت منوهای عمومی','date':'پیام ساعت و تاریخ','welcome':'منوی شروع','quote':'پیام قیمت','iran_dashboard':'داشبورد بازار ایران','crypto_dashboard':'داشبورد کریپتو','gifts':'گیفت‌ها','stars':'استارز','nft':'NFT','collections':'مجموعه‌ها'}
 COMMON_BUTTONS=(
@@ -972,7 +1047,7 @@ async def texts(m:Message):
     cmd=m.text.split('@')[0].split()[0]
     if cmd=='/buttons': await m.answer('مدیریت دکمه‌ها',reply_markup=scope_menu()); return
     if cmd=='/emojis':
-        begin(stage='asset_code'); await m.answer('نام یا کد ارز را ارسال کنید؛ مثال BTC، تتر، نفت یا USD.'); return
+        await m.answer('💎 دسته ارز را انتخاب کن.',reply_markup=asset_category_menu()); return
     await m.answer('🎨 پنل طراحی ربات',reply_markup=text_menu())
 
 @dp.callback_query(F.data.startswith('txt:'))
@@ -988,13 +1063,30 @@ async def text_action(c:CallbackQuery,bot:Bot):
     if action=='list':
         await m.answer('📝 متن موردنظر را انتخاب کن.',reply_markup=fields_menu(int(key))); return
     if action=='asset':
-        begin(stage='asset_code'); await m.answer('نام یا کد ارز را ارسال کنید؛ مثال BTC، تتر، نفت، USD.',reply_markup=menu([[('لغو','txt:cancel')]])); return
+        text_edit.clear()
+        await m.answer('💎 دسته ارز را انتخاب کن.',reply_markup=asset_category_menu());return
+    if action=='assets' and key in ASSET_GROUPS and len(p)==4 and p[3].isdigit():
+        text_edit.clear();await show_asset_page(m,key,int(p[3]));return
+    if action=='assetsearch':
+        begin(stage='asset_code')
+        await m.answer('🔎 نام یا کد ارز را بفرست.',reply_markup=menu([[('بازگشت','txt:asset')]]));return
+    if action=='assetpick' and len(p)==5 and known_code(key) and p[3] in ASSET_GROUPS and p[4].isdigit():
+        await choose_asset_emoji(m,key,p[3],int(p[4]));return
+    if action=='assetclear':
+        if text_edit.get('stage')!='asset_input' or text_edit.get('code')!=key or time.monotonic()>text_edit.get('expires',0):return
+        text_edit.update(stage='preview',setting='asset_emoji_'+key,value='')
+        await m.answer('ایموجی اختصاصی حذف شود؟',reply_markup=confirm());return
     if action=='buttons':
         await m.answer('🎛️ بخش دکمه‌ها را انتخاب کن.',reply_markup=scope_menu()); return
     if action=='save':
         if time.monotonic()>text_edit.get('expires',0) or key!=text_edit.get('nonce') or text_edit.get('stage')!='preview':
             await m.answer('تأیید منقضی شده است. /design را بزنید.'); return
-        save(text_edit['setting'],text_edit['value']); scope=text_edit.get('scope'); text_edit.clear()
+        save(text_edit['setting'],text_edit['value']); scope=text_edit.get('scope')
+        group=text_edit.get('asset_group'); page=text_edit.get('asset_page',0)
+        text_edit.clear()
+        if group in ASSET_GROUPS:
+            await m.answer('✅ ایموجی ذخیره شد؛ تغییر برای پیام‌های جدید فعال است.')
+            await show_asset_page(m,group,page);return
         await m.answer('✅ ذخیره شد؛ تغییر برای پیام‌های جدید فعال است.',reply_markup=buttons_menu(scope) if scope else text_menu()); return
     if key in FIELDS:
         if action=='field':
@@ -1088,8 +1180,10 @@ async def capture_text(m,bot):
         if not known_code(code):
             req=parse(m.text.strip()); code=req.base if req and not req.target else ''
         if not known_code(code): await m.answer('ارز پیدا نشد. کد یا نام معتبر بفرستید.'); return True
-        text_edit.update(stage='asset_input',code=code)
-        await m.answer(f'ایموجی پرمیوم مخصوص {code} را ارسال کنید. برای حذف، 0 بفرستید.'); return True
+        groups=asset_groups()
+        group=next((k for k in ('crypto','fiat','market','other') if code in groups[k]),'other')
+        page=groups[group].index(code)//ASSET_PAGE_SIZE if code in groups[group] else 0
+        await choose_asset_emoji(m,code,group,page);return True
     if stage=='asset_input':
         code=text_edit['code']; data=custom_data(m)
         if m.text.strip()=='0': value=''
