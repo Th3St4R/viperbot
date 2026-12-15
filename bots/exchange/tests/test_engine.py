@@ -1461,12 +1461,29 @@ class ReliableQuoteTests(unittest.IsolatedAsyncioTestCase):
         q=Quote(Decimal(293800),'Nobitex',time.time(),period='24h')
         m=SimpleNamespace(reply=AsyncMock(),bot=SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(username='examplebot'))))
         req=Request(Decimal(1),'USDT','IRT')
-        with patch.object(b,'produce',AsyncMock(side_effect=OSError('image unavailable'))),patch.object(b,'snapshot',AsyncMock(return_value=('IRT',q,[]))),patch.object(b,'caption',return_value='293,800 toman'),patch.object(b,'public_send',AsyncMock()) as err:
+        with patch.object(b,'setting',side_effect=lambda k,d='':d),patch.object(b,'produce',AsyncMock(side_effect=OSError('image unavailable'))),patch.object(b,'snapshot',AsyncMock(return_value=('IRT',q,[]))),patch.object(b,'caption',return_value='293,800 toman'),patch.object(b,'public_send',AsyncMock()) as err:
             await b.send_quote(m,None,req)
             self.assertEqual(m.reply.await_count,1)
             self.assertEqual(m.reply.await_args.args,('293,800 toman',))
             self.assertEqual(m.reply.await_args.kwargs['parse_mode'],'HTML')
             self.assertEqual(m.reply.await_args.kwargs['reply_markup'].inline_keyboard[1][0].url,'https://t.me/examplebot?startgroup=true')
+            err.assert_not_awaited()
+
+
+    async def test_text_quote_survives_unavailable_button_database(self):
+        import importlib,time,sqlite3
+        from unittest.mock import AsyncMock,patch
+        from types import SimpleNamespace
+        from engine import Quote
+        b=importlib.import_module('bot')
+        q=Quote(Decimal(293800),'Nobitex',time.time(),period='24h')
+        m=SimpleNamespace(reply=AsyncMock(),bot=SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(username='examplebot'))))
+        req=Request(Decimal(1),'USDT','IRT')
+        with patch.object(b,'produce',AsyncMock(side_effect=OSError('image unavailable'))),patch.object(b,'snapshot',AsyncMock(return_value=('IRT',q,[]))),patch.object(b,'setting',side_effect=sqlite3.ProgrammingError('closed database')),patch.object(b,'public_send',AsyncMock()) as err:
+            await b.send_quote(m,None,req)
+            self.assertEqual(m.reply.await_count,1)
+            self.assertIn('293,800',m.reply.await_args.args[0])
+            self.assertIsNone(m.reply.await_args.kwargs.get('reply_markup'))
             err.assert_not_awaited()
 
 
