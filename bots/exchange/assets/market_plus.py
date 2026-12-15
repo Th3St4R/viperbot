@@ -159,9 +159,11 @@ class FastMarket:
             task.add_done_callback(lambda _:self.hist_tasks.pop(k,None))
         # Allow a small bounded wait on a cold important pair; warm hits stay immediate.
         task=self.hist_tasks.get(k)
-        if (a in ('USD','USDT','TRY','EUR','AED') or (a,b) in DASH_PAIRS) and task:
+        if (a in COINS or a in ('USD','USDT','TRY','EUR','AED') or (a,b) in DASH_PAIRS) and task:
             try:
-                await asyncio.wait_for(asyncio.shield(task),.65)
+                # A cold history request needs more than a network RTT.
+                # Price responses remain bounded; warm charts are immediate.
+                await asyncio.wait_for(asyncio.shield(task),2.0 if interval=='24H' and a in COINS else .65)
                 h=self.hist.get(k,(0,History()))[1]
                 return recent_history(h) if interval=='24H' else h
             except asyncio.TimeoutError:pass
@@ -238,8 +240,12 @@ class FastMarket:
         elif signature in self.rendered:self.rendered.move_to_end(signature)
         data=(target,q,tuple(extra),pic)
         if generation!=self.generation:raise ValueError('settings changed')
-        self.ready[k]=(time.monotonic(),data,brand); self.ready.move_to_end(k)
-        while len(self.ready)>96: self.ready.popitem(last=False)
+        # History may complete during rendering. Do not republish a chartless
+        # cached card after the history task has already invalidated it.
+        cached_h=self.hist.get((a,target,q.source,'24H'),(0,History()))[1]
+        if h or not recent_history(cached_h):
+            self.ready[k]=(time.monotonic(),data,brand); self.ready.move_to_end(k)
+            while len(self.ready)>96: self.ready.popitem(last=False)
         return data
     async def warm(self,enabled):
         try:await asyncio.to_thread(lambda:[blank_card(card_key(a)) for a in HOT])
