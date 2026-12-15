@@ -125,6 +125,7 @@ def render_conversion(base,target,quote,amount=D(1),brand='Viper Exchange',extra
         stat_tile(d,(918,606,1162,727),('24H LOW' if quote.period=='24h' else 'LOW')+' / '+target,fmt_rate(quote.low),LOW_STYLE)
     if extra:put(132,751,'  •  '.join(money(amount*q.rate,c,amount==1)+' '+code(c) for c,q in extra),1025,27,True)
     put(132,806,conversion_basis(base,target,quote),1025,22,True,muted)
+    if amount==1:put(1160,806,'24H CHART UNAVAILABLE',410,18,False,muted,'ra')
     stamp=datetime.fromtimestamp(quote.ts,timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
     if 'last recorded; not live' in quote.source:stamp='LAST RECORDED · '+stamp
     put(132,854,stamp,720,19,False,muted)
@@ -144,7 +145,9 @@ def render(base,target,quote,points,brand='Viper Exchange',extra=()):
     name=ASSETS[base][1] if base in ASSETS else 'Telegram Stars' if base=='XTR' else COINS.get(base,(base,''))[0].replace('-',' ').title()
     d.text((105,108),name.upper(),font=fit(d,name.upper(),1090,36),fill=ink)
     pair=f'{base} / {target}'
-    d.text((105,166),pair,font=fit(d,pair,1050,27,False),fill=muted)
+    d.text((105,166),pair,font=fit(d,pair,520,27,False),fill=muted)
+    basis=conversion_basis(base,target,quote)
+    d.text((1190,180),basis,font=fit(d,basis,545,18),fill=muted,anchor='ra')
     price=('$' if target=='USD' else '')+fmt_rate(quote.rate)
     d.text((102,220),price,font=fit(d,price,1080,100),fill=ink)
     unit='UNIT PRICE  ·  '+target
@@ -175,6 +178,8 @@ def render(base,target,quote,points,brand='Viper Exchange',extra=()):
         verified=intraday and quote.period=='24h' and quote.high is not None and quote.low is not None and quote.high>=quote.low>0
         high_label='24H HIGH' if verified else 'CHART HIGH'
         low_label='24H LOW' if verified else 'CHART LOW'
+        if verified and history.source.lower() not in quote.source.lower():
+            high_label='QUOTE 24H HIGH';low_label='QUOTE 24H LOW'
         values=[(high_label,fmt(quote.high if verified else hi),HIGH_STYLE),(low_label,fmt(quote.low if verified else lo),LOW_STYLE),('CHART OPEN',fmt(opening),NEUTRAL_STYLE),('CHART VOL' if volume is not None else 'CHART MOVE',fmt(volume) if volume is not None else ('+' if delta>0 else '')+fmt(delta),NEUTRAL_STYLE if volume is not None or not delta else HIGH_STYLE if delta>0 else LOW_STYLE)]
         for i,(label,val,style) in enumerate(values):
             x=105+i*273
