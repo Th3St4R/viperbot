@@ -606,14 +606,15 @@ def public_keyboard(scope,username='',premium=True,key='',page=0,count=0,slug=''
         else: rows.setdefault((b['row'],0),[]).append(InlineKeyboardButton(text=label,**attrs))
     return InlineKeyboardMarkup(inline_keyboard=[rows[k] for k in sorted(rows)]) if rows else None
 
-async def public_send(m,key,content='',scope=None,slug='',page=0,count=0,items=None,edit=False,controls=None):
-    username=(await m.bot.me()).username if scope else ''
+async def public_send(m,key,content='',scope=None,slug='',page=0,count=0,items=None,edit=False,controls=None,result=False):
+    username=(await m.bot.me()).username if scope or result else ''
     for premium in (True,False):
         text=tmpl(key,{'content':content},premium)
         # Dynamic content may contain custom emoji from its own editable sections.
         if not premium: text=re.sub(r'</?tg-emoji\b[^>]*>','',text)
         kb=public_keyboard(scope,username,premium,slug=slug,page=page,count=count,items=items) if scope else None
         if controls is not None: kb=controls
+        if scope or result:kb=global_button_markup(kb,username,premium,include_footer=result)
         try:
             if edit: return await m.edit_text(text,parse_mode='HTML',reply_markup=kb)
             return await m.answer(text,parse_mode='HTML',reply_markup=kb)
@@ -624,11 +625,21 @@ async def public_send(m,key,content='',scope=None,slug='',page=0,count=0,items=N
 def menu(rows):
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=a) for t,a in row] for row in rows])
 
-def global_button_markup(markup,username,premium=True):
-    """Two mandatory full-width rows, then existing functional controls."""
+def global_button_markup(markup,username,premium=True,include_footer=True):
+    """Add the two shared rows only to actual feature results."""
     footer=public_keyboard('global',username,premium)
-    rows=list(footer.inline_keyboard) if footer else []
-    urls={b.url for row in rows for b in row if b.url}
+    rows=list(footer.inline_keyboard) if footer and include_footer else []
+    urls={b.url for row in footer.inline_keyboard for b in row if b.url} if footer else set()
+    if isinstance(markup,InlineKeyboardMarkup):
+        for row in markup.inline_keyboard:
+            kept=[b for b in row if b.url not in urls and not (b.url and b.url.startswith('https://t.me/'+username+'?startgroup='))]
+            if kept:rows.append(kept)
+    return customize_public_controls(InlineKeyboardMarkup(inline_keyboard=rows),premium) if rows else None
+
+def customize_public_controls(markup,premium=True):
+    """Keep button styling independent of the advertising policy."""
+    if not isinstance(markup,InlineKeyboardMarkup):return markup
+    rows=[]
     overrides={(b['action'][3:],b['original_label']):b for b in specs_for('common')
                if b.get('action','').startswith('cb:') and b.get('original_label')}
     # Only customized static labels should override native style/icon.
@@ -636,8 +647,6 @@ def global_button_markup(markup,username,premium=True):
         for row in markup.inline_keyboard:
             kept=[]
             for b in row:
-                if b.url in urls or (b.url and b.url.startswith('https://t.me/'+username+'?startgroup=')):
-                    continue
                 spec=overrides.get((b.callback_data or ('miniapp' if b.web_app else ''),b.text))
                 if spec and any(spec.get(k) for k in ('edited','emoji_id','fallback')):
                     eid,fallback=button_icon_data(spec)
@@ -646,7 +655,7 @@ def global_button_markup(markup,username,premium=True):
                 if not premium and b.icon_custom_emoji_id:b=b.model_copy(update={'icon_custom_emoji_id':None})
                 kept.append(b)
             if kept:rows.append(kept)
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 public_response_context=ContextVar('public_response_context',default=False)
 
@@ -686,13 +695,15 @@ async def public_response_markup(make_request,bot,method):
     # Do not advertise above an administrator-only keyboard.
     if old and any((b.callback_data or '').startswith(('txt:','a:','bc:')) for row in old.inline_keyboard for b in row) and kind=='editMessageReplyMarkup':
         return await make_request(bot,method)
-    username=(await bot.me()).username
-    kb=global_button_markup(old,username)
+    # Ordinary replies, navigation and errors do not acquire advertising.
+    # Result senders opt in explicitly via global_button_markup.
+    if old is None:return await make_request(bot,method)
+    kb=customize_public_controls(old)
     try:return await make_request(bot,method.model_copy(update={'reply_markup':kb}))
     except TelegramBadRequest as exc:
         if 'message is not modified' in str(exc).lower():raise
-        if not any(b.icon_custom_emoji_id for row in kb.inline_keyboard for b in row):raise
-        kb=global_button_markup(old,username,False)
+        if not kb or not any(b.icon_custom_emoji_id for row in kb.inline_keyboard for b in row):raise
+        kb=customize_public_controls(old,False)
         return await make_request(bot,method.model_copy(update={'reply_markup':kb}))
 def text_menu():
     return menu([[('📝 متن‌ها و قالب قیمت','txt:list:0')],[('📊 کپشن بازار ایران','txt:field:dashboard_caption'),('💎 کپشن کریپتو','txt:field:crypto_caption')],[('💎 ایموجی ارزها','txt:asset')],[('🗓 متن تاریخ','txt:field:date_message')],[('🎛 دکمه‌ها','txt:buttons')],[('بازگشت به مدیریت','a:home')]])
@@ -744,10 +755,10 @@ async def send_welcome(m,bot,preview=None):
         await m.answer(**text_payload('welcome',False),reply_markup=controls(False))
 
 def welcome_keyboard(username,premium=True):
-    return public_keyboard('welcome',username,premium)
+    return global_button_markup(public_keyboard('welcome',username,premium),username,premium,include_footer=False)
 
 def keyboard(key,username,premium=True):
-    return public_keyboard('quote',username,premium,key=key)
+    return global_button_markup(public_keyboard('quote',username,premium,key=key),username,premium)
 
 def unit_name(code):
     return {'IRT':'toman','IRR':'rial','USD':'dollar','XTR':'Stars'}.get(code,code)
@@ -917,7 +928,7 @@ async def gift_catalog(bot,page=0):
 async def send_gifts(m,bot,page=0,edit=False):
     try:
         text,page,count=await gift_catalog(bot,page)
-        await public_send(m,'gifts',text,scope='gifts',page=page,count=count,edit=edit)
+        await public_send(m,'gifts',text,scope='gifts',page=page,count=count,edit=edit,result=bool(count))
     except Exception:
         await public_send(m,'gifts_error')
 
@@ -939,14 +950,14 @@ async def gifts_page(c:CallbackQuery,bot:Bot):
         await send_gifts(c.message,bot,page,True)
 
 async def send_stars(m):
-    text=tmpl('stars_intro')
+    text=tmpl('stars_intro'); has_rate=False
     try:
-        q=await market.stars_reference()
+        q=await market.stars_reference();has_rate=True
         stamp=datetime.fromtimestamp(q.ts,ZoneInfo('UTC')).strftime('%Y-%m-%d')
         text+='\n\n'+tmpl('stars_rate',dict(price=fmt(q.rate),time=stamp))
         if time.time()-q.ts>7*86400: text+='\n'+tmpl('stars_stale')
     except Exception: text+='\n\n'+tmpl('stars_error')
-    await public_send(m,'stars',text,scope='stars')
+    await public_send(m,'stars',text,scope='stars',result=has_rate)
 
 @dp.message(Command('stars'))
 async def stars_command(m:Message):
@@ -978,7 +989,7 @@ async def nft_info(m,slug):
                 rarity=obj.get('rarity_per_mille')
                 if val: lines.append(tmpl('nft_'+field,dict(value=esc(val),rarity=f' ({rarity/10:g}%)' if isinstance(rarity,int) else '')))
         lines.extend(['',tmpl('nft_source'),tmpl('nft_footer')])
-        await public_send(m,'nft','\n'.join(lines),scope='nft',slug=slug)
+        await public_send(m,'nft','\n'.join(lines),scope='nft',slug=slug,result=True)
     except Exception:
         await public_send(m,'nft_error',scope='nft',slug=slug)
 
@@ -1001,7 +1012,7 @@ async def collection_lookup(m,query):
             if not re.fullmatch(r'[a-z0-9]+',slug): continue
             lines.append(tmpl('collection_item',dict(name=esc(x.get('name',slug)),issued=esc(x.get('issued','—')),captured=esc(x.get('captured','—')))))
             buttons.append([InlineKeyboardButton(text=str(x.get('name',slug))[:60],url='https://fragment.com/gifts/'+slug)])
-        await public_send(m,'collections','\n\n'.join(lines),scope='collections',items=buttons)
+        await public_send(m,'collections','\n\n'.join(lines),scope='collections',items=buttons,result=True)
     except Exception: await public_send(m,'collections_error')
 
 @dp.message(Command('admin'))
@@ -1117,7 +1128,7 @@ async def text_action(c:CallbackQuery,bot:Bot):
     if action=='kbpreview':
         username=(await bot.me()).username
         kb=public_keyboard(scope,username,key='preview',page=1,count=24,slug='PlushPepe-123',items=[InlineKeyboardButton(text='نمونه',url='https://fragment.com/gifts')])
-        if scope not in ('global','common'):kb=global_button_markup(kb,username)
+        if scope not in ('global','common'):kb=global_button_markup(kb,username,include_footer=scope!='welcome')
         try: await m.answer('پیش‌نمایش دکمه‌ها',reply_markup=kb)
         except TelegramBadRequest: await m.answer('تلگرام این دکمه یا ایموجی را نپذیرفت.')
         return
@@ -1262,7 +1273,7 @@ async def show_favorites(m,uid):
     pairs=db.execute('SELECT base,target FROM favorites WHERE uid=? ORDER BY base,target',(uid,)).fetchall()
     quotes=await asyncio.gather(*(rate_or_none(a,b) for a,b in pairs))
     lines=[f'{esc(a)}/{esc(b)}: <b>{fmt(q.rate)}</b> · {market_stamp(q)}'+(' · آخرین نرخ ثبت‌شده' if 'last recorded; not live' in q.source else '') if q else f'{esc(a)}/{esc(b)}: —' for (a,b),q in zip(pairs,quotes)]
-    await public_send(m,'favorites','\n'.join(lines) or '📭 هنوز ارزی اضافه نکردی.\n➕ اولین ارزت رو ثبت کن!',controls=market_controls('fav',pairs))
+    await public_send(m,'favorites','\n'.join(lines) or '📭 هنوز ارزی اضافه نکردی.\n➕ اولین ارزت رو ثبت کن!',controls=market_controls('fav',pairs),result=any(q is not None for q in quotes))
 async def show_alerts(m,uid):
     rows=db.execute('SELECT id,base,target,direction,threshold FROM alerts WHERE uid=? AND active=1 ORDER BY id',(uid,)).fetchall()
     await public_send(m,'alerts','\n'.join(f'#{i} · {a}/{b} {esc(op)} {fmt(Decimal(v))}' for i,a,b,op,v in rows) or '🔕 هنوز هشداری ثبت نکردی.\n🎯 قیمت هدفت رو تعیین کن!',controls=market_controls('alert',rows))
@@ -1276,7 +1287,7 @@ async def show_portfolio(m,uid):
         value=n*q.rate; total+=value; cost_total+=cost
         lines.append(f'{a}: {fmt(n)} · {fmt(value)} تومان\nسود/زیان: {fmt(value-cost)}'+(' · آخرین نرخ ثبت‌شده '+market_stamp(q) if 'last recorded; not live' in q.source else ''))
     if rows: lines.append(f'\nارزش اقلام دارای نرخ: {fmt(total)} تومان\nسود/زیان همان اقلام: {fmt(total-cost_total)}'+(f'\n{missing} دارایی بدون نرخ' if missing else ''))
-    await public_send(m,'portfolio','\n'.join(lines) or '💼 هنوز دارایی ثبت نکردی.\n➕ اولین دارایی‌ات رو اضافه کن!',controls=market_controls('holding',rows))
+    await public_send(m,'portfolio','\n'.join(lines) or '💼 هنوز دارایی ثبت نکردی.\n➕ اولین دارایی‌ات رو اضافه کن!',controls=market_controls('holding',rows),result=any(q is not None for q in quotes))
 @dp.message(Command('favorites','favadd','favdel','alerts','alert','alertdel','portfolio','holding','holdingdel','chart'))
 async def market_tools(m:Message,bot:Bot):
     if not user_private(m): return
@@ -1324,7 +1335,7 @@ async def run_market(m,uid,cmd,tail,throttle=True):
             if not h:
                 await m.answer('داده کافی برای این تایم‌فریم و جفت ارز موجود نیست. برای دلار و ارزهای فیات، بازه روزانه را امتحان کن.',reply_markup=chart_controls()); return
             pic=await asyncio.to_thread(render,a,b,q,h,setting('brand',BRAND))
-            await m.answer_photo(BufferedInputFile(pic,'chart.jpg'),caption=f'{a}/{b} • {h.interval} • {h.source}',reply_markup=chart_controls())
+            await m.answer_photo(BufferedInputFile(pic,'chart.jpg'),caption=f'{a}/{b} • {h.interval} • {h.source}',reply_markup=global_button_markup(chart_controls(),(await m.bot.me()).username,False))
             return
         if cmd.startswith('/fav'): await show_favorites(m,uid)
         elif cmd.startswith('/alert'): await show_alerts(m,uid)
@@ -1469,7 +1480,7 @@ async def alerts_loop(bot):
                 if not (await sponsor_gate.check(bot,uid))[0]:continue
                 vals=dict(base=esc(a),target=esc(b),price=fmt(q.rate),threshold=fmt(Decimal(t)),time=market_stamp(q),source=esc(q.source))
                 try:
-                    await bot.send_message(uid,tmpl('alert_hit',vals,False),parse_mode='HTML')
+                    await bot.send_message(uid,tmpl('alert_hit',vals,False),parse_mode='HTML',reply_markup=global_button_markup(None,(await bot.me()).username,False))
                 except TelegramForbiddenError: pass
                 except TelegramRetryAfter as e:
                     await asyncio.sleep(min(e.retry_after,60)); continue
@@ -1491,7 +1502,7 @@ async def channels_loop(bot):
                         target,q,extra,pic=await produce(req)
                         text=tmpl('channel_post',{'content':caption(req,target,q,extra,False)},False)
                         if len(html.unescape(re.sub(r'<[^>]*>','',text)))>1024: text=caption(req,target,q,extra,False)
-                        await bot.send_photo(chat if chat.startswith('@') else int(chat),BufferedInputFile(pic,'market.jpg'),caption=text,parse_mode='HTML')
+                        await bot.send_photo(chat if chat.startswith('@') else int(chat),BufferedInputFile(pic,'market.jpg'),caption=text,parse_mode='HTML',reply_markup=global_button_markup(None,(await bot.me()).username,False))
                     except Exception as e: logging.warning('Channel delivery failed: %s',type(e).__name__)
                     await asyncio.sleep(1)
         except Exception as e: logging.warning('Channel worker: %s',type(e).__name__)
@@ -1896,7 +1907,7 @@ async def send_calculation(m,expression):
         if result.get('last_recorded_ts'):
             stamp=jdatetime.datetime.fromgregorian(datetime=datetime.fromtimestamp(result['last_recorded_ts'],ZoneInfo('Asia/Tehran'))).strftime('%Y/%m/%d | %H:%M')
             lines.append('🕒 بر اساس آخرین نرخ ثبت‌شده '+stamp+' (لحظه‌ای نیست)')
-        await m.reply('\n'.join(lines),parse_mode='HTML')
+        await m.reply('\n'.join(lines),parse_mode='HTML',reply_markup=global_button_markup(None,(await m.bot.me()).username,False))
     except Exception: await m.answer('⚠️ عبارت نامعتبر است یا نرخ معتبر موجود نیست. دوباره عبارت را بنویسید.')
 
 
@@ -1935,7 +1946,7 @@ async def send_date_card(m):
         values=dict(info,emoji=emoji('brand','🗓',premium),clock=emoji('time','⌚',premium))
         try:
             return await m.reply(tmpl('date_message',values,premium),parse_mode='HTML',
-                                 reply_markup=public_keyboard('date',username,premium))
+                                 reply_markup=global_button_markup(public_keyboard('date',username,premium),username,premium))
         except TelegramBadRequest:
             if not premium: raise
 
@@ -1952,11 +1963,12 @@ async def send_market_dashboard(m,mode='iran'):
         _,pic=await fast_market.grid_data(mode)
         photo=fast_market.photo(pic)
         key='crypto_caption' if mode=='crypto' else 'dashboard_caption'
-        controls=dashboard_controls(mode) if m.chat.type=='private' else None
+        username=(await m.bot.me()).username
+        controls=global_button_markup(dashboard_controls(mode) if m.chat.type=='private' else None,username)
         try:
             sent=await m.answer_photo(photo or BufferedInputFile(pic,'viper-dashboard.jpg'),caption=tmpl(key),parse_mode='HTML',reply_markup=controls)
         except TelegramBadRequest:
-            sent=await m.answer_photo(BufferedInputFile(pic,'viper-dashboard.jpg'),caption=tmpl(key,premium=False),parse_mode='HTML',reply_markup=dashboard_controls(mode,False) if m.chat.type=='private' else None)
+            sent=await m.answer_photo(BufferedInputFile(pic,'viper-dashboard.jpg'),caption=tmpl(key,premium=False),parse_mode='HTML',reply_markup=global_button_markup(dashboard_controls(mode,False) if m.chat.type=='private' else None,username,False))
         if sent.photo:fast_market.remember_photo(pic,sent.photo[-1].file_id)
     except Exception:
         await public_send(m,'dashboard_error')
@@ -2146,7 +2158,7 @@ async def send_quote_text_fallback(m,req):
     extra=[(code,card_range_24h(x,History())) for code,x in extra]
     try:
         text=caption(req,target,q,extra,False,True)
-        return await m.reply(text,parse_mode='HTML')
+        return await m.reply(text,parse_mode='HTML',reply_markup=global_button_markup(None,(await m.bot.me()).username,False))
     except (TelegramBadRequest,ValueError,TypeError,KeyError):
         # Independent plain-text fallback if a custom caption is invalid.
         lines=[f'{fmt_amount(req.amount)} {req.base} = {shown_price(req.amount*q.rate,target)} {unit_name(target)}']
@@ -2158,7 +2170,7 @@ async def send_quote_text_fallback(m,req):
         if any('estimate' in x.source.lower() or 'reference' in x.source.lower() for _,x in [(target,q),*extra]):lines.append('نرخ مرجع یا محاسباتی')
         if 'backup' in q.source:lines.append('منبع جایگزین: '+('والکس' if 'Wallex' in q.source else 'TGJU / بازار آزاد' if 'TGJU' in q.source else q.source))
         lines.append('@viperping')
-        return await m.reply('\n'.join(lines))
+        return await m.reply('\n'.join(lines),reply_markup=global_button_markup(None,(await m.bot.me()).username,False))
 
 async def send_quote(m:Message,bot:Bot,req):
     started=time.monotonic()
