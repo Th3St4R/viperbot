@@ -811,17 +811,42 @@ def migrate_compact_caption():
 
 OUTPUT_ICONS={
     'header':'عنوان همه ارزها','price':'قیمت اصلی','extra':'قیمت دوم',
-    'up':'🟢 صعود','down':'🔴 نزول','ranges':'📊 شروع High & Low',
-    'end':'📉 پایان High & Low','main_range':'سقف و کف اصلی',
-    'extra_range':'سقف و کف دوم','clock':'⚡ تاریخ و ساعت','rate':'↔️ نرخ واحد',
-    'global':'🌐 نرخ جهانی','cash':'💵 دلار نقدی','recorded':'🕒 نرخ ثبت‌شده',
+    'up':'صعود','down':'نزول','ranges':'شروع High & Low',
+    'end':'پایان High & Low','main_range':'سقف و کف اصلی',
+    'extra_range':'سقف و کف دوم','clock':'تاریخ و ساعت','rate':'نرخ واحد',
+    'global':'نرخ جهانی','cash':'دلار نقدی','recorded':'نرخ ثبت‌شده',
 }
+
+def sample_icon(slot,premium=True,reset=False):
+    if slot=='header':
+        fallback=asset_icon('USDT',premium)
+        if not setting('asset_emoji_USDT'): fallback=compact_icon('header',fallback,premium)
+    elif slot in ('price','extra','main_range','extra_range'):
+        code='IRT' if slot in ('price','main_range') else 'USD'
+        fallback=currency_icon(code,'range' if slot.endswith('_range') else slot,premium)
+    elif slot=='clock':
+        fallback=compact_icon('clock',emoji('time','⚡',premium),premium)
+    elif slot=='ranges':
+        fallback=compact_icon('ranges','📊',premium)
+    else:
+        fallback={'up':'🟢','down':'🔴','end':'📉','rate':'↔️','global':'🌐','cash':'💵','recorded':'🕒'}[slot]
+    return fallback if reset else compact_icon('output_'+slot,fallback,premium)
+
+async def icon_message(m,render,controls):
+    try: await m.answer(render(True),parse_mode='HTML',reply_markup=controls)
+    except TelegramBadRequest:
+        await m.answer(render(False)+'\nنمایش با ایموجی معمولی',parse_mode='HTML',reply_markup=controls)
 
 async def show_output_icons(m):
     items=[(label,'txt:icon:'+slot) for slot,label in OUTPUT_ICONS.items()]
     rows=[items[i:i+2] for i in range(0,len(items),2)]
     rows.extend([[('💎 ایموجی اختصاصی هر ارز','txt:asset')],[('بازگشت','txt:menu')]])
-    await m.answer('🎭 بخش موردنظر رو انتخاب کن. تنظیم هر ردیف برای همه ارزها اولویت داره. برای لوگوی متفاوت هر ارز، عنوان رو روی حالت خودکار بذار.',reply_markup=menu(rows))
+    def render(premium):
+        lines=['<b>ایموجی‌های فعلی خروجی قیمت</b>','نمونه تتر با قیمت اصلی تومان و قیمت دوم دلار','']
+        lines.extend(sample_icon(k,premium)+'  '+esc(label) for k,label in OUTPUT_ICONS.items())
+        lines.append('\nبرای تغییر، ردیف رو انتخاب کن. تنظیم هر ردیف روی همه ارزها اعمال می‌شه.')
+        return '\n'.join(lines)
+    await icon_message(m,render,menu(rows))
 
 def compact_icon(slot,fallback,premium=True):
     raw=setting('compact_icon_'+slot)
@@ -1098,11 +1123,12 @@ async def text_action(c:CallbackQuery,bot:Bot):
         await show_output_icons(m);return
     if action=='icon' and key in OUTPUT_ICONS:
         begin(stage='icon_input',slot=key)
-        current=compact_icon('output_'+key,'خودکار')
         controls=menu([[('بازگشت','txt:icons')]])
-        prompt='\nیک ایموجی معمولی یا پرمیوم بفرست. برای برگشت به حالت خودکار عدد 0 رو بفرست.'
-        try: await m.answer(OUTPUT_ICONS[key]+' | فعلی: '+current+prompt,parse_mode='HTML',reply_markup=controls)
-        except TelegramBadRequest: await m.answer(OUTPUT_ICONS[key]+prompt,reply_markup=controls)
+        mode='انتخاب شما' if setting('compact_icon_output_'+key) else 'خودکار'
+        def render(premium):
+            return (esc(OUTPUT_ICONS[key])+'\nنمونه تتر با تومان و دلار\nفعلی  '+sample_icon(key,premium)+'  ('+mode+')'
+                    +'\nیک ایموجی معمولی یا پرمیوم بفرست. برای برگشت به حالت خودکار عدد 0 رو بفرست.')
+        await icon_message(m,render,controls)
         return
     if action=='asset':
         text_edit.clear()
@@ -1247,7 +1273,8 @@ async def capture_text(m,bot):
                 await m.answer('فقط یک ایموجی یا عدد 0 بفرست.');return True
             value=json.dumps(data,ensure_ascii=False)
         text_edit.update(stage='preview',setting='compact_icon_output_'+slot,value=value)
-        try: await m.answer(OUTPUT_ICONS[slot]+' ← '+preview+'\nذخیره بشه؟',parse_mode='HTML',reply_markup=confirm())
+        if not value: preview=sample_icon(slot,reset=True)+' (خودکار)'
+        try: await m.answer(esc(OUTPUT_ICONS[slot])+'\nفعلی  '+sample_icon(slot)+'\nجدید  '+preview+'\nذخیره بشه؟',parse_mode='HTML',reply_markup=confirm())
         except TelegramBadRequest:
             text_edit.update(stage='icon_input')
             await m.answer('تلگرام این ایموجی رو نپذیرفت. یکی دیگه بفرست.')
