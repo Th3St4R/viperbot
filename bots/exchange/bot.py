@@ -675,7 +675,7 @@ async def public_update_context(handler,event,data):
             admin_cmds={'/admin','/texts','/design','/buttons','/emojis','/setbrand','/setsponsor','/setad','/setemoji','/emojiid','/health','/marketadmin','/maintenance','/block','/unblock','/cache','/warm','/providers','/provider','/channeladd','/channeldel','/channels','/broadcast','/broadcastcancel'}
             admin_action=action.startswith(('a:','txt:','bc:')) or (action.startswith('plus:') and action not in ('plus:calc','plus:dash','plus:dashhd','plus:crypto'))
             admin_flow=(ui_state.get(ADMIN) or {}).get('stage','').startswith('admin_')
-            editing=text_edit.get('stage') in ('text_input','asset_code','asset_input','button_input','button_label')
+            editing=text_edit.get('stage') in ('text_input','asset_code','icon_input','asset_input','button_input','button_label')
             public=not (admin_action or command in admin_cmds or (not cb and command!='/start' and (admin_flow or editing)))
     token=public_response_context.set(public)
     try:return await handler(event,data)
@@ -709,7 +709,7 @@ async def public_response_markup(make_request,bot,method):
         kb=customize_public_controls(old,False)
         return await make_request(bot,method.model_copy(update={'reply_markup':kb}))
 def text_menu():
-    return menu([[('📝 متن‌ها و قالب قیمت','txt:list:0')],[('📊 کپشن بازار ایران','txt:field:dashboard_caption'),('💎 کپشن کریپتو','txt:field:crypto_caption')],[('💎 ایموجی ارزها','txt:asset')],[('🗓 متن تاریخ','txt:field:date_message')],[('🎛 دکمه‌ها','txt:buttons')],[('بازگشت به مدیریت','a:home')]])
+    return menu([[('📝 متن‌ها و قالب قیمت','txt:list:0')],[('📊 کپشن بازار ایران','txt:field:dashboard_caption'),('💎 کپشن کریپتو','txt:field:crypto_caption')],[('🎭 ایموجی‌های خروجی قیمت','txt:icons')],[('💎 ایموجی ارزها','txt:asset')],[('🗓 متن تاریخ','txt:field:date_message')],[('🎛 دکمه‌ها','txt:buttons')],[('بازگشت به مدیریت','a:home')]])
 def fields_menu(page):
     keys=list(FIELDS); page=max(0,min(page,(len(keys)-1)//8))
     rows=[[(FIELDS[k][0]+(' ✅' if setting('text_'+k) else ''),'txt:field:'+k)] for k in keys[page*8:(page+1)*8]]
@@ -809,12 +809,26 @@ def migrate_compact_caption():
         db.executemany('DELETE FROM settings WHERE key=?',[('text_'+k,) for k in QUOTE_CAPTION_KEYS])
         db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',('caption_layout_v2','1'))
 
+OUTPUT_ICONS={
+    'header':'عنوان همه ارزها','price':'قیمت اصلی','extra':'قیمت دوم',
+    'up':'🟢 صعود','down':'🔴 نزول','ranges':'📊 شروع High & Low',
+    'end':'📉 پایان High & Low','main_range':'سقف و کف اصلی',
+    'extra_range':'سقف و کف دوم','clock':'⚡ تاریخ و ساعت','rate':'↔️ نرخ واحد',
+    'global':'🌐 نرخ جهانی','cash':'💵 دلار نقدی','recorded':'🕒 نرخ ثبت‌شده',
+}
+
+async def show_output_icons(m):
+    items=[(label,'txt:icon:'+slot) for slot,label in OUTPUT_ICONS.items()]
+    rows=[items[i:i+2] for i in range(0,len(items),2)]
+    rows.extend([[('💎 ایموجی اختصاصی هر ارز','txt:asset')],[('بازگشت','txt:menu')]])
+    await m.answer('🎭 بخش موردنظر رو انتخاب کن. تنظیم هر ردیف برای همه ارزها اولویت داره. برای لوگوی متفاوت هر ارز، عنوان رو روی حالت خودکار بذار.',reply_markup=menu(rows))
+
 def compact_icon(slot,fallback,premium=True):
     raw=setting('compact_icon_'+slot)
     if not raw: return fallback
     data=json.loads(raw)
     symbol=esc(data['fallback'])
-    return f'<tg-emoji emoji-id="{data["id"]}">{symbol}</tg-emoji>' if premium else symbol
+    return f'<tg-emoji emoji-id="{data["id"]}">{symbol}</tg-emoji>' if premium and data.get('id') else symbol
 
 def currency_icon(code,slot,premium=True,defaults=False):
     if not defaults and setting('asset_emoji_'+code): return asset_icon(code,premium)
@@ -839,35 +853,38 @@ def caption(req,target,q,extra,premium=True,defaults=False):
     em=asset_icon(req.base,premium,defaults)
     if not setting('asset_emoji_'+req.base): em=compact_icon('header',em,premium)
     price=esc(('$' if target=='USD' else '')+(fmt_rate(req.amount*q.rate) if req.amount==1 else fmt(req.amount*q.rate))); currency=esc(unit_name(target))
+    def icon(slot,fallback):
+        return compact_icon('output_'+slot,fallback,premium)
+    em=icon('header',em)
     header=part('header',emoji=em,amount=amount,asset=asset)
-    prices=[part('price',emoji=currency_icon(target,'price',premium,defaults),approx=approx_mark(q),price=price,unit=currency)]
-    prices.extend(part('extra',emoji=currency_icon(code,'extra',premium,defaults),approx=approx_mark(x),price=esc(shown_price(req.amount*x.rate,code)),unit=esc(unit_name(code))) for code,x in extra)
+    prices=[part('price',emoji=icon('price',currency_icon(target,'price',premium,defaults)),approx=approx_mark(q),price=price,unit=currency)]
+    prices.extend(part('extra',emoji=icon('extra',currency_icon(code,'extra',premium,defaults)),approx=approx_mark(x),price=esc(shown_price(req.amount*x.rate,code)),unit=esc(unit_name(code))) for code,x in extra)
     change=''
     if q.change is not None:
-        change=part('change',direction='🟢' if q.change>=0 else '🔴',change=f'{q.change:+.2f}%'+(' (نسبت به آخرین بسته‌شدن روزانه)' if q.change_period=='prior daily close' else ''),period='مرجع روزانه' if q.change_period=='prior daily close' else 'جلسه بازار' if q.period=='market session' else '۲۴ ساعت')
+        change=part('change',direction=icon('up','🟢') if q.change>=0 else icon('down','🔴'),change=f'{q.change:+.2f}%'+(' (نسبت به آخرین بسته‌شدن روزانه)' if q.change_period=='prior daily close' else ''),period='مرجع روزانه' if q.change_period=='prior daily close' else 'جلسه بازار' if q.period=='market session' else '۲۴ ساعت')
     ranges=[]
     for code,x in [(target,q),*extra]:
         if x.high is not None and x.low is not None and x.high>=x.low>0:
             label='جلسه بازار' if x.period=='market session' else 'بازه نمودار' if x.period and 'chart' in x.period else '۲۴ ساعت'
-            ranges.append(part('range',emoji=currency_icon(code,'range',premium,defaults),unit=esc(unit_name(code)),period=label,high=esc(shown_price(x.high,code)),low=esc(shown_price(x.low,code))))
+            ranges.append(part('range',emoji=icon('main_range' if code==target else 'extra_range',currency_icon(code,'range',premium,defaults)),unit=esc(unit_name(code)),period=label,high=esc(shown_price(x.high,code)),low=esc(shown_price(x.low,code))))
     notice=[]
     if any('estimate' in x.source for _,x in [(target,q),*extra]): notice.append(part('estimate'))
     if any('dated purchase' in x.source for _,x in [(target,q),*extra]): notice.append(part('dated'))
-    values=dict(header=header,prices='\n'.join(prices),change=change,ranges=part('ranges',emoji=compact_icon('ranges','📊',premium),end_emoji='📉',content='\n'.join(ranges)) if ranges else '',
-                clock=part('clock',emoji=compact_icon('clock',emoji('time','⚡',premium),premium),time=stamp),notice='\n'.join(notice),sponsor=part('sponsor'),
+    values=dict(header=header,prices='\n'.join(prices),change=change,ranges=part('ranges',emoji=icon('ranges',compact_icon('ranges','📊',premium)),end_emoji=icon('end','📉'),content='\n'.join(ranges)) if ranges else '',
+                clock=part('clock',emoji=icon('clock',compact_icon('clock',emoji('time','⚡',premium),premium)),time=stamp),notice='\n'.join(notice),sponsor=part('sponsor'),
                 emoji=em,amount=amount,asset=asset,price=price,unit=currency,time=stamp)
     text=part('quote',**values) if not defaults and setting('text_quote') else '\n\n'.join(v for v in [header,'\n'.join(prices+([change] if change else [])),values['ranges'],values['clock']] if v)
     if req.amount!=1:
         a,c,v=readable_unit_rate(req.base,target,q)
-        text+='\n\n↔️ 1 '+esc(unit_name(a))+' = <b>'+esc(('$' if c=='USD' else '')+fmt_rate(v))+'</b> '+esc(unit_name(c))
-    if {req.base,target}=={'USD','USDT'} and 'CoinGecko' in q.source:text+='\n🌐 نرخ جهانی دلار / تتر'
-    if 'Alanchand' in q.source:text+='\n💵 نرخ فروش دلار نقدی تهران'
+        text+='\n\n'+icon('rate','↔️')+' 1 '+esc(unit_name(a))+' = <b>'+esc(('$' if c=='USD' else '')+fmt_rate(v))+'</b> '+esc(unit_name(c))
+    if {req.base,target}=={'USD','USDT'} and 'CoinGecko' in q.source:text+='\n'+icon('global','🌐')+' نرخ جهانی دلار / تتر'
+    if 'Alanchand' in q.source:text+='\n'+icon('cash','💵')+' نرخ فروش دلار نقدی تهران'
     if 'backup' in q.source:
         text+='\nمنبع جایگزین: '+('والکس' if 'Wallex' in q.source else 'TGJU / بازار آزاد' if 'TGJU' in q.source else esc(q.source))
     recorded=[(code,x) for code,x in [(target,q),*extra] if 'last recorded; not live' in x.source]
     if recorded:
         stamps=['آخرین نرخ ثبت‌شده '+esc(unit_name(code))+': '+jdatetime.datetime.fromgregorian(datetime=datetime.fromtimestamp(x.ts,ZoneInfo('Asia/Tehran'))).strftime('%Y/%m/%d | %H:%M') for code,x in recorded]
-        text+='\n\n🕒 '+'\n'.join(stamps)+' (لحظه‌ای نیست)'
+        text+='\n\n'+icon('recorded','🕒')+' '+'\n'.join(stamps)+' (لحظه‌ای نیست)'
     if not defaults and len(html.unescape(re.sub(r'<[^>]*>','',text)).encode('utf-16-le'))//2>1024:
         return caption(req,target,q,extra,premium,True)
     return text
@@ -1076,6 +1093,17 @@ async def text_action(c:CallbackQuery,bot:Bot):
         ui_state.pop(ADMIN,None); text_edit.clear(); await m.answer('🎨 پنل طراحی ربات',reply_markup=text_menu()); return
     if action=='list':
         await m.answer('📝 متن موردنظر را انتخاب کن.',reply_markup=fields_menu(int(key))); return
+    if action=='icons':
+        text_edit.clear()
+        await show_output_icons(m);return
+    if action=='icon' and key in OUTPUT_ICONS:
+        begin(stage='icon_input',slot=key)
+        current=compact_icon('output_'+key,'خودکار')
+        controls=menu([[('بازگشت','txt:icons')]])
+        prompt='\nیک ایموجی معمولی یا پرمیوم بفرست. برای برگشت به حالت خودکار عدد 0 رو بفرست.'
+        try: await m.answer(OUTPUT_ICONS[key]+' | فعلی: '+current+prompt,parse_mode='HTML',reply_markup=controls)
+        except TelegramBadRequest: await m.answer(OUTPUT_ICONS[key]+prompt,reply_markup=controls)
+        return
     if action=='asset':
         text_edit.clear()
         await m.answer('💎 دسته ارز را انتخاب کن.',reply_markup=asset_category_menu());return
@@ -1096,6 +1124,10 @@ async def text_action(c:CallbackQuery,bot:Bot):
         if time.monotonic()>text_edit.get('expires',0) or key!=text_edit.get('nonce') or text_edit.get('stage')!='preview':
             await m.answer('تأیید منقضی شده است. /design را بزنید.'); return
         save(text_edit['setting'],text_edit['value']); scope=text_edit.get('scope')
+        if text_edit.get('slot') in OUTPUT_ICONS:
+            text_edit.clear()
+            await m.answer('✅ تنظیم برای پیام‌های جدید ذخیره شد.')
+            await show_output_icons(m);return
         group=text_edit.get('asset_group'); page=text_edit.get('asset_page',0)
         text_edit.clear()
         if group in ASSET_GROUPS:
@@ -1185,7 +1217,7 @@ async def text_action(c:CallbackQuery,bot:Bot):
 async def capture_text(m,bot):
     if not is_admin_private(m) or not m.from_user or m.from_user.id!=ADMIN: return False
     stage=text_edit.get('stage')
-    if stage not in ('text_input','asset_code','asset_input','button_input','button_label'): return False
+    if stage not in ('text_input','asset_code','icon_input','asset_input','button_input','button_label'): return False
     if time.monotonic()>text_edit.get('expires',0):
         text_edit.clear(); await m.answer('زمان ویرایش پایان یافت. /design را بزنید.'); return True
     if not m.text or not m.text.strip(): return True
@@ -1198,6 +1230,28 @@ async def capture_text(m,bot):
         group=next((k for k in ('crypto','fiat','market','other') if code in groups[k]),'other')
         page=groups[group].index(code)//ASSET_PAGE_SIZE if code in groups[group] else 0
         await choose_asset_emoji(m,code,group,page);return True
+    if stage=='icon_input':
+        slot=text_edit['slot']
+        symbol=m.text.strip()
+        data=custom_data(m)
+        preview='خودکار'
+        value=''
+        if symbol not in ('0','۰'):
+            base=r'[\U0001F000-\U0001FAFF\u2190-\u21FF\u2300-\u23FF\u25A0-\u27BF\u2B00-\u2BFF©®™‼⁉ℹ〰〽㊗㊙]\ufe0f?[\U0001F3FB-\U0001F3FF]?'
+            if data and data['fallback']==symbol and data['id'].isdigit():
+                preview=f'<tg-emoji emoji-id="{data["id"]}">{esc(symbol)}</tg-emoji>'
+            elif not data and re.fullmatch(fr'(?:{base})(?:\u200d{base})*|[\U0001F1E6-\U0001F1FF]{{2}}|[0-9#*]\ufe0f?\u20e3',symbol):
+                data={'fallback':symbol}
+                preview=esc(symbol)
+            else:
+                await m.answer('فقط یک ایموجی یا عدد 0 بفرست.');return True
+            value=json.dumps(data,ensure_ascii=False)
+        text_edit.update(stage='preview',setting='compact_icon_output_'+slot,value=value)
+        try: await m.answer(OUTPUT_ICONS[slot]+' ← '+preview+'\nذخیره بشه؟',parse_mode='HTML',reply_markup=confirm())
+        except TelegramBadRequest:
+            text_edit.update(stage='icon_input')
+            await m.answer('تلگرام این ایموجی رو نپذیرفت. یکی دیگه بفرست.')
+        return True
     if stage=='asset_input':
         code=text_edit['code']; data=custom_data(m)
         if m.text.strip()=='0': value=''
