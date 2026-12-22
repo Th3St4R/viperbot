@@ -705,7 +705,7 @@ async def public_response_markup(make_request,bot,method):
         kb=customize_public_controls(old,False)
         return await make_request(bot,method.model_copy(update={'reply_markup':kb}))
 def text_menu():
-    return menu([[('📝 متن‌ها و قالب قیمت','txt:list:0')],[('📊 کپشن بازار ایران','txt:field:dashboard_caption'),('💎 کپشن کریپتو','txt:field:crypto_caption')],[('🎭 ایموجی‌های خروجی قیمت','txt:icons')],[('💎 ایموجی ارزها','txt:asset')],[('🗓 متن تاریخ','txt:field:date_message')],[('🎛 دکمه‌ها','txt:buttons')],[('بازگشت به مدیریت','a:home')]])
+    return menu([[('📝 متن‌ها و قالب قیمت','txt:list:0')],[('📊 کپشن بازار ایران','txt:field:dashboard_caption'),('💎 کپشن کریپتو','txt:field:crypto_caption')],[('🔄 ایموجی‌های تبدیل ارز','txt:pairicons')],[('🎭 ایموجی‌های خروجی قیمت','txt:icons')],[('💎 ایموجی ارزها','txt:asset')],[('🗓 متن تاریخ','txt:field:date_message')],[('🎛 دکمه‌ها','txt:buttons')],[('بازگشت به مدیریت','a:home')]])
 def fields_menu(page):
     keys=list(FIELDS); page=max(0,min(page,(len(keys)-1)//8))
     rows=[[(FIELDS[k][0]+(' ✅' if setting('text_'+k) else ''),'txt:field:'+k)] for k in keys[page*8:(page+1)*8]]
@@ -814,8 +814,25 @@ OUTPUT_ICONS={
     'global':'نرخ جهانی','cash':'دلار نقدی','recorded':'نرخ ثبت‌شده',
 }
 
+PAIR_ICONS={'swap':'فلش تبدیل','worth':'ارزش معادل','pairusd':'دلار','pairirt':'تومان','pairclock':'تاریخ و ساعت'}
+ICON_LABELS={**OUTPUT_ICONS,**PAIR_ICONS}
+
+async def show_pair_icons(m):
+    items=[(title,'txt:icon:'+key) for key,title in PAIR_ICONS.items()]
+    rows=[items[i:i+2] for i in range(0,len(items),2)]
+    rows.extend([[('💎 لوگوی ارز مبدأ و مقصد','txt:asset')],[('بازگشت','txt:menu')]])
+    def render(premium):
+        lines=['<b>ایموجی‌های فعلی تبدیل ارز</b>','']
+        lines.extend(sample_icon(k,premium)+'  '+title for k,title in PAIR_ICONS.items())
+        lines.append('\nبرای تغییر، بخش موردنظر رو انتخاب کن.')
+        return '\n'.join(lines)
+    await icon_message(m,render,menu(rows))
+
 def sample_icon(slot,premium=True,reset=False):
-    if slot=='header':
+    if slot in ('pairusd','pairirt','pairclock'):
+        original={'pairusd':'extra','pairirt':'price','pairclock':'clock'}[slot]
+        fallback=sample_icon(original,premium)
+    elif slot=='header':
         fallback=asset_icon('USDT',premium)
         if not setting('asset_emoji_USDT'): fallback=compact_icon('header',fallback,premium)
     elif slot in ('price','extra','main_range','extra_range'):
@@ -1082,16 +1099,14 @@ def conversion_caption(req,values,premium=True):
     swap=sample_icon('swap',premium)
     lines=[f'\u2066{left} <b>{fmt_amount(req.amount)} {label(req.base)}</b> {swap} <code>{number(value,target)}</code> <b>{label(target)}</b> {right}\u2069']
     if rows:
-        lines.extend(['',f'━━ {sample_icon("worth",premium)} <b>ارزش معادل</b> ━━'])
-        for i,(code,total) in enumerate(rows):
-            unit='دلار' if code=='USD' else 'تومان'
-            prefix='$' if code=='USD' else ''
-            marker='└' if i==len(rows)-1 else '├'
-            slot='extra' if code=='USD' else 'price'
-            icon=compact_icon('output_'+slot,currency_icon(code,slot,premium),premium)
-            lines.append(f'\u200f{marker} {icon} {unit}   <code>\u2066{prefix}{number(total,code)}\u2069</code>')
+        block=[f'\u200f{sample_icon("worth",premium)} <b>ارزش معادل</b>']
+        for code,total in rows:
+            unit,prefix,slot=('دلار','$','pairusd') if code=='USD' else ('تومان','','pairirt')
+            icon=sample_icon(slot,premium)
+            block.append(f'\u200f{icon}  {unit}   \u2066<code>{prefix}{number(total,code)}</code>\u2069')
+        lines.extend(['','<blockquote>'+'\n'.join(block)+'</blockquote>'])
     stamp=jdatetime.datetime.fromgregorian(datetime=datetime.now(ZoneInfo('Asia/Tehran'))).strftime('%H:%M:%S  •  %Y/%m/%d')
-    lines.extend(['',f'<blockquote>{sample_icon("clock",premium)} \u2066{stamp}\u2069</blockquote>'])
+    lines.extend(['',f'{sample_icon("pairclock",premium)}  <i>\u2066{stamp}\u2069</i>'])
     return '\n'.join(lines)
 
 async def send_conversion(m,req):
@@ -1248,12 +1263,15 @@ async def text_action(c:CallbackQuery,bot:Bot):
     if action=='icons':
         text_edit.clear()
         await show_output_icons(m);return
-    if action=='icon' and key in OUTPUT_ICONS:
+    if action=='pairicons':
+        text_edit.clear()
+        await show_pair_icons(m);return
+    if action=='icon' and key in ICON_LABELS:
         begin(stage='icon_input',slot=key)
-        controls=menu([[('بازگشت','txt:icons')]])
+        controls=menu([[('بازگشت','txt:pairicons' if key in PAIR_ICONS else 'txt:icons')]])
         mode='انتخاب شما' if setting('compact_icon_output_'+key) else 'خودکار'
         def render(premium):
-            return (esc(OUTPUT_ICONS[key])+'\nنمونه تتر با تومان و دلار\nفعلی  '+sample_icon(key,premium)+'  ('+mode+')'
+            return (esc(ICON_LABELS[key])+('' if key in PAIR_ICONS else '\nنمونه تتر با تومان و دلار')+'\nفعلی  '+sample_icon(key,premium)+'  ('+mode+')'
                     +'\nیک ایموجی معمولی یا پرمیوم بفرست. برای برگشت به حالت خودکار عدد 0 رو بفرست.')
         await icon_message(m,render,controls)
         return
@@ -1277,10 +1295,11 @@ async def text_action(c:CallbackQuery,bot:Bot):
         if time.monotonic()>text_edit.get('expires',0) or key!=text_edit.get('nonce') or text_edit.get('stage')!='preview':
             await m.answer('تأیید منقضی شده است. /design را بزنید.'); return
         save(text_edit['setting'],text_edit['value']); scope=text_edit.get('scope')
-        if text_edit.get('slot') in OUTPUT_ICONS:
+        if text_edit.get('slot') in ICON_LABELS:
+            show_icons=show_pair_icons if text_edit['slot'] in PAIR_ICONS else show_output_icons
             text_edit.clear()
             await m.answer('✅ تنظیم برای پیام‌های جدید ذخیره شد.')
-            await show_output_icons(m);return
+            await show_icons(m);return
         group=text_edit.get('asset_group'); page=text_edit.get('asset_page',0)
         text_edit.clear()
         if group in ASSET_GROUPS:
@@ -1401,7 +1420,7 @@ async def capture_text(m,bot):
             value=json.dumps(data,ensure_ascii=False)
         text_edit.update(stage='preview',setting='compact_icon_output_'+slot,value=value)
         if not value: preview=sample_icon(slot,reset=True)+' (خودکار)'
-        try: await m.answer(esc(OUTPUT_ICONS[slot])+'\nفعلی  '+sample_icon(slot)+'\nجدید  '+preview+'\nذخیره بشه؟',parse_mode='HTML',reply_markup=confirm())
+        try: await m.answer(esc(ICON_LABELS[slot])+'\nفعلی  '+sample_icon(slot)+'\nجدید  '+preview+'\nذخیره بشه؟',parse_mode='HTML',reply_markup=confirm())
         except TelegramBadRequest:
             text_edit.update(stage='icon_input')
             await m.answer('تلگرام این ایموجی رو نپذیرفت. یکی دیگه بفرست.')
