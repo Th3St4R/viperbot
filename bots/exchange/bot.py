@@ -810,6 +810,7 @@ OUTPUT_ICONS={
     'up':'صعود','down':'نزول','ranges':'شروع High & Low',
     'end':'پایان High & Low','main_range':'سقف و کف اصلی',
     'extra_range':'سقف و کف دوم','clock':'تاریخ و ساعت','rate':'نرخ واحد',
+    'swap':'فلش تبدیل','worth':'ارزش معادل',
     'global':'نرخ جهانی','cash':'دلار نقدی','recorded':'نرخ ثبت‌شده',
 }
 
@@ -825,7 +826,7 @@ def sample_icon(slot,premium=True,reset=False):
     elif slot=='ranges':
         fallback=compact_icon('ranges','📊',premium)
     else:
-        fallback={'up':'🟢','down':'🔴','end':'📉','rate':'↔️','global':'🌐','cash':'💵','recorded':'🕒'}[slot]
+        fallback={'swap':'🔄','worth':'💰','up':'🟢','down':'🔴','end':'📉','rate':'↔️','global':'🌐','cash':'💵','recorded':'🕒'}[slot]
     return fallback if reset else compact_icon('output_'+slot,fallback,premium)
 
 async def icon_message(m,render,controls):
@@ -1049,20 +1050,67 @@ def star_caption(req,values,premium=True):
                   f'<blockquote>{sample_icon("clock",premium)} \u2066{stamp}\u2069</blockquote>'])
     return tmpl('stars',{'content':'\n'.join(lines)},premium)
 
-async def send_stars(m,req=None):
-    req=req or Request(Decimal(1),STARS_CODE)
+async def conversion_values(req):
+    if STARS_CODE in (req.base,req.target):
+        return await star_values(req)
+    async def get(code):
+        if code==req.base:return req.amount
+        timeout=6 if code==req.target else 3.5
+        q=await optional_market(market.cached_rate(req.base,code),timeout)
+        if q and q.rate.is_finite() and q.rate>0 and 'last recorded' not in q.source:
+            return req.amount*q.rate
+        return None
+    codes=list(dict.fromkeys((req.target,'USD','IRT')))
+    totals=dict(zip(codes,await asyncio.gather(*(get(c) for c in codes))))
+    if totals[req.target] is None:raise ValueError('missing conversion rate')
+    return req.target,totals[req.target],[(c,totals[c]) for c in ('USD','IRT') if totals[c] is not None]
+
+def conversion_caption(req,values,premium=True):
+    if STARS_CODE in (req.base,req.target):
+        return star_caption(req,values,premium)
+    target,value,rows=values
+    def label(code):
+        if code=='TON':return 'GRAM (TON)'
+        if code=='GOLD18':return 'گرم طلای ۱۸ عیار'
+        if code=='GOLD24':return 'گرم طلای ۲۴ عیار'
+        return esc(asset_name(code))
+    def number(x,code):
+        if code in ('IRR','IRT') and x>=1:return f'{x:,.0f}'
+        return fmt_rate(x) if x<1 or (code in COINS and code!='USDT') or (code in ('USD','USDT') and x<100) else fmt(x)
+    left=compact_icon('output_header',asset_icon(req.base,premium),premium)
+    right=asset_icon(target,premium)
+    swap=sample_icon('swap',premium)
+    lines=[f'\u2066{left} <b>{fmt_amount(req.amount)} {label(req.base)}</b> {swap} <code>{number(value,target)}</code> <b>{label(target)}</b> {right}\u2069']
+    if rows:
+        lines.extend(['',f'━━ {sample_icon("worth",premium)} <b>ارزش معادل</b> ━━'])
+        for i,(code,total) in enumerate(rows):
+            unit='دلار' if code=='USD' else 'تومان'
+            prefix='$' if code=='USD' else ''
+            marker='└' if i==len(rows)-1 else '├'
+            slot='extra' if code=='USD' else 'price'
+            icon=compact_icon('output_'+slot,currency_icon(code,slot,premium),premium)
+            lines.append(f'\u200f{marker} {icon} {unit}   <code>\u2066{prefix}{number(total,code)}\u2069</code>')
+    stamp=jdatetime.datetime.fromgregorian(datetime=datetime.now(ZoneInfo('Asia/Tehran'))).strftime('%H:%M:%S  •  %Y/%m/%d')
+    lines.extend(['',f'<blockquote>{sample_icon("clock",premium)} \u2066{stamp}\u2069</blockquote>'])
+    return '\n'.join(lines)
+
+async def send_conversion(m,req):
     try:
-        values=await star_values(req)
+        values=await conversion_values(req)
     except (ValueError,InvalidOperation) as exc:
-        logging.warning('Stars conversion %s/%s: %s',req.base,req.target,type(exc).__name__)
+        logging.warning('Conversion %s/%s: %s',req.base,req.target,type(exc).__name__)
         return await public_send(m,'quote_error')
+    username=(await m.bot.me()).username
     for premium in (True,False):
         try:
-            username=(await m.bot.me()).username
-            kb=global_button_markup(public_keyboard('stars',username,premium),username,premium)
-            return await m.reply(star_caption(req,values,premium),parse_mode='HTML',reply_markup=kb)
+            controls=public_keyboard('stars',username,premium) if STARS_CODE in (req.base,req.target) else None
+            kb=global_button_markup(controls,username,premium)
+            return await m.reply(conversion_caption(req,values,premium),parse_mode='HTML',reply_markup=kb)
         except TelegramBadRequest:
             if not premium:raise
+
+async def send_stars(m,req=None):
+    return await send_conversion(m,req or Request(Decimal(1),STARS_CODE))
 
 @dp.message(Command('stars'))
 async def stars_command(m:Message):
@@ -2345,8 +2393,8 @@ async def send_quote_text_fallback(m,req):
             return await m.reply('\n'.join(lines))
 
 async def send_quote(m:Message,bot:Bot,req):
-    if STARS_CODE in (req.base,req.target):
-        return await send_stars(m,req)
+    if req.target or req.base==STARS_CODE:
+        return await send_conversion(m,req)
     started=time.monotonic()
     try:
         target,q,extra,pic=await produce(req)
@@ -2394,9 +2442,9 @@ async def inline(i:InlineQuery):
     req=parse(i.query)
     if not req or not allowed(i.from_user.id): await i.answer([],cache_time=1,is_personal=True); return
     try:
-        if STARS_CODE in (req.base,req.target):
-            values=await star_values(req)
-            body=star_caption(req,values,False)
+        if req.target or req.base==STARS_CODE:
+            values=await conversion_values(req)
+            body=conversion_caption(req,values,False)
             title=html.unescape(re.sub(r'<[^>]*>','',body.splitlines()[0]))
             result=InlineQueryResultArticle(id=hashlib.sha256(i.query.encode()).hexdigest()[:32],
                 title=title[:256],input_message_content=InputTextMessageContent(message_text=body,parse_mode='HTML'))
