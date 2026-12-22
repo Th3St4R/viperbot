@@ -207,10 +207,6 @@ FIELDS={
  'gift_id':('شناسه گیفت','ID: <code>{id}</code>'),
  'gifts_error':('خطای گیفت‌ها','فهرست رسمی گیفت‌ها فعلاً در دسترس نیست.'),
  'stars':('پیام استارز','{content}'),
- 'stars_intro':('مقدمه استارز','⭐ <b>Telegram Stars</b>\n\nقیمت خرید به بسته، کشور و روش پرداخت بستگی دارد.'),
- 'stars_rate':('قیمت استارز','آخرین نرخ مشاهده‌شده Fragment: <b>{price} USD / Star</b>\nتاریخ مشاهده: {time} UTC\n<i>داده مرجع، نه قیمت لحظه‌ای یا نرخ فروش مجدد.</i>'),
- 'stars_stale':('هشدار استارز','⚠️ این مشاهده قدیمی است و در تبدیل ارز استفاده نمی‌شود.'),
- 'stars_error':('خطای استارز','نرخ مرجع قابل تأیید فعلاً در دسترس نیست.'),
  'nft':('پیام NFT','{content}'),
  'nft_title':('عنوان NFT','🎁 <b>{name} #{number}</b>'),
  'nft_model':('مدل NFT','مدل: {value}{rarity}'),
@@ -305,7 +301,7 @@ async def show_current_button(m,spec):
 def asset_icon(code,premium=True,defaults=False):
     raw='' if defaults else setting('asset_emoji_'+code)
     if not raw and not defaults and code.endswith('_FREE'): raw=setting('asset_emoji_'+code.split('_')[0])
-    if not raw: return emoji('coin',{'BTC':'₿','ETH':'💠','USDT':'💵','USD':'💵','IRT':'💰','EUR':'💶','GBP':'💷','BRENT':'🛢️','GOLD18':'🟡','GOLD24':'🟡','MELTED':'🟡','MESGHAL':'🟡','XAU':'🟡','EMAMI':'🪙'}.get(code,'💎'),premium)
+    if not raw: return emoji('coin',{'BTC':'₿','ETH':'💠','USDT':'💵','XTR':'⭐','USD':'💵','IRT':'💰','EUR':'💶','GBP':'💷','BRENT':'🛢️','GOLD18':'🟡','GOLD24':'🟡','MELTED':'🟡','MESGHAL':'🟡','XAU':'🟡','EMAMI':'🪙'}.get(code,'💎'),premium)
     d=json.loads(raw); fallback=esc(d['fallback'])
     return f'<tg-emoji emoji-id="{d["id"]}">{fallback}</tg-emoji>' if premium else fallback
 def known_code(code):
@@ -423,8 +419,8 @@ def default_buttons(scope):
     if scope in ('iran_dashboard','crypto_dashboard'):
         return [item('تازه‌سازی','dashboard_refresh',1,fallback='🔄'),item('بازگشت','market',1)]
     if scope=='gifts':
-        return [item('‹ قبلی','prev',1),item('بعدی ›','next',1),item('نرخ مرجع Stars','stars',2,fallback='⭐'),item('بازار گیفت‌های کلکسیونی','url:https://fragment.com/gifts',3)]
-    if scope=='stars': return [item('مشاهده قیمت خرید در Fragment','url:https://fragment.com/stars/buy',1)]
+        return [item('‹ قبلی','prev',1),item('بعدی ›','next',1),item('تبدیل Stars','stars',2,fallback='⭐'),item('بازار گیفت‌های کلکسیونی','url:https://fragment.com/gifts',3)]
+    if scope=='stars': return []
     if scope=='nft': return [item('مشاهده NFT','nft',1)]
     if scope=='collections': return [item('{name}','items',1)]
     return []
@@ -994,19 +990,84 @@ async def gifts_page(c:CallbackQuery,bot:Bot):
         except ValueError: return
         await send_gifts(c.message,bot,page,True)
 
-async def send_stars(m):
-    text=tmpl('stars_intro'); has_rate=False
+def star_usd():
+    # Configured conversion basis, independent of dated Fragment observations.
+    return Decimal(setting('star_usd','0.015'))
+
+async def star_values(req):
+    """Price all rows from one USD snapshot. Optional rows can fail independently."""
+    target=req.target or 'USDT'
+    other=target if req.base==STARS_CODE else req.base
+    rows=('USDT','TON','IRT') if req.base==STARS_CODE else ('IRT','USD')
+    codes=set(rows)|{other}
+    basis=star_usd()
+    prices={'USD':Decimal(1),STARS_CODE:basis}
+    async def lookup(code):
+        timeout=5.8 if code==other and req.target else 2.8
+        q=await optional_market(market.cached_rate(code,'USD'),timeout)
+        if q and q.rate.is_finite() and q.rate>0 and 'last recorded' not in q.source:
+            prices[code]=q.rate
+    await asyncio.gather(*(lookup(code) for code in codes-prices.keys()))
+    if other not in prices:
+        if not req.target: target='USD'
+        elif other in COINS and 'IRT' in prices:
+            # A local pair can still price TON if the global feed is down.
+            q=await optional_market(market.cached_rate(other,'IRT'),2.5)
+            if q and q.rate>0 and 'last recorded' not in q.source:
+                prices[other]=q.rate*prices['IRT']
+    if req.base not in prices or target not in prices:
+        raise ValueError('missing Stars conversion market')
+    total=req.amount*prices[req.base]
+    equivalents=[(c,total/prices[c]) for c in rows if c in prices and c!=req.base]
+    return target,total/prices[target],equivalents,basis
+
+def star_number(amount,code):
+    if code in ('IRT','IRR') and amount>=1:return f'{amount:,.0f}'
+    if amount<Decimal('0.01'):return fmt_rate(amount)
+    return f'{amount:,.3f}'.rstrip('0').rstrip('.')
+
+def star_caption(req,values,premium=True):
+    target,value,rows,basis=values
+    def label(code):return 'Stars' if code==STARS_CODE else code
+    header=compact_icon('output_header',asset_icon(req.base,premium),premium)
+    lines=[f'{header} <b>{fmt_amount(req.amount)} {label(req.base)} ≈ {star_number(value,target)} {label(target)}</b> {asset_icon(target,premium)}']
+    names={'IRT':'تومان','USD':'دلار','TON':'تون (TON)','USDT':'تتر (USDT)'}
+    if rows:
+        lines.extend(['','<b>ارزش معادل</b>'])
+        for code,amount in rows:
+            slot='price' if code==rows[0][0] else 'extra'
+            symbol=asset_icon(code,premium) if code in COINS else currency_icon(code,slot,premium)
+            if req.base!=STARS_CODE: symbol=compact_icon('output_'+slot,symbol,premium)
+            lines.append(f'{symbol} <b>{star_number(amount,code)}</b> {names[code]}')
+    stamp=jdatetime.datetime.fromgregorian(datetime=datetime.now(ZoneInfo('Asia/Tehran'))).strftime('%Y/%m/%d | %H:%M:%S')
+    lines.extend(['',f'<i>مبنای هر استار {fmt_amount(basis)} دلار</i>',
+                  f'<blockquote>{sample_icon("clock",premium)} \u2066{stamp}\u2069</blockquote>'])
+    return tmpl('stars',{'content':'\n'.join(lines)},premium)
+
+async def send_stars(m,req=None):
+    req=req or Request(Decimal(1),STARS_CODE)
     try:
-        q=await market.stars_reference();has_rate=True
-        stamp=datetime.fromtimestamp(q.ts,ZoneInfo('UTC')).strftime('%Y-%m-%d')
-        text+='\n\n'+tmpl('stars_rate',dict(price=fmt(q.rate),time=stamp))
-        if time.time()-q.ts>7*86400: text+='\n'+tmpl('stars_stale')
-    except Exception: text+='\n\n'+tmpl('stars_error')
-    await public_send(m,'stars',text,scope='stars',result=has_rate)
+        values=await star_values(req)
+    except (ValueError,InvalidOperation) as exc:
+        logging.warning('Stars conversion %s/%s: %s',req.base,req.target,type(exc).__name__)
+        return await public_send(m,'quote_error')
+    for premium in (True,False):
+        try:
+            username=(await m.bot.me()).username
+            kb=global_button_markup(public_keyboard('stars',username,premium),username,premium)
+            return await m.reply(star_caption(req,values,premium),parse_mode='HTML',reply_markup=kb)
+        except TelegramBadRequest:
+            if not premium:raise
 
 @dp.message(Command('stars'))
 async def stars_command(m:Message):
-    if m.from_user and allowed(m.from_user.id): await send_stars(m)
+    if not m.from_user or not allowed(m.from_user.id):return
+    tail=norm(command_tail(m))
+    if not tail:return await send_stars(m)
+    amount,_,unit=tail.partition(' ')
+    req=parse(amount+' stars '+unit) if re.fullmatch(r'[0-9.,]+',amount) else parse('stars '+tail)
+    if req and req.base==STARS_CODE:return await send_stars(m,req)
+    await m.reply('مثال  /stars 2000 USDT')
 
 @dp.callback_query(F.data=='w:stars')
 async def stars_shortcut(c:CallbackQuery):
@@ -1738,7 +1799,7 @@ def admin_home_controls():
                  [('📢 کانال‌ها','a:channels'),('📣 ارسال همگانی','a:broadcast')],
                  [('👥 کاربران','a:users'),('🛠 تعمیرات','a:maintenance')],
                  [('🏷 برند و اسپانسر','a:brand'),('🔒 جوین اجباری','a:join')],
-                 [('🩺 سلامت API','a:health')],
+                 [('🩺 سلامت API','a:health'),('⭐ نرخ استارز','a:star_rate')],
                  [('✨ تنظیم Mini App','plus:miniadmin'),('🗂 فایل‌ها و طرح‌ها','plus:media')],
                  [('🏠 خانه','u:home')]])
 def media_controls():
@@ -1813,6 +1874,11 @@ async def admin_ui(c:CallbackQuery,bot:Bot):
     await c.answer(); m=c.message; action=c.data[2:]; p=action.split(':')
     if action=='home':
         ui_state.pop(ADMIN,None); text_edit.clear(); await show_admin_home(m); return
+    if action=='star_rate':
+        text_edit.clear()
+        set_flow(ADMIN,'admin_star_rate')
+        await m.answer(f'⭐ مبنای فعلی هر استار {fmt_amount(star_usd())} دلار است.\nقیمت دلاری یک استار رو بفرست. مثلاً 0.015',reply_markup=cancel_controls(True))
+        return
     if action=='join' or action.startswith('join:'):
         ui_state.pop(ADMIN,None);text_edit.clear()
         if action=='join:add':
@@ -1952,7 +2018,12 @@ async def capture_admin_ui(m,bot,d):
             pairs=[pair_from(t.strip()) for t in value.replace('،',',').split(',')]
             if not 1<=len(pairs)<=8: raise ValueError('assets')
             ui_state.pop(ADMIN,None); await run_admin(m,bot,'/channeladd',d['chat']+' '+str(d['minutes'])+' '+','.join(a+' '+b for a,b in pairs)); return True
-        if stage=='admin_emoji':
+        if stage=='admin_star_rate':
+            raw=norm(value)
+            if not re.fullmatch(r'[0-9]{1,6}(?:[.][0-9]{1,10})?',raw) or Decimal(raw)<=0:
+                raise ValueError('invalid Stars rate')
+            save('star_usd',fmt_amount(Decimal(raw)))
+        elif stage=='admin_emoji':
             data=custom_data(m)
             if value=='0': eid=''
             elif data and data['id'].isdigit(): eid=data['id']
@@ -2269,6 +2340,8 @@ async def send_quote_text_fallback(m,req):
             return await m.reply('\n'.join(lines))
 
 async def send_quote(m:Message,bot:Bot,req):
+    if STARS_CODE in (req.base,req.target):
+        return await send_stars(m,req)
     started=time.monotonic()
     try:
         target,q,extra,pic=await produce(req)
@@ -2292,10 +2365,7 @@ async def send_quote(m:Message,bot:Bot,req):
             return
         except Exception as fallback:
             logging.warning('Quote text failed %s/%s: %s',req.base,req.target or default_target(req.base),type(fallback).__name__)
-        if req.base==STARS_CODE or req.target==STARS_CODE:
-            await send_stars(m)
-        else:
-            await public_send(m,'quote_error')
+        await public_send(m,'quote_error')
 @dp.callback_query(F.data.startswith('r:'))
 async def refresh(c:CallbackQuery,bot:Bot):
     item=recent.get(c.data[2:])
@@ -2319,6 +2389,13 @@ async def inline(i:InlineQuery):
     req=parse(i.query)
     if not req or not allowed(i.from_user.id): await i.answer([],cache_time=1,is_personal=True); return
     try:
+        if STARS_CODE in (req.base,req.target):
+            values=await star_values(req)
+            body=star_caption(req,values,False)
+            title=html.unescape(re.sub(r'<[^>]*>','',body.splitlines()[0]))
+            result=InlineQueryResultArticle(id=hashlib.sha256(i.query.encode()).hexdigest()[:32],
+                title=title[:256],input_message_content=InputTextMessageContent(message_text=body,parse_mode='HTML'))
+            return await i.answer([result],cache_time=5,is_personal=True)
         cached=fast_market.fresh((req.base,req.target))
         if cached:
             target,q,extra,pic=cached;file_id=fast_market.photo(pic) if req.amount==1 else None
