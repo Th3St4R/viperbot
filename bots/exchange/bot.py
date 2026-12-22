@@ -1097,7 +1097,18 @@ def conversion_caption(req,values,premium=True):
     left=compact_icon('output_header',asset_icon(req.base,premium),premium)
     right=asset_icon(target,premium)
     swap=sample_icon('swap',premium)
-    lines=[f'\u2066{left} <b>{fmt_amount(req.amount)} {label(req.base)}</b> {swap} <code>{number(value,target)}</code> <b>{label(target)}</b> {right}\u2069']
+    def leg(amount,code,destination=False):
+        name=label(code)
+        # Keep each number with its unit, even when the other side is Latin.
+        if re.search(r'[\u0600-\u06ff]',name):
+            unit=name.replace(' ','\u00a0')
+            digits=f'<code>{amount}</code>' if destination else f'<b>{amount}</b>'
+            return f'\u2067\u200f{digits}\u00a0<b>{unit}</b>\u2069'
+        if destination:return f'\u2066<code>{amount}</code>\u00a0<b>{name}</b>\u2069'
+        return f'\u2066<b>{amount}\u00a0{name}</b>\u2069'
+    source=leg(fmt_amount(req.amount),req.base)
+    result=leg(number(value,target),target,True)
+    lines=[f'\u200e{left} {source}\u200e {swap} \u200e{result} {right}\u200e']
     if rows:
         block=[f'\u200f{sample_icon("worth",premium)} <b>ارزش معادل</b>']
         for code,total in rows:
