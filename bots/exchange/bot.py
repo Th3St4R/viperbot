@@ -1100,14 +1100,27 @@ async def send_conversion(m,req):
     except (ValueError,InvalidOperation) as exc:
         logging.warning('Conversion %s/%s: %s',req.base,req.target,type(exc).__name__)
         return await public_send(m,'quote_error')
-    username=(await m.bot.me()).username
     for premium in (True,False):
         try:
+            username=(await m.bot.me()).username
             controls=public_keyboard('stars',username,premium) if STARS_CODE in (req.base,req.target) else None
             kb=global_button_markup(controls,username,premium)
-            return await m.reply(conversion_caption(req,values,premium),parse_mode='HTML',reply_markup=kb)
+        except Exception as exc:
+            logging.warning('Conversion footer unavailable: %s',type(exc).__name__)
+            kb=None
+        try:
+            text=conversion_caption(req,values,premium)
+        except (sqlite3.Error,ValueError,TypeError,KeyError):
+            break
+        try:
+            return await m.reply(text,parse_mode='HTML',reply_markup=kb)
         except TelegramBadRequest:
-            if not premium:raise
+            continue
+    # Keep the original snapshot even when Telegram formatting or settings fail.
+    target,value,rows=values
+    lines=[f'{fmt_amount(req.amount)} {req.base} ≈ {fmt_rate(value)} {target}']
+    lines.extend(f'{fmt_rate(amount)} {unit_name(code)}' for code,amount in rows if code!=target)
+    return await m.reply('\n'.join(lines))
 
 async def send_stars(m,req=None):
     return await send_conversion(m,req or Request(Decimal(1),STARS_CODE))

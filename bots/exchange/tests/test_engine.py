@@ -1453,6 +1453,36 @@ class ReliableQuoteTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(httpx.ConnectError):await m.cached_rate('USDT','IRT')
         finally:await m.close()
 
+    async def test_pair_replies_without_rendering_and_keeps_footer(self):
+        import bot as b,time
+        from unittest.mock import AsyncMock,patch
+        from types import SimpleNamespace
+        from engine import Quote
+        m=SimpleNamespace(reply=AsyncMock(),bot=SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(username='examplebot'))))
+        async def rate(base,target):
+            return Quote(Decimal({'IRT':'293800','USD':'0.9994'}[target]),'market',time.time())
+        with patch.object(b,'setting',side_effect=lambda k,d='':d),patch.object(b.market,'cached_rate',rate),patch.object(b,'produce',AsyncMock()) as render:
+            await b.send_quote(m,None,parse('1 USDT IRT'))
+            render.assert_not_awaited()
+            m.reply.assert_awaited_once()
+            self.assertIn('293,800',m.reply.await_args.args[0])
+            self.assertIn('0.9994',m.reply.await_args.args[0])
+            self.assertEqual(m.reply.await_args.kwargs['reply_markup'].inline_keyboard[1][0].url,'https://t.me/examplebot?startgroup=true')
+
+    async def test_pair_survives_closed_settings_database(self):
+        import bot as b,sqlite3
+        from unittest.mock import AsyncMock,patch
+        from types import SimpleNamespace
+        m=SimpleNamespace(reply=AsyncMock(),bot=SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(username='examplebot'))))
+        values=('IRT',Decimal(293800),[('USD',Decimal('0.9994'))])
+        with patch.object(b,'conversion_values',AsyncMock(return_value=values)) as rates,patch.object(b,'setting',side_effect=sqlite3.ProgrammingError('closed database')):
+            await b.send_quote(m,None,parse('1 USDT IRT'))
+            rates.assert_awaited_once()
+            m.reply.assert_awaited_once()
+            self.assertIn('293,800',m.reply.await_args.args[0])
+            self.assertIn('0.9994',m.reply.await_args.args[0])
+            self.assertIsNone(m.reply.await_args.kwargs.get('reply_markup'))
+
     async def test_render_failure_still_replies_with_price(self):
         import importlib,time
         from unittest.mock import AsyncMock,patch
@@ -1461,7 +1491,7 @@ class ReliableQuoteTests(unittest.IsolatedAsyncioTestCase):
         b=importlib.import_module('bot')
         q=Quote(Decimal(293800),'Nobitex',time.time(),period='24h')
         m=SimpleNamespace(reply=AsyncMock(),bot=SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(username='examplebot'))))
-        req=Request(Decimal(1),'USDT','IRT')
+        req=Request(Decimal(1),'USDT')
         with patch.object(b,'setting',side_effect=lambda k,d='':d),patch.object(b,'produce',AsyncMock(side_effect=OSError('image unavailable'))),patch.object(b,'snapshot',AsyncMock(return_value=('IRT',q,[]))),patch.object(b,'caption',return_value='293,800 toman'),patch.object(b,'public_send',AsyncMock()) as err:
             await b.send_quote(m,None,req)
             self.assertEqual(m.reply.await_count,1)
@@ -1479,7 +1509,7 @@ class ReliableQuoteTests(unittest.IsolatedAsyncioTestCase):
         b=importlib.import_module('bot')
         q=Quote(Decimal(293800),'Nobitex',time.time(),period='24h')
         m=SimpleNamespace(reply=AsyncMock(),bot=SimpleNamespace(me=AsyncMock(return_value=SimpleNamespace(username='examplebot'))))
-        req=Request(Decimal(1),'USDT','IRT')
+        req=Request(Decimal(1),'USDT')
         with patch.object(b,'produce',AsyncMock(side_effect=OSError('image unavailable'))),patch.object(b,'snapshot',AsyncMock(return_value=('IRT',q,[]))),patch.object(b,'setting',side_effect=sqlite3.ProgrammingError('closed database')),patch.object(b,'public_send',AsyncMock()) as err:
             await b.send_quote(m,None,req)
             self.assertEqual(m.reply.await_count,1)
