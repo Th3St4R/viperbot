@@ -212,6 +212,8 @@ for code,names in COUNTRY_ALIASES.items():
 for code,(_,name,aliases,_,_) in ASSETS.items():
     for value in [code,name,*aliases.split('|')]:
         ALIASES[norm(value)]=code
+for value in ('gram','گرام','گرم','toncoin','تن کوین'):
+    ALIASES[value]='TON'
 for value in ['XTR','star','stars','telegram stars','استارز','استار','استار تلگرام','استارز تلگرام','ستاره تلگرام','ستاره های تلگرام']:
     ALIASES[norm(value)]=STARS_CODE
 # Prefer canonical fiat codes even if another asset has an ambiguous name.
@@ -413,6 +415,51 @@ def positive(v):
     if not x.is_finite() or x<=0: raise ValueError('invalid rate')
     return x
 
+class FragmentPackages(HTMLParser):
+    """Match a Stars quantity only to the USD price inside the same radio label."""
+    def __init__(self):
+        super().__init__()
+        self.packages={}
+        self.quantity=self.price=None
+        self.reading=False
+
+    def handle_starttag(self,tag,attrs):
+        attrs=dict(attrs)
+        if tag=='label':
+            self.quantity=self.price=None
+        if tag=='input' and attrs.get('name')=='stars' and attrs.get('type')=='radio':
+            value=attrs.get('value') or ''
+            if re.fullmatch(r'[1-9][0-9]{0,9}',value):
+                self.quantity=int(value)
+        if tag=='div' and 'icon-usd' in (attrs.get('class') or '').split():
+            self.price=''
+            self.reading=True
+
+    def handle_data(self,data):
+        if self.reading and self.price is not None:self.price+=data
+
+    def handle_endtag(self,tag):
+        if tag=='div':self.reading=False
+        if tag!='label':return
+        if self.quantity and self.price:
+            value=self.price.strip().lstrip('$').strip()
+            if re.fullmatch(r'(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:[.][0-9]{1,2})?',value):
+                price=D(value.replace(',',''))
+                if price<=0 or self.packages.setdefault(self.quantity,price)!=price:
+                    raise ValueError('conflicting Fragment price')
+        self.quantity=self.price=None
+        self.reading=False
+
+    def unit_price(self):
+        if len(self.packages)<2:raise ValueError('missing Fragment packages')
+        # Larger packs minimize the effect of rounding to cents (e.g. 75 Stars).
+        size=max(self.packages)
+        rate=self.packages[size]/size
+        if any(abs(rate*n-usd)>D('0.005') for n,usd in self.packages.items()):
+            raise ValueError('inconsistent Fragment package rates')
+        return rate
+
+
 class Market:
     def __init__(self):
         self.http=httpx.AsyncClient(timeout=httpx.Timeout(5.0,connect=3.0),limits=httpx.Limits(max_connections=15),headers={'User-Agent':'ViperExchange/1.0'})
@@ -453,7 +500,7 @@ class Market:
         by={}
         for c in data: by.setdefault(c['symbol'].upper(),[]).append(c)
         for symbol,items in by.items():
-            if len(items)!=1 or symbol in FIAT or symbol in COINS or symbol in ASSETS or symbol==STARS_CODE: continue
+            if len(items)!=1 or symbol=='GRAM' or symbol in FIAT or symbol in COINS or symbol in ASSETS or symbol==STARS_CODE: continue
             if not re.fullmatch(r'[A-Z0-9][A-Z0-9_]{0,19}',symbol): continue
             c=items[0]; COINS[symbol]=(c['id'],''); alias(symbol,[symbol,c['id'],c['name']])
     async def fx(self):
@@ -516,11 +563,21 @@ class Market:
         if not valid_range(high,low):high=low=None
         return Quote(positive(row['price'])/units,source,ts,finite_change(row.get('change_pct')),high/units if high else None,low/units if low else None,'market session')
     async def stars_reference(self):
-        # A dated third-party observation is not a live universal retail price.
-        data=await self.get('stars-fragment-reference','https://raw.githubusercontent.com/gift-club/telegram-gifts-dataset/main/data/stars-fragment.json',ttl=3600)
-        row=data['fragment']
-        ts=datetime.fromisoformat(row['checked']).replace(tzinfo=timezone.utc).timestamp()
-        return Quote(positive(row['usd_per_star']),'Gift Club dataset / Fragment (dated purchase reference)',ts)
+        key='fragment-stars-buy'
+        url='https://fragment.com/stars/buy'
+        if 'fragment.com' in self.disabled:raise ValueError('Fragment disabled')
+        page=await self.get(key,url,ttl=300,as_text=True)
+        parser=FragmentPackages()
+        try:
+            parser.feed(page)
+            parser.close()
+            rate=parser.unit_price()
+        except (ValueError,InvalidOperation):
+            self.cache.pop(key,None)
+            raise
+        fetched=self.cache.get(key,(time.monotonic(),))[0]
+        return Quote(rate,'Fragment (purchase reference)',time.time()-(time.monotonic()-fetched))
+
     async def nob(self,code):
         """One shared snapshot of Nobitex's direct rial markets. No USD cross."""
         if code not in COINS:raise ValueError('not crypto')
@@ -574,9 +631,7 @@ class Market:
     async def usd(self,code):
         if code=='USD':return Quote(D(1),'USD',time.time())
         if code==STARS_CODE:
-            q=await self.stars_reference()
-            if time.time()-q.ts>7*86400 or q.ts>time.time()+300:raise ValueError('Stars reference is not recent')
-            return q
+            return await self.stars_reference()
         if code in ASSETS:
             if ASSETS[code][3]=='USD':return await self.asset(code)
             q,fx=await asyncio.gather(self.cached_rate(code,'IRT'),self.cached_rate('USD','IRT'))
@@ -664,6 +719,16 @@ class Market:
         if {a,b}=={'IRT','IRR'}:return Quote(D(10 if a=='IRT' else '0.1'),'unit conversion',time.time())
         ca,cb,factor=self.canonical_pair(a,b)
         if (ca,cb)!=(a,b):return self.scaled_quote(await self.cached_rate(ca,cb),factor)
+        if a==STARS_CODE and b=='IRT':
+            # Keep calculator and quote conversions on the same USDT market.
+            stars=await self.cached_rate(STARS_CODE,'USD')
+            try:
+                usd,local=await asyncio.gather(self.cached_rate('USDT','USD'),self.cached_rate('USDT','IRT'))
+                if 'last recorded' in usd.source+local.source:raise ValueError('stale USDT')
+                return Quote(stars.rate*local.rate/usd.rate,stars.source+' / USDT (estimate)',min(stars.ts,usd.ts,local.ts))
+            except (httpx.HTTPError,asyncio.TimeoutError,ValueError,KeyError,InvalidOperation):
+                fx=await self.cached_rate('USD','IRT')
+                return Quote(stars.rate*fx.rate,stars.source+' / '+fx.source+' (estimate)',min(stars.ts,fx.ts))
         # Direct markets use the configured primary; a labeled direct-market backup is allowed on failure.
         if b=='IRT':
             if a=='USD':return await self.primary_or_backup(self.dollar,self.backup_dollar)

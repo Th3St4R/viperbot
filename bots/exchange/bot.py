@@ -990,36 +990,41 @@ async def gifts_page(c:CallbackQuery,bot:Bot):
         except ValueError: return
         await send_gifts(c.message,bot,page,True)
 
-def star_usd():
-    # Configured conversion basis, independent of dated Fragment observations.
-    return Decimal(setting('star_usd','0.015'))
-
 async def star_values(req):
-    """Price all rows from one USD snapshot. Optional rows can fail independently."""
-    target=req.target or 'USDT'
+    """Use one verified Fragment purchase price for both directions."""
+    target=req.target or 'USD'
     other=target if req.base==STARS_CODE else req.base
     rows=('USDT','TON','IRT') if req.base==STARS_CODE else ('IRT','USD')
-    codes=set(rows)|{other}
-    basis=star_usd()
-    prices={'USD':Decimal(1),STARS_CODE:basis}
+    prices={'USD':Decimal(1)}
     async def lookup(code):
-        timeout=5.8 if code==other and req.target else 2.8
+        timeout=5.8 if code in (other,STARS_CODE) else 3.5
         q=await optional_market(market.cached_rate(code,'USD'),timeout)
         if q and q.rate.is_finite() and q.rate>0 and 'last recorded' not in q.source:
             prices[code]=q.rate
-    await asyncio.gather(*(lookup(code) for code in codes-prices.keys()))
-    if other not in prices:
-        if not req.target: target='USD'
-        elif other in COINS and 'IRT' in prices:
-            # A local pair can still price TON if the global feed is down.
-            q=await optional_market(market.cached_rate(other,'IRT'),2.5)
+    codes=(set(rows)|{other,STARS_CODE,'USDT'})-{'USD','IRT','IRR'}
+    *_,tether=await asyncio.gather(*(lookup(c) for c in codes),
+        optional_market(market.cached_rate('USDT','IRT'),3.5))
+    if STARS_CODE not in prices:
+        raise ValueError('Fragment package price unavailable')
+    # Price a toman through the same USDT shown in the message.
+    if 'USDT' in prices and tether and tether.rate>0 and 'last recorded' not in tether.source:
+        prices['IRT']=prices['USDT']/tether.rate
+    else:
+        await lookup('IRT')
+    if 'IRT' in prices:
+        prices['IRR']=prices['IRT']/10
+        async def local_price(code):
+            q=await optional_market(market.cached_rate(code,'IRT'),2.5)
             if q and q.rate>0 and 'last recorded' not in q.source:
-                prices[other]=q.rate*prices['IRT']
+                prices[code]=q.rate*prices['IRT']
+        await asyncio.gather(*(local_price(c) for c in codes-prices.keys() if c in COINS))
     if req.base not in prices or target not in prices:
         raise ValueError('missing Stars conversion market')
     total=req.amount*prices[req.base]
     equivalents=[(c,total/prices[c]) for c in rows if c in prices and c!=req.base]
-    return target,total/prices[target],equivalents,basis
+    if req.base==STARS_CODE and target!='USD':
+        equivalents.insert(0,('USD',total))
+    return target,total/prices[target],equivalents
 
 def star_number(amount,code):
     if code in ('IRT','IRR') and amount>=1:return f'{amount:,.0f}'
@@ -1027,11 +1032,11 @@ def star_number(amount,code):
     return f'{amount:,.3f}'.rstrip('0').rstrip('.')
 
 def star_caption(req,values,premium=True):
-    target,value,rows,basis=values
-    def label(code):return 'Stars' if code==STARS_CODE else code
+    target,value,rows=values
+    def label(code):return {STARS_CODE:'Stars','TON':'GRAM (TON)'}.get(code,code)
     header=compact_icon('output_header',asset_icon(req.base,premium),premium)
     lines=[f'{header} <b>{fmt_amount(req.amount)} {label(req.base)} ≈ {star_number(value,target)} {label(target)}</b> {asset_icon(target,premium)}']
-    names={'IRT':'تومان','USD':'دلار','TON':'تون (TON)','USDT':'تتر (USDT)'}
+    names={'IRT':'تومان','USD':'دلار','TON':'گرم (GRAM)','USDT':'تتر (USDT)'}
     if rows:
         lines.extend(['','<b>ارزش معادل</b>'])
         for code,amount in rows:
@@ -1040,7 +1045,7 @@ def star_caption(req,values,premium=True):
             if req.base!=STARS_CODE: symbol=compact_icon('output_'+slot,symbol,premium)
             lines.append(f'{symbol} <b>{star_number(amount,code)}</b> {names[code]}')
     stamp=jdatetime.datetime.fromgregorian(datetime=datetime.now(ZoneInfo('Asia/Tehran'))).strftime('%Y/%m/%d | %H:%M:%S')
-    lines.extend(['',f'<i>مبنای هر استار {fmt_amount(basis)} دلار</i>',
+    lines.extend(['',
                   f'<blockquote>{sample_icon("clock",premium)} \u2066{stamp}\u2069</blockquote>'])
     return tmpl('stars',{'content':'\n'.join(lines)},premium)
 
@@ -1876,8 +1881,13 @@ async def admin_ui(c:CallbackQuery,bot:Bot):
         ui_state.pop(ADMIN,None); text_edit.clear(); await show_admin_home(m); return
     if action=='star_rate':
         text_edit.clear()
-        set_flow(ADMIN,'admin_star_rate')
-        await m.answer(f'⭐ مبنای فعلی هر استار {fmt_amount(star_usd())} دلار است.\nقیمت دلاری یک استار رو بفرست. مثلاً 0.015',reply_markup=cancel_controls(True))
+        ui_state.pop(ADMIN,None)
+        q=await optional_market(market.stars_reference(),6)
+        body='قیمت خرید استارز از Fragment در دسترس نیست.'
+        if q:
+            stamp=datetime.fromtimestamp(q.ts,ZoneInfo('Asia/Tehran')).strftime('%H:%M:%S')
+            body=f'⭐ هر استار {fmt_rate(q.rate)} دلار\nقیمت خرید ۲٬۰۰۰ استارز {fmt_rate(q.rate*2000)} دلار\nدریافت از Fragment در ساعت {stamp}'
+        await m.answer(body,reply_markup=admin_back())
         return
     if action=='join' or action.startswith('join:'):
         ui_state.pop(ADMIN,None);text_edit.clear()
@@ -2018,12 +2028,7 @@ async def capture_admin_ui(m,bot,d):
             pairs=[pair_from(t.strip()) for t in value.replace('،',',').split(',')]
             if not 1<=len(pairs)<=8: raise ValueError('assets')
             ui_state.pop(ADMIN,None); await run_admin(m,bot,'/channeladd',d['chat']+' '+str(d['minutes'])+' '+','.join(a+' '+b for a,b in pairs)); return True
-        if stage=='admin_star_rate':
-            raw=norm(value)
-            if not re.fullmatch(r'[0-9]{1,6}(?:[.][0-9]{1,10})?',raw) or Decimal(raw)<=0:
-                raise ValueError('invalid Stars rate')
-            save('star_usd',fmt_amount(Decimal(raw)))
-        elif stage=='admin_emoji':
+        if stage=='admin_emoji':
             data=custom_data(m)
             if value=='0': eid=''
             elif data and data['id'].isdigit(): eid=data['id']
