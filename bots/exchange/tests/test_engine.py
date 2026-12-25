@@ -1677,3 +1677,83 @@ class IntradayChartRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 await f.get(Request(Decimal(1),'USDT','IRT'))
                 self.assertTrue(render.call_args.args[3])
         finally:await f.close();await m.close()
+
+class RateCoverageTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.market=Market()
+        self.addAsyncCleanup(self.market.close)
+
+    async def test_real_feed_providers_and_units(self):
+        import time
+        from unittest.mock import AsyncMock
+        m=self.market
+        rows={}
+        for symbol,provider,unit,price,size in [
+            ('EUR_IRR_FREE','alanchand','unit',312200,1),
+            ('JPY_IRR_FREE','alanchand','unit',180200,100),
+            ('GOLD_18K_IRR','bonbast','gram',24862643,1),
+            ('COIN_EMAMI_IRR','talair','coin',250600000,1),
+            ('SILVER_999_IRR','goldapps','gram',417880,1)]:
+            rows[symbol]=dict(source=provider,unit=unit,unit_size=size,currency='IRT',
+                              timestamp=time.time(),price=price,stale=False,quality=[])
+        m.market_rows=AsyncMock(return_value=rows)
+        for text,expected in [('نرخ یورو',312200),('ین ژاپن',1802),('طلا',24862643),('سکه',250600000),('نقره',417880)]:
+            self.assertEqual((await m.cached_rate(parse(text).base,'IRT')).rate,expected)
+        rows['EUR_IRR_FREE']['currency']='IRR'
+        with self.assertRaises(ValueError):await m.asset('EUR_FREE')
+
+    async def test_snapshot_mirror_and_expired_rows(self):
+        import httpx,time
+        from unittest.mock import AsyncMock
+        m=self.market
+        data={'data':{'generated_at':time.time(),'categories':{'currency':[
+            {'symbol':'USD_IRR_FREE','stale':True},
+            {'symbol':'EUR_IRR_FREE','stale':False}]}}}
+        m.get=AsyncMock(side_effect=[httpx.ConnectError('offline'),data])
+        self.assertEqual(list(await m.market_rows()),['EUR_IRR_FREE'])
+        self.assertNotEqual(*(call.args[1] for call in m.get.await_args_list))
+
+    async def test_crypto_cross_requires_real_tether_rate(self):
+        import time
+        from engine import Quote
+        from unittest.mock import AsyncMock
+        m=self.market
+        m.nob=AsyncMock(side_effect=ValueError('not listed'))
+        m.wallex=AsyncMock(side_effect=KeyError('not listed'))
+        async def sample(a,b):
+            return Quote(Decimal({('USDT','IRT'):'300000',('USDT','USD'):'0.99',('BTC','USD'):'49500'}[a,b]),'test',time.time())
+        m.cached_rate=sample
+        q=await m.rate('BTC','IRT')
+        self.assertEqual(q.rate,15000000000)
+        self.assertIn('estimate',q.source)
+        with self.assertRaises(ValueError):await m.rate('USDT','IRT')
+
+    async def test_unavailable_usd_market_uses_verified_backup(self):
+        import httpx
+        from unittest.mock import AsyncMock
+        m=self.market
+        m.get=AsyncMock(side_effect=[httpx.ConnectError('offline'),{'data':{'currency':'USD','rates':{'BTC':'0.00002'}}}])
+        self.assertEqual((await m.usd('BTC')).rate,50000)
+
+    async def test_fallback_keeps_secondary_currency(self):
+        import bot as b,time
+        from unittest.mock import patch
+        from engine import Quote
+        async def fetch(a,c):
+            if c=='IRT':raise ValueError('offline')
+            return Quote(Decimal('1.07'),'reference',time.time())
+        with patch.object(b.market,'cached_rate',fetch):
+            code,q,rows=await b.snapshot(parse('نرخ یورو'))
+            self.assertEqual((code,q.rate,rows),('USD',Decimal('1.07'),[]))
+
+    async def test_recorded_euro_has_visible_time(self):
+        import bot as b,time
+        from engine import Quote
+        from unittest.mock import patch
+        async def fetch(a,c):
+            return Quote(Decimal(312200),'market (last recorded; not live)',time.time()-7200)
+        with patch.object(b.market,'cached_rate',fetch),patch.object(b,'setting',return_value=''):
+            req=parse('۲ یورو تومان')
+            msg=b.conversion_caption(req,await b.conversion_values(req))
+            self.assertIn('624,400',msg)
+            self.assertIn('لحظه‌ای نیست',msg)

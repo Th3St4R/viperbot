@@ -47,8 +47,8 @@ COINS.update({
  'FIL': ('filecoin','فایل کوین'),
  'ICP': ('internet-computer','اینترنت کامپیوتر|آی سی پی'),
  'ALGO': ('algorand','الگوراند'),
- 'POL': ('polygon-ecosystem-token','پالیگان|پول پالیگان'),
- 'MATIC': ('matic-network','ماتیک'),
+ 'POL': ('polygon-ecosystem-token','پالیگان|پول پالیگان|ماتیک|matic'),
+ 
  'VET': ('vechain','وی چین|ویچین'),
  'INJ': ('injective-protocol','اینجکتیو|اینجکتیو پروتکل'),
  'SEI': ('sei-network','سی کوین|سی نتورک'),
@@ -75,7 +75,7 @@ COINS.update({
  'BONK': ('bonk','بونک|بانک کوین'),
  'WIF': ('dogwifcoin','داگ ویف هت|ویف'),
  'FLOKI': ('floki','فلوکی'),
- 'BRETT': ('brett','برت'),
+ 'BRETT': ('based-brett','برت'),
  'MEME': ('memecoin-2','میم کوین'),
  'DOGS': ('dogs-2','داگز|داگس'),
  'HMSTR': ('hamster-kombat','همستر|همستر کامبت'),
@@ -103,7 +103,10 @@ COINS.update({
  'S': ('sonic-3','سونیک'),
 })
 
-FIAT = set(list_currencies()) | {'IRT'}
+# CLDR contains historical currencies too. Reserve their symbols, but only
+# offer tickers in the USD reference feed plus the local toman.
+RESERVED_FIAT=set(list_currencies())
+FIAT=set(('AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF CLF CLP CNH CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP FOK GBP GEL GGP GHS GIP GMD GNF GTQ GYD HKD HNL HRK HTG HUF IDR ILS IMP INR IQD IRR ISK JEP JMD JOD JPY KES KGS KHR KID KMF KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL SOS SRD SSP STN SYP SZL THB TJS TMT TND TOP TRY TTD TVD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XCG XDR XOF XPF YER ZAR ZMW ZWG ZWL IRT').split())
 # Keep fiat ISO identifiers authoritative in ambiguous ticker cases.
 for _code in tuple(COINS):
     if _code in FIAT: del COINS[_code]
@@ -155,7 +158,12 @@ COUNTRY_ALIASES={
 # Explicit country identifiers must work independently of the installed CLDR version.
 FIAT.update(COUNTRY_ALIASES)
 # Native units, not approximations of the intrinsic gold content of a coin.
-IRAN_FEED = 'https://raw.githubusercontent.com/iran-market/iran-market.github.io/main/data/'
+IRAN_FEED = 'https://iran-market.github.io/data/'
+IRAN_MIRROR = 'https://raw.githubusercontent.com/iran-market/iran-market.github.io/main/data/'
+MARKET_ERRORS=(httpx.HTTPError,asyncio.TimeoutError,ValueError,KeyError,InvalidOperation,TypeError,IndexError)
+FX_SOURCES={'tgju','alanchand','bonbast'}
+METAL_SOURCES={'tgju','bonbast','talair','goldapps'}
+
 ASSETS = {
  'GOLD18': ('GOLD_18K_IRR','Gold 18K / gram','طلا|طلای 18 عیار|طلا 18 عیار|گرم طلا|گرم طلای 18 عیار','IRT','gram'),
  'GOLD24': ('GOLD_24K_IRR','Gold 24K / gram','طلای 24 عیار|طلا 24 عیار|گرم طلای 24 عیار|گرم طلا 24 عیار|طلای 24|طلا 24|24 عیار|طلای 24عیار|طلا 24عیار|24عیار','IRT','gram'),
@@ -183,6 +191,7 @@ FREE_FX={'USD':'USD_FREE','EUR':'EUR_FREE','GBP':'GBP_FREE'}
 # Verified free-market symbols with published daily OHLC. Prices are per unit
 # except JPY, whose feed explicitly quotes 100 yen.
 LOCAL_FX=frozenset(('USD','EUR','GBP','AED','TRY','CAD','CHF','CNY','JPY','IQD','AUD','SGD','NZD','HKD','AFN','PKR','RUB','INR','SAR','QAR','BHD','AZN','OMR','KWD','NOK'))
+LOCAL_FX=LOCAL_FX.union('ZAR UZS TMT TJS THB SYP SEK PHP MYR MXN LBP KZT KRW IDR GEL DKK BYN BRL AMD'.split())
 LOCAL_FX_UNITS={'JPY':D(100)}
 DAILY_CRYPTO_USD=frozenset(('BTC','ETH','DOGE','SOL','XRP','BNB','ADA','TRX','LTC','DASH','XMR','XLM','USDT','ETC','BCH','LINK','USDC','SHIB','DOT','AVAX','TON'))
 DAILY_CRYPTO_IRT=frozenset(('USDT','BTC','BNB','DOGE','ADA','TRX','SOL','DOT','AVAX','LINK','USDC'))
@@ -234,9 +243,10 @@ def resolve_asset(value):
 def parse(text):
     s=norm(text)
     if len(s)>160: return None
-    s=re.sub(r'^(?:/price(?:@\w+)?|قیمت|نرخ)\s+','',s)
-    s=re.sub(r'\s+(?:چنده|چقدر(?: است)?|چند است|چند میشه|؟|\?)$','',s).strip('؟? ')
-    s=re.sub(r'\b(?:to|به|معادل)\b',' ',s).replace('/',' ')
+    s=re.sub(r'^(?:/price(?:@\w+)?|قیمت|نرخ)(?:\s*[:：]\s*|\s+)','',s)
+    s=re.sub(r'\s+(?:چنده|چقدر(?: است)?|چند است|چند میشه)$','',s.strip('؟? '))
+    s=re.sub(r'\b(?:to|به|معادل|چند)\b',' ',s).replace('/',' ')
+    s=re.sub(r'\s+(?:میشه|می شود|میشود|است)$','',s)
     s=' '.join(s.split())
     # Accept Telegram cashtags ($USD, $BTC) without treating arbitrary dollar
     # amounts or unknown tags as currency requests.
@@ -462,21 +472,23 @@ class FragmentPackages(HTMLParser):
 
 class Market:
     def __init__(self):
-        self.http=httpx.AsyncClient(timeout=httpx.Timeout(5.0,connect=3.0),limits=httpx.Limits(max_connections=15),headers={'User-Agent':'ViperExchange/1.0'})
+        self.http=httpx.AsyncClient(timeout=httpx.Timeout(6.5,connect=4.0),limits=httpx.Limits(max_connections=15),headers={'User-Agent':'ViperExchange/1.0'})
         self.cache={}; self.locks={}; self.sem=asyncio.Semaphore(8)
         self.quotes={}; self.quote_locks={}; self.provider_stats={}; self.disabled=set(); self.quote_ttl=12
         self.nob_lock=asyncio.Lock();self.nob_retry_after=0
-        self.quote_failures={}; self.last_errors={}
+        self.quote_failures={}; self.last_errors={}; self.retry_after={}
     async def close(self): await self.http.aclose()
     async def get(self,key,url,params=None,ttl=30,headers=None,as_text=False):
         now=time.monotonic()
+        from urllib.parse import urlsplit
+        host=urlsplit(url).hostname or 'unknown'
+        if host in self.disabled:raise ValueError('provider disabled')
         if key in self.cache and now-self.cache[key][0]<ttl: return self.cache[key][1]
         lock=self.locks.setdefault(key,asyncio.Lock())
         async with lock:
             if key in self.cache and time.monotonic()-self.cache[key][0]<ttl: return self.cache[key][1]
+            if self.retry_after.get(key,0)>time.monotonic():raise httpx.ConnectError('endpoint cooling down')
             async with self.sem:
-                from urllib.parse import urlsplit
-                host=urlsplit(url).hostname or 'unknown'
                 if host in self.disabled: raise ValueError('provider disabled')
                 stats=self.provider_stats.setdefault(host,dict(ok=0,errors=0,last_ms=0,last_ok=0))
                 started=time.monotonic()
@@ -484,9 +496,12 @@ class Market:
                     res=await self.http.get(url,params=params,headers=headers)
                     res.raise_for_status(); data=res.text if as_text else res.json()
                 except Exception:
+                    if len(self.retry_after)>1000:self.retry_after.clear()
+                    self.retry_after[key]=time.monotonic()+10
                     stats['errors']+=1
                     raise
                 else:
+                    self.retry_after.pop(key,None)
                     stats['ok']+=1; stats['last_ok']=time.time()
                 finally: stats['last_ms']=round((time.monotonic()-started)*1000)
             if len(self.cache)>4000: self.cache.clear()
@@ -500,27 +515,48 @@ class Market:
         by={}
         for c in data: by.setdefault(c['symbol'].upper(),[]).append(c)
         for symbol,items in by.items():
-            if len(items)!=1 or symbol=='GRAM' or symbol in FIAT or symbol in COINS or symbol in ASSETS or symbol==STARS_CODE: continue
+            if len(items)!=1 or symbol in ('GRAM','MATIC') or symbol in RESERVED_FIAT or symbol in FIAT or symbol in COINS or symbol in ASSETS or symbol==STARS_CODE: continue
             if not re.fullmatch(r'[A-Z0-9][A-Z0-9_]{0,19}',symbol): continue
             c=items[0]; COINS[symbol]=(c['id'],''); alias(symbol,[symbol,c['id'],c['name']])
     async def fx(self):
         key=os.getenv('FX_KEY')
-        url=f'https://v6.exchangerate-api.com/v6/{key}/latest/USD' if key else 'https://open.er-api.com/v6/latest/USD'
-        data=await self.get('fx',url,ttl=900)
-        if data.get('result')!='success': raise ValueError('FX unavailable')
-        ts=float(data['time_last_update_unix'])
-        if time.time()-ts>3*86400: raise ValueError('FX stale')
-        return data.get('conversion_rates',data.get('rates')),ts
+        async def standard():
+            url=f'https://v6.exchangerate-api.com/v6/{key}/latest/USD' if key else 'https://open.er-api.com/v6/latest/USD'
+            data=await self.get('fx',url,ttl=900)
+            if data.get('result')!='success' or data.get('base_code','USD')!='USD':raise ValueError('FX unavailable')
+            ts=float(data['time_last_update_unix'])
+            if not -300<=time.time()-ts<=3*86400:raise ValueError('FX stale')
+            rates=data.get('conversion_rates',data.get('rates'))
+            if not isinstance(rates,dict) or rates.get('USD')!=1:raise ValueError('FX invalid base')
+            return rates,ts
+        return await self.primary_or_backup(standard,self.fx_backup)
+    async def fx_backup(self):
+        data=await self.get('fx-ecb','https://api.frankfurter.dev/v1/latest',{'base':'USD'},ttl=900)
+        ts=datetime.strptime(data['date'],'%Y-%m-%d').replace(tzinfo=timezone.utc).timestamp()
+        if data['base']!='USD' or data['amount']!=1 or not 0<=time.time()-ts<=5*86400:
+            raise ValueError('invalid FX reference')
+        return data['rates'],ts
     async def market_rows(self):
-        data=await self.get('iran-market-snapshot',IRAN_FEED+'latest-toman.json',ttl=300)
-        categories=data['data']['categories']
-        return {r['symbol']:r for items in categories.values() for r in items}
+        async def read(root):
+            key=('iran-market-snapshot',root)
+            try:
+                payload=(await self.get(key,root+'latest-toman.json',ttl=120))['data']
+                if 'generated_at' in payload and not -300<=time.time()-timestamp(payload['generated_at'])<=6*3600:
+                    raise ValueError('expired market snapshot')
+                rows={r['symbol']:r for items in payload['categories'].values() for r in items}
+                if not rows:raise ValueError('empty market snapshot')
+                # An expired local listing is missing, never a current trade.
+                return {k:v for k,v in rows.items() if not (k.endswith('_IRR_FREE') and v.get('stale'))}
+            except MARKET_ERRORS:
+                self.cache.pop(key,None)
+                raise
+        return await self.primary_or_backup(lambda:read(IRAN_FEED),lambda:read(IRAN_MIRROR))
     @staticmethod
     def tgju_stamp(row,max_age=72*3600):
         now=time.time();ts=timestamp(row['timestamp']);age=now-ts
         if row.get('stale') or not math.isfinite(age) or age<-300 or age>max_age or 'spike' in (row.get('quality') or []):
             raise ValueError('market data stale or flagged')
-        source='Iran Market Data / TGJU (last market quote)'
+        source='Iran Market Data / '+str(row.get('source','')).upper()+' (last market quote)'
         if age>90*60:
             # The upstream market may not have published a new trade yet.
             # Only accept a recent, explicitly non-stale recheck of the same
@@ -535,11 +571,16 @@ class Market:
         # government rate or USDT. Public price page; no undocumented API key.
         html=await self.get('alanchand-usd-sell','https://alanchand.com/currencies-price/usd',ttl=60,headers={'Accept':'text/html','Accept-Language':'fa-IR,fa;q=0.9'},as_text=True)
         return parse_alanchand_usd(html)
+    async def euro(self):
+        page=await self.get('alanchand-eur-sell','https://alanchand.com/currencies-price/eur',ttl=60,headers={'Accept':'text/html','Accept-Language':'fa-IR,fa;q=0.9'},as_text=True)
+        return parse_alanchand_usd(page,code='EUR')
+
     async def asset(self,code):
         if code=='USD_FREE':return await self.dollar()
         symbol,_,_,currency,unit=ASSETS[code]
         row=(await self.market_rows())[symbol]
-        if str(row.get('source','')).lower()!='tgju':raise ValueError('unexpected market source')
+        allowed=FX_SOURCES if symbol.endswith('_IRR_FREE') else METAL_SOURCES if currency=='IRT' else {'tgju'}
+        if str(row.get('source','')).lower() not in allowed:raise ValueError('unexpected market source')
         # TGJU's gold_futures (cash melted gold) is explicitly per mesghal.
         # The aggregator currently mislabels its unit as gram; amounts are
         # unchanged market mesghal quotes already normalized into toman.
@@ -554,7 +595,7 @@ class Market:
         return Quote(positive(row['price']),source,ts,finite_change(row.get('change_pct')),high,low,'market session')
     async def local_fx(self,code):
         row=(await self.market_rows())[code+'_IRR_FREE']
-        if str(row.get('source','')).lower()!='tgju':raise ValueError('unexpected market source')
+        if str(row.get('source','')).lower() not in FX_SOURCES:raise ValueError('unexpected market source')
         units=LOCAL_FX_UNITS.get(code,D(1))
         if row.get('currency')!='IRT' or row.get('unit')!='unit' or D(str(row.get('unit_size')))!=units:
             raise ValueError('unexpected currency unit')
@@ -615,14 +656,23 @@ class Market:
         return Quote(price,'Wallex (backup; last trade; fetched)',ts,finite_change(stats.get('24h_ch')),hi,lo,'24h')
 
     async def primary_or_backup(self,primary,backup):
-        # Prefer the fixed source; only use an actual alternative market if
-        # the primary fails. Each alternative retains its own source label.
+        # Give the primary a head start. If slow, overlap the second request
+        # so a timeout does not consume the entire quote deadline.
+        first=asyncio.create_task(primary())
+        second=None
         try:
-            return await asyncio.wait_for(primary(),2.7)
-        except (httpx.HTTPError,asyncio.TimeoutError,ValueError,KeyError,InvalidOperation) as original:
-            try:return await asyncio.wait_for(backup(),2.5)
-            except (httpx.HTTPError,asyncio.TimeoutError,ValueError,KeyError,InvalidOperation):
-                raise original from None
+            if not (await asyncio.wait({first},timeout=1.5))[0]:
+                second=asyncio.create_task(backup())
+            try:return await asyncio.wait_for(first,4.7)
+            except MARKET_ERRORS as original:
+                if second is None:second=asyncio.create_task(backup())
+                try:return await second
+                except MARKET_ERRORS:raise original from None
+        finally:
+            tasks=[t for t in (first,second) if t is not None]
+            for t in tasks:
+                if not t.done():t.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
 
     async def backup_dollar(self):
         q=await self.local_fx('USD')
@@ -635,14 +685,32 @@ class Market:
         if code in ASSETS:
             if ASSETS[code][3]=='USD':return await self.asset(code)
             q,fx=await asyncio.gather(self.cached_rate(code,'IRT'),self.cached_rate('USD','IRT'))
-            return Quote(q.rate/fx.rate,q.source+' / USD free market (estimate)',min(q.ts,fx.ts))
+            return Quote(q.rate/fx.rate,q.source+' / '+fx.source+' (estimate)',min(q.ts,fx.ts))
         if code in ('IRR','IRT'):
             q=await self.cached_rate('USD','IRT')
             return Quote(D(1)/q.rate/(10 if code=='IRR' else 1),q.source,q.ts)
         if code in FIAT:
             rates,ts=await self.fx()
-            return Quote(1/positive(rates[code]),'ExchangeRate-API (reference)',ts)
-        # One fixed global USD price provider/endpoint; no exchange switching.
+            return Quote(1/positive(rates[code]),'FX / USD (reference)',ts)
+        return await self.primary_or_backup(lambda:self.crypto_usd(code),lambda:self.crypto_backup(code))
+
+    async def crypto_backup(self,code):
+        # Coinbase lists units per USD. Only map known, unambiguous tickers.
+        if code in ('BTC','ETH','USDT','USDC','SOL','XRP','DOGE','ADA','LTC','BCH','LINK','AVAX','DOT','XLM','SHIB','UNI','ATOM','NEAR','ETC','AAVE'):
+            try:
+                key='coinbase-usd'
+                row=(await self.get(key,'https://api.coinbase.com/v2/exchange-rates',{'currency':'USD'},ttl=35))['data']
+                if row['currency']!='USD':raise ValueError('invalid base currency')
+                fetched=time.time()-(time.monotonic()-self.cache.get(key,(time.monotonic(),))[0])
+                return Quote(D(1)/positive(row['rates'][code]),'Coinbase (backup; fetched)',fetched)
+            except MARKET_ERRORS:pass
+        cid=COINS[code][0]
+        ids=','.join(CORE_COIN_IDS) if cid in CORE_COIN_IDS else cid
+        data=await self.get(('cg-simple',ids),'https://api.coingecko.com/api/v3/simple/price',{'ids':ids,'vs_currencies':'usd','include_last_updated_at':'true'},ttl=45,headers=self.cgheaders())
+        ts=timestamp(data[cid]['last_updated_at'])
+        if not -300<=time.time()-ts<=900:raise ValueError('stale crypto')
+        return Quote(positive(data[cid]['usd']),'CoinGecko simple',ts)
+    async def crypto_usd(self,code):
         cid=COINS[code][0]
         ids=','.join(CORE_COIN_IDS) if cid in CORE_COIN_IDS else cid
         rows=await self.get(('cg-market',ids),'https://api.coingecko.com/api/v3/coins/markets',{'ids':ids,'vs_currency':'usd','sparkline':'false','per_page':250},ttl=40,headers=self.cgheaders())
@@ -699,8 +767,8 @@ class Market:
                 if fallback:return fallback
                 raise ValueError('market temporarily unavailable')
             try:
-                quote=await asyncio.wait_for(self.rate(a,b),5.5)
-            except (httpx.HTTPError,asyncio.TimeoutError,ValueError,KeyError,InvalidOperation) as exc:
+                quote=await asyncio.wait_for(self.rate(a,b),7.5)
+            except MARKET_ERRORS as exc:
                 self.last_errors[key]=type(exc).__name__
                 if len(self.last_errors)>2000:self.last_errors.pop(next(iter(self.last_errors)))
                 self.quote_failures[key]=time.monotonic()+3
@@ -715,6 +783,8 @@ class Market:
             self.quotes[key]=(time.monotonic(),quote)
             return quote
     async def rate(self,a,b):
+        aliases={v:k for k,v in FREE_FX.items()}
+        a,b=aliases.get(a,a),aliases.get(b,b)
         if a==b:return Quote(D(1),'identity',time.time())
         if {a,b}=={'IRT','IRR'}:return Quote(D(10 if a=='IRT' else '0.1'),'unit conversion',time.time())
         ca,cb,factor=self.canonical_pair(a,b)
@@ -732,11 +802,32 @@ class Market:
         # Direct markets use the configured primary; a labeled direct-market backup is allowed on failure.
         if b=='IRT':
             if a=='USD':return await self.primary_or_backup(self.dollar,self.backup_dollar)
-            if a in FREE_FX:return await self.asset(FREE_FX[a])
-            if a in LOCAL_FX:return await self.local_fx(a)
-            if a in COINS:return await self.primary_or_backup(lambda:self.nob(a),lambda:self.wallex(a))
+            if a=='EUR':
+                try:
+                    q=await self.asset('EUR_FREE')
+                except (KeyError,httpx.HTTPError,asyncio.TimeoutError):
+                    try:return await self.euro()
+                    except MARKET_ERRORS:pass
+                else:
+                    if 'ALANCHAND' in q.source and 'last recorded' in q.source:
+                        try:
+                            direct=await asyncio.wait_for(self.euro(),1.5)
+                            if direct.ts>q.ts:return direct
+                        except MARKET_ERRORS:pass
+                    return q
+            elif a in LOCAL_FX:
+                try:return await self.asset(FREE_FX[a]) if a in FREE_FX else await self.local_fx(a)
+                except (KeyError,httpx.HTTPError,asyncio.TimeoutError):pass
+            if a in COINS:
+                try:return await self.primary_or_backup(lambda:self.nob(a),lambda:self.wallex(a))
+                except MARKET_ERRORS:
+                    # Require an actual local USDT trade for a synthetic crypto pair.
+                    if a=='USDT':raise
+                    local=await self.cached_rate('USDT','IRT')
+                    coin,usdt=await asyncio.gather(self.cached_rate(a,'USD'),self.cached_rate('USDT','USD'))
+                    return Quote(coin.rate*local.rate/usdt.rate,'USD cross / '+local.source+' (estimate)',min(coin.ts,usdt.ts,local.ts))
             if a in ASSETS and ASSETS[a][3]=='IRT':return await self.asset(a)
-            x,y=await asyncio.gather(self.usd(a),self.cached_rate('USD','IRT'))
+            x,y=await asyncio.gather(self.cached_rate(a,'USD'),self.cached_rate('USD','IRT'))
             return Quote(x.rate*y.rate,x.source+' / '+y.source+' (estimate)',min(x.ts,y.ts))
         if a=='IRT':
             q=await self.cached_rate(b,'IRT')
@@ -749,13 +840,16 @@ class Market:
         # from local markets when both have a fixed local price.
         def local(code):return code in COINS or code in LOCAL_FX or (code in ASSETS and ASSETS[code][3]=='IRT')
         if local(a) and local(b):
-            x,y=await asyncio.gather(self.cached_rate(a,'IRT'),self.cached_rate(b,'IRT'))
+            try:x,y=await asyncio.gather(self.cached_rate(a,'IRT'),self.cached_rate(b,'IRT'))
+            except MARKET_ERRORS:x,y=await asyncio.gather(self.cached_rate(a,'USD'),self.cached_rate(b,'USD'))
         else:
             x,y=await asyncio.gather(self.cached_rate(a,'USD'),self.cached_rate(b,'USD'))
         return Quote(x.rate/y.rate,x.source+' / '+y.source+' (estimate)',min(x.ts,y.ts))
 
     async def iran_daily(self,symbol,native,scale=D(1),quote=None):
-        data=await self.get(('daily',symbol),IRAN_FEED+'history/'+symbol+'.json',ttl=1800)
+        try:data=await self.get(('daily',symbol),IRAN_FEED+'history/'+symbol+'.json',ttl=1800)
+        except MARKET_ERRORS:
+            data=await self.get(('daily-mirror',symbol),IRAN_MIRROR+'history/'+symbol+'.json',ttl=1800)
         meta=data['meta']
         if meta.get('currency')!=native or meta.get('interval')!='1d' or meta.get('symbol',symbol)!=symbol:return History()
         now=time.time()
@@ -915,17 +1009,18 @@ class PublicPriceText(HTMLParser):
     def handle_data(self,data):
         if not self.skip:self.parts.append(data)
 
-def parse_alanchand_usd(html,now=None):
+def parse_alanchand_usd(html,now=None,*,code='USD'):
     """Parse only the labelled cash sell quote with its published Tehran date.
     Fail closed on a layout change, ambiguous rate, or stale response."""
     parser=PublicPriceText();parser.feed(html)
     s=norm(' '.join(parser.parts))
     s=s.replace('٬',',').replace('،',',')
-    # No guessing from an unrelated price elsewhere on a long market page.
-    heading=re.search(r'قیمت فروش دلار آمریکا\s*(?:\(\s*تومان\s*\))?\s*[:：]?\s*([0-9][0-9,]*)',s)
+    # Only use a sale heading or a matching conversion in toman.
+    name={'USD':'دلار آمریکا','EUR':'یورو'}[code]
+    heading=re.search(r'قیمت فروش '+name+r'(?:\s*اشتراک گذاری)?\s*(?:\(\s*تومان\s*\))?\s*[:：]?\s*([0-9][0-9,]*)',s)
     # The converter text is a second exact, labelled statement on this page.
-    eq=re.search(r'\b1\s+دلار آمریکا\s+برابر\s+است\s+با\s+([0-9][0-9,]*)\s+تومان',s)
-    if not heading and not eq:raise ValueError('Alanchand USD sell quote missing')
+    eq=re.search(r'\b1\s+'+name+r'\s+برابر\s+است\s+با\s+([0-9][0-9,]*)\s+تومان',s)
+    if not heading and not eq:raise ValueError('Alanchand sell quote missing')
     def number(m):return positive(m.group(1).replace(',',''))
     rate=number(heading or eq)
     if eq and number(eq)!=rate:raise ValueError('Alanchand inconsistent sell quote')
@@ -937,7 +1032,7 @@ def parse_alanchand_usd(html,now=None):
     dt=jdatetime.datetime(int(year),month.index(mon)+1,int(day),int(h),int(m),int(sec or 0)).togregorian().replace(tzinfo=ZoneInfo('Asia/Tehran'))
     ts=dt.timestamp();age=(time.time() if now is None else now)-ts
     if not -300<=age<=72*3600:raise ValueError('Alanchand quote outside valid time window')
-    source='Alanchand / Tehran cash sell'
+    source='Alanchand / Tehran cash sell' if code=='USD' else 'Alanchand / EUR cash sell'
     if age>15*60 or 'بیش از 15 دقیقه' in s:source+=' (last recorded; not live)'
     return Quote(rate,source,ts,period='market session')
 

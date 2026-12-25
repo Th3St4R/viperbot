@@ -34,7 +34,7 @@ GRID_LABELS={
     'AED':('UAE Dirham','درهم امارات','AED'),'BRENT':('Brent / barrel','نفت برنت / بشکه','OIL')
 }
 HOT=('BTC','USDT','USD','EUR','ETH','TON','SOL','DOGE','TRX','TRY','AED','GOLD18','GOLD24','MELTED','EMAMI','BRENT')
-def native(base): return 'USD' if base in ASSETS and ASSETS[base][3]=='USD' else 'IRT'
+def native(base): return 'USD' if base in ('IRT','IRR') or (base in ASSETS and ASSETS[base][3]=='USD') else 'IRT'
 def smart_parse(value):
     s=norm(value)
     if len(s)>240: return None
@@ -274,7 +274,7 @@ class FastMarket:
             old=self.dashboard
             if current(old):return old[1:]
             async def one(a,b):
-                try: return await asyncio.wait_for(self.market.cached_rate(a,b),5)
+                try: return await asyncio.wait_for(self.market.cached_rate(a,b),8)
                 except Exception: return None
             qs=await asyncio.gather(*(one(a,b) for a,b in DASH_PAIRS))
             histories=await asyncio.gather(*(self.history(a,b,q) if q else asyncio.sleep(0,result=History()) for (a,b),q in zip(DASH_PAIRS,qs)))
@@ -296,7 +296,7 @@ class FastMarket:
             generation=self.generation
             async def one(a,b):
                 try:
-                    q=await asyncio.wait_for(self.market.cached_rate(a,b),5)
+                    q=await asyncio.wait_for(self.market.cached_rate(a,b),8)
                     # Use genuine daily history only to clarify missing/zero
                     # changes from TGJU. No mixed-provider USD percentage.
                     if mode=='iran' and 'Iran Market Data' in q.source and q.change in (None,0):

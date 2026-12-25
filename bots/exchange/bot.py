@@ -775,11 +775,14 @@ async def optional_market(awaitable, timeout, fallback=None):
 
 async def snapshot(req):
     # USD-native commodities must remain available even if local FX is down.
-    target=req.target or ('USD' if req.base in ASSETS and ASSETS[req.base][3]=='USD' else 'IRT')
+    target=req.target or default_target(req.base)
     secondary='IRT' if target=='USD' else 'USD'
     if not req.target and req.base!='USD':
-        q,other=await asyncio.gather(asyncio.wait_for(market.cached_rate(req.base,target),10),
-            optional_market(market.cached_rate(req.base,secondary),2.5))
+        q,other=await asyncio.gather(optional_market(market.cached_rate(req.base,target),8),
+            optional_market(market.cached_rate(req.base,secondary),8))
+        if q is None:
+            if other is None:raise ValueError('both market quotes unavailable')
+            return secondary,other,[]
         return target,q,[(secondary,other)] if other is not None else []
     return target,await asyncio.wait_for(market.cached_rate(req.base,target),10),[]
 
@@ -917,7 +920,7 @@ def caption(req,target,q,extra,premium=True,defaults=False):
         a,c,v=readable_unit_rate(req.base,target,q)
         text+='\n\n'+icon('rate','↔️')+' 1 '+esc(unit_name(a))+' = <b>'+esc(('$' if c=='USD' else '')+fmt_rate(v))+'</b> '+esc(unit_name(c))
     if {req.base,target}=={'USD','USDT'} and 'CoinGecko' in q.source:text+='\n'+icon('global','🌐')+' نرخ جهانی دلار / تتر'
-    if 'Alanchand' in q.source:text+='\n'+icon('cash','💵')+' نرخ فروش دلار نقدی تهران'
+    if req.base in ('USD','USD_FREE') and 'Alanchand' in q.source:text+='\n'+icon('cash','💵')+' نرخ فروش دلار نقدی تهران'
     if 'backup' in q.source:
         text+='\nمنبع جایگزین: '+('والکس' if 'Wallex' in q.source else 'TGJU / بازار آزاد' if 'TGJU' in q.source else esc(q.source))
     recorded=[(code,x) for code,x in [(target,q),*extra] if 'last recorded; not live' in x.source]
@@ -1015,13 +1018,13 @@ async def star_values(req):
     rows=('USDT','TON','IRT') if req.base==STARS_CODE else ('IRT','USD')
     prices={'USD':Decimal(1)}
     async def lookup(code):
-        timeout=5.8 if code in (other,STARS_CODE) else 3.5
+        timeout=8 if code in (other,STARS_CODE) else 6.5
         q=await optional_market(market.cached_rate(code,'USD'),timeout)
         if q and q.rate.is_finite() and q.rate>0 and 'last recorded' not in q.source:
             prices[code]=q.rate
     codes=(set(rows)|{other,STARS_CODE,'USDT'})-{'USD','IRT','IRR'}
     *_,tether=await asyncio.gather(*(lookup(c) for c in codes),
-        optional_market(market.cached_rate('USDT','IRT'),3.5))
+        optional_market(market.cached_rate('USDT','IRT'),6.5))
     if STARS_CODE not in prices:
         raise ValueError('Fragment package price unavailable')
     # Price a toman through the same USDT shown in the message.
@@ -1050,7 +1053,7 @@ def star_number(amount,code):
     return f'{amount:,.3f}'.rstrip('0').rstrip('.')
 
 def star_caption(req,values,premium=True):
-    target,value,rows=values
+    target,value,rows=values[:3]
     def label(code):return {STARS_CODE:'Stars','TON':'GRAM (TON)'}.get(code,code)
     header=compact_icon('output_header',asset_icon(req.base,premium),premium)
     lines=[f'{header} <b>{fmt_amount(req.amount)} {label(req.base)} ≈ {star_number(value,target)} {label(target)}</b> {asset_icon(target,premium)}']
@@ -1070,22 +1073,28 @@ def star_caption(req,values,premium=True):
 async def conversion_values(req):
     if STARS_CODE in (req.base,req.target):
         return await star_values(req)
+    recorded=[]
     async def get(code):
         if code==req.base:return req.amount
-        timeout=6 if code==req.target else 3.5
+        timeout=8 if code==req.target else 6.5
         q=await optional_market(market.cached_rate(req.base,code),timeout)
-        if q and q.rate.is_finite() and q.rate>0 and 'last recorded' not in q.source:
+        if q and q.rate.is_finite() and q.rate>0:
+            if 'last recorded' in q.source:recorded.append(q.ts)
             return req.amount*q.rate
         return None
     codes=list(dict.fromkeys((req.target,'USD','IRT')))
     totals=dict(zip(codes,await asyncio.gather(*(get(c) for c in codes))))
     if totals[req.target] is None:raise ValueError('missing conversion rate')
-    return req.target,totals[req.target],[(c,totals[c]) for c in ('USD','IRT') if totals[c] is not None]
+    result=req.target,totals[req.target],[(c,totals[c]) for c in ('USD','IRT') if totals[c] is not None]
+    if recorded:
+        stamp=jdatetime.datetime.fromgregorian(datetime=datetime.fromtimestamp(min(recorded),ZoneInfo('Asia/Tehran'))).strftime('%Y/%m/%d | %H:%M')
+        return (*result,'محاسبه با نرخ ثبت‌شده در '+stamp+' (لحظه‌ای نیست)')
+    return result
 
 def conversion_caption(req,values,premium=True):
     if STARS_CODE in (req.base,req.target):
         return star_caption(req,values,premium)
-    target,value,rows=values
+    target,value,rows=values[:3]
     def label(code):
         if code=='TON':return 'GRAM (TON)'
         if code=='GOLD18':return 'گرم طلای ۱۸ عیار'
@@ -1117,6 +1126,7 @@ def conversion_caption(req,values,premium=True):
             block.append(f'\u200f{icon}  {unit}   \u2066<code>{prefix}{number(total,code)}</code>\u2069')
         lines.extend(['','<blockquote>'+'\n'.join(block)+'</blockquote>'])
     stamp=jdatetime.datetime.fromgregorian(datetime=datetime.now(ZoneInfo('Asia/Tehran'))).strftime('%H:%M:%S  •  %Y/%m/%d')
+    if len(values)>3:lines.append(esc(values[3]))
     lines.extend(['',f'{sample_icon("pairclock",premium)}  <i>\u2066{stamp}\u2069</i>'])
     return '\n'.join(lines)
 
@@ -1143,9 +1153,10 @@ async def send_conversion(m,req):
         except TelegramBadRequest:
             continue
     # Keep the original snapshot even when Telegram formatting or settings fail.
-    target,value,rows=values
+    target,value,rows=values[:3]
     lines=[f'{fmt_amount(req.amount)} {req.base} ≈ {fmt_rate(value)} {target}']
     lines.extend(f'{fmt_rate(amount)} {unit_name(code)}' for code,amount in rows if code!=target)
+    if len(values)>3:lines.append(values[3])
     return await m.reply('\n'.join(lines))
 
 async def send_stars(m,req=None):
@@ -1218,6 +1229,21 @@ async def admin(m:Message):
     if not m.from_user or m.from_user.id!=ADMIN or m.chat.type!='private': return
     ui_state.pop(ADMIN,None); text_edit.clear()
     await show_admin_home(m)
+async def rate_health():
+    pairs=[(code,'IRT') for code in ('EUR','USD','GBP','TRY','AED','JPY','GOLD18','GOLD24','EMAMI','SILVER999','USDT','TON','BTC')]
+    pairs.extend([('EUR','USD'),('BTC','USD'),('USDT','USD'),('XTR','USD'),('GOLD18','TRY'),('BTC','USDT')])
+    async def check(a,b):
+        try:
+            q=await asyncio.wait_for(market.cached_rate(a,b),8)
+            status='🕒' if 'last recorded' in q.source else '≈' if 'estimate' in q.source else '✅'
+            return f'{status} {a}/{b}  {fmt_rate(q.rate)}  ·  {q.source[:60]}'
+        except Exception as exc:
+            detail='HTTP '+str(exc.response.status_code) if isinstance(exc,httpx.HTTPStatusError) else type(exc).__name__
+            return f'❌ {a}/{b}  ·  {detail}'
+    rows=await asyncio.gather(*(check(a,b) for a,b in pairs))
+    hosts=[f'{h}  OK {v["ok"]}  ERR {v["errors"]}  {v["last_ms"]}ms' for h,v in sorted(market.provider_stats.items())]
+    return ('بررسی نرخ‌ها  ·  🕒 آخرین ثبت  ·  ≈ محاسباتی\n'+'\n'.join(rows)+'\n\n'+'\n'.join(hosts))[:3900]
+
 @dp.message(Command('setbrand','setsponsor','setad','setemoji','emojiid','health'))
 async def config(m:Message):
     if not m.from_user or m.from_user.id!=ADMIN or m.chat.type!='private': return
@@ -1227,16 +1253,7 @@ async def config(m:Message):
         ids=[e.custom_emoji_id for e in (src.entities or src.caption_entities or []) if e.custom_emoji_id]
         await m.answer('\n'.join(ids) or 'ایموجی پرمیوم را ریپلای کنید.'); return
     if cmd=='/health':
-        async def check(name,fn):
-            try:
-                q=await asyncio.wait_for(fn(),7)
-                return name+': OK'+(' | '+fmt_rate(q.rate) if hasattr(q,'rate') else '')
-            except Exception as exc:
-                return name+': '+type(exc).__name__+(' | HTTP '+str(exc.response.status_code) if isinstance(exc,httpx.HTTPStatusError) else '')
-        rows=await asyncio.gather(*(check(name,fn) for name,fn in [
-            ('Alanchand USD/IRT',market.dollar),('Nobitex USDT/IRT',lambda:market.nob('USDT')),
-            ('Wallex USDT/IRT',lambda:market.wallex('USDT')),('CoinGecko BTC/USD',lambda:market.usd('BTC')),('TGJU',market.market_rows),('Forex',market.fx)]))
-        await m.answer('\n'.join(rows))
+        await m.answer(await rate_health())
         return
     if cmd=='/setemoji':
         k,_,v=value.partition(' ')
@@ -1492,7 +1509,7 @@ async def capture_text(m,bot):
 # Persistent user market tools; only the owner can read or change their data.
 HOT_PAIRS=(('USD','IRT'),('EUR','IRT'),('USDT','IRT'),('BTC','IRT'),('ETH','USD'),('GOLD18','IRT'),('EMAMI','IRT'),('BRENT','USD'))
 def default_target(base):
-    return 'USD' if base in ASSETS and ASSETS[base][3]=='USD' else 'IRT'
+    return 'USD' if base in ('IRT','IRR') or (base in ASSETS and ASSETS[base][3]=='USD') else 'IRT'
 def pair_from(text):
     req=parse(text)
     if not req or req.amount!=1: raise ValueError('invalid currency pair')
@@ -1806,7 +1823,7 @@ async def run_admin(m,bot,cmd,tail):
             if host not in market.provider_stats or switch not in ('on','off'): raise ValueError('provider')
             if switch=='on': market.disabled.discard(host)
             else: market.disabled.add(host)
-            market.cache.clear(); market.quotes.clear(); market.quote_failures.clear(); market.nob_retry_after=0; photo_cache.clear(); fast_market.clear(); save('disabled_providers',json.dumps(sorted(market.disabled)))
+            market.cache.clear(); market.quotes.clear(); market.quote_failures.clear(); market.retry_after.clear(); market.nob_retry_after=0; photo_cache.clear(); fast_market.clear(); save('disabled_providers',json.dumps(sorted(market.disabled)))
         elif cmd=='/channeladd':
             chat,minutes,assets=tail.split(maxsplit=2); minutes=int(minutes)
             if not re.fullmatch(r'@[A-Za-z0-9_]{5,32}|-100[0-9]{5,18}',chat) or not 5<=minutes<=1440: raise ValueError('channel')
@@ -2024,11 +2041,7 @@ async def admin_ui(c:CallbackQuery,bot:Bot):
         await m.answer('بخش ایموجی را انتخاب کنید.',reply_markup=menu([[('برند','a:em:brand'),('عنوان ارز','a:em:coin')],[('قیمت','a:em:money'),('زمان','a:em:time')],[('بازگشت','a:brand')]])); return
     if action=='health':
         ui_state.pop(ADMIN,None)
-        async def check(name,call):
-            try: await asyncio.wait_for(call(),6); return name+': OK'
-            except Exception: return name+': unavailable'
-        lines=await asyncio.gather(check('Nobitex',lambda:market.nob('USDT')),check('CoinGecko',lambda:market.usd('BTC')),check('Forex',market.fx))
-        await m.answer('\n'.join(lines),reply_markup=admin_back()); return
+        await m.answer(await rate_health(),reply_markup=admin_back());return
     if action=='broadcast':
         ui_state.pop(ADMIN,None)
         await m.answer('ارسال همگانی فقط پس از تأیید شما انجام می‌شود.',reply_markup=menu([[('➕ ارسال جدید','a:input:broadcast'),('توقف ارسال','a:stopbroadcast')],[('بازگشت','a:home')]])); return
