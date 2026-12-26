@@ -1782,6 +1782,11 @@ class Bot:
             results.append(("sendMessage", data))
             return results
 
+        def catalog_image(kind, item):
+            photo = s.setting(f"banner:{kind}:{item}")
+            if photo:
+                results.append(("sendPhoto", {"chat_id": uid, "photo": photo}))
+
         def ask(step, prompt):
             s.run("update users set step=? where uid=?", step, uid)
             rows = [[back]]
@@ -2910,6 +2915,30 @@ class Bot:
                     + "\nتغییر در نمایش بعدی دکمه اعمال می‌شود.",
                     rows + [[button(ui("ctrl_0b6e2c1"), back_to)]],
                 )
+            if key in ("banner", "bannerdel") or (not action and step.startswith("banner:")):
+                route = action if action else step
+                _, kind, item = route.split(":")
+                table = {"c": "categories", "p": "product"}.get(kind)
+                if not table or not item.isdigit() or not s.one(f"select 1 from {table} where id=?", item):
+                    raise ValueError
+                path = f"banner:{kind}:{item}"
+                previous = "tree:" if kind == "c" else "manage:"
+                back_to = [button(ui("b_back_4cbfa"), previous + item)]
+                if key == "bannerdel":
+                    s.run("delete from settings where k=?", path)
+                    return send(ui("catalog_banner_saved"), [back_to])
+                if action:
+                    s.run("update users set step=? where uid=?", path, uid)
+                    rows = []
+                    if s.setting(path):
+                        catalog_image(kind, item)
+                        rows.append([button(ui("catalog_banner_remove"), f"bannerdel:{kind}:{item}")])
+                    return send(ui("catalog_banner_prompt"), rows + [back_to])
+                photos = msg.get("photo") or []
+                if not photos or not photos[-1].get("file_id"):
+                    return ask(path, ui("catalog_banner_prompt"))
+                s.save(path, photos[-1]["file_id"])
+                return send(ui("catalog_banner_saved"), [back_to])
             if key in ("tree", "addcat", "inproduct"):
                 route, _, number = arg.partition(":")
                 cid = int(route)
@@ -2976,6 +3005,7 @@ class Bot:
                             button(ui("b_admin_a1737"), f"paint:c{cid}"),
                         ]
                     )
+                    actions.append([button(ui("catalog_banner"), f"banner:c:{cid}")])
                     actions.append(
                         [button(ui("b_admin_23e99"), f"tree:{node['parent']}"), panel]
                     )
@@ -3628,6 +3658,7 @@ class Bot:
                         [button(ui("numeric_stock"), "number:" + arg)],
                         [button(ui("policy"), "policy:" + arg)],
                         [button(ui("stock_preview"), "stockpreview:" + arg)],
+                        [button(ui("catalog_banner"), "banner:p:" + arg)],
                         [
                             button(
                                 (
@@ -3714,6 +3745,8 @@ class Bot:
             rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)] + rows
             route = f"browse:{anchor}:{len(path)}" if path else "shop"
             parent = f"browse:{anchor}:{len(path)-1}:0" if path else "home"
+            if path:
+                catalog_image("c", s.category_id("/".join(path)))
             return send(
                 category_caption(s, path) or ui("t_choose_a_catego_598ae"),
                 page(
@@ -3806,6 +3839,7 @@ class Bot:
             ]
             if owner:
                 rows.append([button(ui("choose_delivery"), "methods:" + arg)])
+            catalog_image("p", arg)
             return send(body, rows)
         if key == "subscriptions":
             rows = []
