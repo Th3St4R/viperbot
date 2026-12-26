@@ -1881,6 +1881,7 @@ class Bot:
                     "card",
                     "bsc",
                     "topup",
+                    "walletredeem",
                 )
             ):
                 return send(
@@ -3177,6 +3178,7 @@ class Bot:
                             button(ui("b_admin_7bf6a"), "dealer"),
                             button(ui("b_admin_f13a7"), "voucher"),
                         ],
+                        [button(ui("wallet_code_admin"), "walletcodes")],
                         [
                             button(ui("b_admin_5444e"), "broadcast"),
                             button(ui("b_admin_d6cca"), "labels"),
@@ -3942,24 +3944,72 @@ class Bot:
                     icons=get_icons(s, "completion", arg),
                 )
             return send("#" + arg, [[button(ui("b_back_4cbfa"), "order:" + arg)]])
+        if owner and key == "walletcodes":
+            codes = s.run("select * from wallet_codes order by id desc limit 15").fetchall()
+            lines = []
+            rows = [[button(ui("wallet_code_create"), "walletissue")]]
+            for r in codes:
+                state = (t("مصرف‌شده", "Claimed") if r["claimed_by"] is not None else
+                         t("لغوشده", "Revoked") if r["revoked"] else
+                         t("منقضی", "Expired") if r["expires"] <= time.time() else
+                         t("فعال", "Active"))
+                lines.append(f"#{r['id']} · {money(r['amount'])} · {state}")
+                if not r["revoked"] and r["claimed_by"] is None and r["expires"] > time.time():
+                    rows.append([button(ui("wallet_code_revoke", id=str(r["id"])), "walletrevoke:" + str(r["id"]))])
+            return send(ui("wallet_code_list") + "\n" + "\n".join(lines), rows + [[panel]])
+        if owner and key == "walletissue":
+            return ask("walletissue", ui("wallet_code_create_prompt"))
+        if owner and not action and step == "walletissue":
+            try:
+                amount, days = text.split("|")
+                amount = dollars(amount)
+                cid, code = commerce.issue_wallet_code(s, amount, int(days))
+            except ValueError:
+                return ask("walletissue", ui("wallet_code_create_prompt"))
+            return send(ui("wallet_code_created", id=str(cid), total=money(amount)) + "\n" + code,
+                        [[button(ui("wallet_code_admin"), "walletcodes")]], private=True)
+        if owner and key == "walletrevoke":
+            if not arg.isdigit() or not s.run("update wallet_codes set revoked=1 where id=? and claimed_by is null and revoked=0", int(arg)).rowcount:
+                raise ValueError
+            return send(ui("wallet_code_revoked"), [[button(ui("wallet_code_admin"), "walletcodes")]])
+        if key == "walletredeem":
+            return ask("walletredeem", ui("wallet_code_prompt"))
+        if not action and step == "walletredeem":
+            try:
+                amount = commerce.redeem_wallet_code(s, uid, text)
+            except ValueError:
+                return ask("walletredeem", ui("wallet_code_invalid"))
+            return send(ui("wallet_code_success", total=money(amount)), [[button(ui("wallet"), "wallet")]])
         if key == "wallet":
             return send(
                 ui("wallet_text", balance=money(user["balance"])),
                 [
                     [button(ui("b_top_up_cb09d"), "topup", "success")],
+                    [button(ui("wallet_redeem"), "walletredeem")],
                     [button(ui("b_transactions_1dcf1"), "history")],
                     [home],
                 ],
             )
         if key == "history":
+            number = int(arg or 0)
+            if not 0 <= number <= 100000:
+                raise ValueError
+            records = s.run(
+                "select delta,reason,stamp from ledger where uid=? order by id desc limit 16 offset ?",
+                uid, number * 15,
+            ).fetchall()
             lines = [
-                f"{r[0]/100:+.2f} USD · {r[1]}"
-                for r in s.run(
-                    "select delta,reason from ledger where uid=? order by id desc limit 50",
-                    uid,
-                )
+                f"{'+' if r['delta'] >= 0 else '-'}{money(abs(r['delta']))} · {r['reason'][:80]}\n"
+                + time.strftime("%Y/%m/%d %H:%M UTC", time.gmtime(r["stamp"]))
+                for r in records[:15]
             ]
-            return send(ui("historytitle") + "\n" + "\n".join(lines))
+            nav = []
+            if number:
+                nav.append(button(ui("prev"), f"history:{number-1}"))
+            if len(records) > 15:
+                nav.append(button(ui("next"), f"history:{number+1}"))
+            return send(ui("historytitle") + "\n" + ("\n\n".join(lines) if lines else ui("wallet_history_empty")),
+                        ([nav] if nav else []) + [[button(ui("wallet"), "wallet")]])
         if key in ("profile", "news", "mutealerts"):
             if key == "mutealerts":
                 s.save(f"mute:{uid}", "0" if s.setting(f"mute:{uid}") == "1" else "1")
@@ -3978,7 +4028,11 @@ class Bot:
                     count=str(n),
                     spent=money(spent),
                     discount=s.setting("dealer:" + str(uid), "0") + "%",
-                ),
+                ) + "\n" + ui("wallet_identity", status=(
+                    {"verified": t("تأییدشده", "Verified"), "review": t("در انتظار بررسی", "Pending"), "rejected": t("ردشده", "Rejected")}.get(
+                        (s.one("select state from identity where uid=?", uid) or [""])[0],
+                        t("ثبت نشده", "Not submitted"))
+                )),
                 [
                     [
                         button(ui("b_orders_40424"), "orders"),

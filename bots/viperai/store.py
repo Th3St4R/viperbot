@@ -580,6 +580,7 @@ def init(s):
     s.db.executescript("""
  CREATE TABLE IF NOT EXISTS ledger(id integer primary key,uid integer,delta integer,reason text unique,stamp integer);
  CREATE TABLE IF NOT EXISTS coupons(code text primary key,pct integer,until integer,uses integer);
+ CREATE TABLE IF NOT EXISTS wallet_codes(id integer primary key,digest text unique not null,amount integer not null check(amount>0),expires integer not null,claimed_by integer references users(uid),claimed_at integer,revoked integer not null default 0);
  CREATE TABLE IF NOT EXISTS discounts(oid text primary key,code text);
  CREATE TABLE IF NOT EXISTS stars(oid text primary key,amount integer,approval text);
  CREATE TABLE IF NOT EXISTS members(uid integer primary key,seen integer,news integer default 0,reminded integer default 0);
@@ -607,6 +608,39 @@ def move(s, uid, amount, reason):
         reason,
         int(time.time()),
     )
+
+
+
+def issue_wallet_code(s, amount, days):
+    """Issue a one-use promotional credit code; store only its hash."""
+    if not isinstance(amount, int) or not 1 <= amount <= 100000000 or not isinstance(days, int) or not 1 <= days <= 365:
+        raise ValueError
+    code = "VP-" + secrets.token_hex(16).upper()
+    digest = hashlib.sha256(code.encode()).hexdigest()
+    row = s.run("insert into wallet_codes(digest,amount,expires) values(?,?,?)",
+                digest, amount, int(time.time()) + days * 86400)
+    return row.lastrowid, code
+
+
+def redeem_wallet_code(s, uid, code):
+    code = code.strip().upper()
+    if not re.fullmatch(r"VP-[0-9A-F]{32}", code):
+        raise ValueError
+    digest = hashlib.sha256(code.encode()).hexdigest()
+    now = int(time.time())
+    # Savepoint keeps claiming and ledger credit atomic even if the caller catches an error.
+    s.run("SAVEPOINT wallet_redeem")
+    try:
+        row = s.one("select id,amount from wallet_codes where digest=? and revoked=0 and claimed_by is null and expires>?", digest, now)
+        if not row or not s.run("update wallet_codes set claimed_by=?,claimed_at=? where id=? and claimed_by is null and revoked=0 and expires>?", uid, now, row["id"], now).rowcount:
+            raise ValueError
+        move(s, uid, row["amount"], "gift:" + str(row["id"]))
+        s.run("RELEASE wallet_redeem")
+        return row["amount"]
+    except Exception:
+        s.run("ROLLBACK TO wallet_redeem")
+        s.run("RELEASE wallet_redeem")
+        raise
 
 
 def price(s, uid, pid, qty, code=""):
@@ -1463,6 +1497,19 @@ UI_ITEMS = {
         "ارسال یک کد جایگزین از انبار",
         "danger",
     ),
+    "wallet_history_empty": ("wallet", "t", "هنوز تراکنشی ثبت نشده است.", "No transactions yet.", ""),
+    "wallet_identity": ("wallet", "t", "احراز کارت: {status}", "Card verification: {status}", ""),
+    "wallet_redeem": ("wallet", "b", "🎁 کد هدیه کیف پول", "🎁 Wallet gift code", "primary"),
+    "wallet_code_prompt": ("wallet", "t", "کد هدیه یک‌بارمصرف خود را وارد کنید.", "Enter your single-use gift code.", ""),
+    "wallet_code_invalid": ("wallet", "t", "کد نامعتبر، استفاده‌شده یا منقضی است.", "Invalid, used or expired code.", ""),
+    "wallet_code_success": ("wallet", "t", "✅ اعتبار هدیه اضافه شد: {total}", "✅ Gift credit added: {total}", ""),
+    "wallet_code_admin": ("admin", "b", "🎁 مدیریت کد هدیه", "🎁 Manage gift codes", "primary"),
+    "wallet_code_create": ("admin", "b", "ساخت کد هدیه", "Create gift code", "success"),
+    "wallet_code_revoke": ("admin", "b", "لغو کد # {id}", "Revoke code # {id}", "danger"),
+    "wallet_code_create_prompt": ("admin", "t", "مبلغ اعتبار هدیه به دلار | تعداد روز اعتبار. مثال: 5.50|30", "Gift credit in USD | validity in days. Example: 5.50|30", ""),
+    "wallet_code_created": ("admin", "t", "کد هدیه #{id} ساخته شد. مبلغ: {total}. کد فقط یک بار نمایش داده می‌شود.", "Gift code #{id} created. Credit: {total}. The code is shown only once.", ""),
+    "wallet_code_list": ("admin", "t", "کدهای هدیه اخیر", "Recent gift codes", ""),
+    "wallet_code_revoked": ("admin", "t", "کد غیرفعال شد.", "Code revoked.", ""),
     "b_top_up_cb09d": ("wallet", "b", "افزایش موجودی", "Top up", "success"),
     "b_transactions_1dcf1": ("wallet", "b", "گردش حساب", "Transactions", "primary"),
     "b_orders_40424": ("wallet", "b", "سفارش\u200cها", "Orders", "primary"),
