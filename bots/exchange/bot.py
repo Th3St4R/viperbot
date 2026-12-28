@@ -2373,6 +2373,63 @@ async def broadcast_media_input(m:Message,bot:Bot):
         elif d and d['stage']=='admin_broadcast': await capture_admin_ui(m,bot,d)
 
 
+PREMIUM_URL='https://fragment.com/premium/gift'
+
+def premium_request(text):
+    return norm(text).strip('؟? ') in {
+        'پریمیوم','پرمیوم','پریمیم','پریمیوم تلگرام','پرمیوم تلگرام',
+        'قیمت پرمیوم','قیمت پریمیوم','قیمت پرمیوم تلگرام','قیمت پریمیوم تلگرام',
+        'نرخ پرمیوم','نرخ پریمیوم','premium','telegram premium','/premium'}
+
+def parse_premium(page):
+    plans={}
+    for block in page.split('</label>'):
+        match=re.search(r'<input\b[^>]*name="months"[^>]*value="(3|6|12)"',block)
+        if not match:continue
+        months=int(match[1])
+        block=html.unescape(re.sub(r'</?span\b[^>]*>','',block[match.end():]))
+        ton=re.search(r'class="[^"]*\bicon-ton"\s*>\s*(\d{1,8}(?:\.\d{1,9})?)\s*</div>',block)
+        usd=re.search(r'class="tm-radio-desc"\s*>\s*\$([0-9]{1,6}\.\d{2})\s*</div>',block)
+        if months in plans or not ton or not usd:raise ValueError('Invalid Fragment package')
+        pair=Decimal(usd[1]),Decimal(ton[1])
+        if min(pair)<=0:raise ValueError('Invalid Premium price')
+        plans[months]=pair
+    if len(plans)!=3:raise ValueError('Incomplete Premium prices')
+    return plans
+
+async def premium_plans():
+    if 'fragment.com' in market.disabled:raise ValueError('Fragment disabled')
+    key='fragment-premium-gift'
+    page=await market.get(key,PREMIUM_URL,ttl=60,as_text=True)
+    try:return parse_premium(page)
+    except ValueError:
+        market.cache.pop(key,None)
+        raise
+
+async def send_premium(m):
+    plans,cash=await asyncio.gather(optional_market(premium_plans(),9),
+        optional_market(market.cached_rate('USD','IRT'),8))
+    valid=cash and cash.rate.is_finite() and cash.rate>0
+    lines=['💎 <b>Telegram Premium</b>']
+    if plans:
+        for months in (3,6,12):
+            usd,ton=plans[months]
+            toman=f'≈ {usd*cash.rate:,.0f}' if valid else '—'
+            lines.extend(['',f'<b>{months} months</b>',
+                f'{asset_icon("IRT")} <b>{toman}</b> Toman',
+                f'{asset_icon("USD")} <b>{usd:.2f}</b> USD',
+                f'{asset_icon("TON")} <b>{ton:f}</b> TON'])
+        if not valid:lines.append('\nنرخ تومان در دسترس نیست.')
+        elif 'last recorded' in cash.source:
+            lines.append('\n🕒 آخرین نرخ ثبت‌شده دلار به تومان · '+market_stamp(cash))
+    else:lines.append('\nقیمت معتبر پرمیوم از Fragment دریافت نشد.')
+    lines.append(f'\n🔷 <a href="{PREMIUM_URL}">Fragment</a>')
+    body='\n'.join(lines)
+    try:await m.reply(body,disable_web_page_preview=True,reply_markup=await optional_quote_footer(m))
+    except TelegramBadRequest:
+        await m.reply(re.sub(r'</?tg-emoji[^>]*>','',body),disable_web_page_preview=True)
+
+
 @dp.message(F.text)
 async def quote_message(m:Message,bot:Bot):
     if await capture_market_ui(m,bot): return
@@ -2391,8 +2448,9 @@ async def quote_message(m:Message,bot:Bot):
     if text.lower().startswith(('gift ','گیفت ')):
         if allowed(m.from_user.id): await collection_lookup(m,text.partition(' ')[2])
         return
-    req=parse(text)
-    if not req:
+    premium=premium_request(text)
+    req=None if premium else parse(text)
+    if not premium and not req:
         try: expression=smart_parse(text)
         except ValueError: expression=None
         if expression is not None and allowed(m.from_user.id):
@@ -2413,6 +2471,7 @@ async def quote_message(m:Message,bot:Bot):
             await m.reply(plain('wait'))
         return
     track(m.from_user.id,req)
+    if premium:return await send_premium(m)
     await send_quote(m,bot,req)
 
 async def optional_quote_footer(m):

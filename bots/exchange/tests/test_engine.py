@@ -1453,6 +1453,31 @@ class ReliableQuoteTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(httpx.ConnectError):await m.cached_rate('USDT','IRT')
         finally:await m.close()
 
+    async def test_premium_packages(self):
+        import bot as b
+        rows=[f'<label><input name="months" value="{n}"><div class="tm-value icon-ton">{n}<span class="mini-frac">.34</span></div><div class="tm-radio-desc">&#036;{n}.99</div></label>' for n in (12,6,3)]
+        self.assertEqual(b.parse_premium(''.join(rows))[3],(Decimal('3.99'),Decimal('3.34')))
+        for page in (rows[0],''.join(rows*2),''.join(rows).replace('3.99','0.00')):
+            with self.assertRaises(ValueError):b.parse_premium(page)
+        for word in ('پریمیوم','پرمیوم','Telegram Premium','/premium'):
+            self.assertTrue(b.premium_request(word))
+        self.assertFalse(b.premium_request('premium service'))
+
+    async def test_premium_with_and_without_cash(self):
+        import bot as b
+        from unittest.mock import AsyncMock,patch
+        from types import SimpleNamespace
+        from engine import Quote
+        plans={n:(Decimal('10.00'),Decimal('12.34')) for n in (3,6,12)}
+        for cash,expected in [(None,'نرخ تومان در دسترس نیست'),(Quote(Decimal('200000'),'cash',1),'2,000,000')]:
+            m=SimpleNamespace(reply=AsyncMock())
+            with patch.object(b,'setting',return_value=''),patch.object(b,'premium_plans',AsyncMock(return_value=plans)),patch.object(b.market,'cached_rate',AsyncMock(return_value=cash)),patch.object(b,'optional_quote_footer',AsyncMock(return_value=None)):
+                await b.send_premium(m)
+            body=m.reply.await_args.args[0]
+            self.assertIn(expected,body)
+            self.assertEqual(body.count('12.34'),3)
+            self.assertIn(b.PREMIUM_URL,body)
+
     async def test_pair_replies_without_rendering_and_keeps_footer(self):
         import bot as b,time
         from unittest.mock import AsyncMock,patch
