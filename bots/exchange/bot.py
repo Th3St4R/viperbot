@@ -2425,9 +2425,9 @@ async def send_premium(m):
     else:lines.append('\nقیمت معتبر پرمیوم از Fragment دریافت نشد.')
     lines.append(f'\n🔷 <a href="{PREMIUM_URL}">Fragment</a>')
     body='\n'.join(lines)
-    try:await m.reply(body,disable_web_page_preview=True,reply_markup=await optional_quote_footer(m))
+    try:await m.reply(body,parse_mode='HTML',disable_web_page_preview=True,reply_markup=await optional_quote_footer(m))
     except TelegramBadRequest:
-        await m.reply(re.sub(r'</?tg-emoji[^>]*>','',body),disable_web_page_preview=True)
+        await m.reply(re.sub(r'</?tg-emoji[^>]*>','',body),parse_mode='HTML',disable_web_page_preview=True)
 
 
 @dp.message(F.text)

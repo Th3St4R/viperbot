@@ -1463,6 +1463,23 @@ class ReliableQuoteTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(b.premium_request(word))
         self.assertFalse(b.premium_request('premium service'))
 
+    async def test_premium_html_and_custom_emoji_retry(self):
+        import bot as b
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock,patch
+        plans={n:(Decimal('10.00'),Decimal('12.34')) for n in (3,6,12)}
+        m=SimpleNamespace(reply=AsyncMock(side_effect=[b.TelegramBadRequest(method=None,message='invalid emoji'),None]))
+        with patch.object(b,'asset_icon',return_value='<tg-emoji emoji-id="123">💵</tg-emoji>'),patch.object(b,'premium_plans',AsyncMock(return_value=plans)),patch.object(b.market,'cached_rate',AsyncMock(return_value=None)),patch.object(b,'optional_quote_footer',AsyncMock(return_value=None)):
+            await b.send_premium(m)
+        first,retry=m.reply.await_args_list
+        for call in (first,retry):
+            self.assertEqual(call.kwargs['parse_mode'],'HTML')
+            self.assertIn('<b>Telegram Premium</b>',call.args[0])
+            self.assertIn(f'<a href="{b.PREMIUM_URL}">Fragment</a>',call.args[0])
+        self.assertIn('<tg-emoji',first.args[0])
+        self.assertNotIn('tg-emoji',retry.args[0])
+        self.assertIn('💵',retry.args[0])
+
     async def test_premium_with_and_without_cash(self):
         import bot as b
         from unittest.mock import AsyncMock,patch
