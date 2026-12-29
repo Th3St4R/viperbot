@@ -7,6 +7,7 @@ choose(){
   case "$1" in
     1) svc=viper-cloud-manager;folder=cloud-manager;;
     2) svc=viper-exchange;folder=exchange;;
+    10) svc=viper-dl;folder=viperdl;;
     4) svc=viper-store;folder=viperai;;
     3) svc=viper-ai;folder=ai;;
   esac
@@ -14,29 +15,29 @@ choose(){
 instance_names(){ :; }
 installed(){ [[ "$folder" != ai ]]; }
 status_line(){
-  case "$folder" in cloud-manager) echo active;; exchange) echo failed;; ai|viperai) echo 'not installed';; esac
+  case "$folder" in cloud-manager) echo active;; exchange) echo failed;; ai|viperai|viperdl) echo 'not installed';; esac
 }
 monitor_status(){ echo "${monitor_mock:-not installed}"; }
 NO_COLOR=1 ui_init
 output=$(render_main_menu)
-for expected in '4  Viper AI Store' 'CONTROL CENTER' 'Running 1/2' 'Cloud Manager' '[RUNNING]' 'Viper Exchange' '[FAILED]' 'Viper AI' '[NOT INSTALLED]' 'Update all bots' ' 3  Viper AI' ' 9  Update manager' ' 6  Manage bot instances' ' 7  Service overview' ' 8  Update all bots' ' 5  Viper Monitor'; do
+for expected in '10  VIPERDL' '4  Viper AI Store' 'CONTROL CENTER' 'Running 1/2' 'Cloud Manager' '[RUNNING]' 'Viper Exchange' '[FAILED]' 'Viper AI' '[NOT INSTALLED]' 'Update all bots' ' 3  Viper AI' ' 9  Update manager' ' 6  Manage bot instances' ' 7  Service overview' ' 8  Update all bots' ' 5  Viper Monitor'; do
   [[ "$output" == *"$expected"* ]] || { printf 'Missing %s\n' "$expected"; exit 1; }
 done
 [[ "$output" != *$'\033'* ]]
 for removed in 'YOUR BOTS' 'QUICK ACTIONS' '03 - MANAGER' 'Install Cloud Manager + Exchange'; do
   [[ "$output" != *"$removed"* ]] || { printf 'Obsolete menu entry: %s\n' "$removed"; exit 1; }
 done
-# Verify all five service rows align, including on narrow terminals.
+# Verify all six service rows align, including on narrow terminals.
 for cols in 40 80; do
   sample=$(COLUMNS=$cols monitor_mock=active render_main_menu)
   [[ "$sample" == *'Running 2/3'* ]]
   awk -v cols="$cols" '
     length > cols {exit 1}
     /SERVICE +STATUS/ {col=index($0,"STATUS"); start=NR}
-    /^ +[1-5]  / {if (index($0,"[")!=col || NR!=start+$1) exit 1; count++}
-    END {if (count!=5) exit 1}
+    /^ +([1-5]|10)  / {if (index($0,"[")!=col || NR!=start+($1==10?6:$1)) exit 1; count++}
+    END {if (count!=6) exit 1}
   ' <<<"$sample"
-  [[ $(awk '/^ +[0-9]  /{print $1}' <<<"$sample" | paste -sd, -) == 1,2,3,4,5,6,7,8,9,0 ]]
+  [[ $(awk '/^ +[0-9]+  /{print $1}' <<<"$sample" | paste -sd, -) == 1,2,3,4,5,10,6,7,8,9,0 ]]
 done
 # Ensure the visible menu maps to the real dispatcher, without running systemd.
 grep -Fq '3) choose 3; bot_menu;;' install.sh
@@ -188,7 +189,7 @@ echo 'Menu redraw and terminal checks passed.'
   [[ $(tar -xOf "$file" "etc/$svc/display-name") == 'فروشگاه دوم' ]]
   tar -tzf "$file" "etc/systemd/system/$svc.service"
   if tar -tzf "$file" | grep -q 'viper-store/'; then exit 1; fi
-  for type in 1 2 3; do
+  for type in 1 2 3 10; do
     create_bot "$type" 3</dev/null
     choose "$type"
     [[ -d "$hub/app" && -d "$hub/config" && -d "$hub/data" ]]
@@ -199,3 +200,7 @@ echo 'Menu redraw and terminal checks passed.'
   [[ $(readlink "$hub/app") == /dev/null ]]
 )
 echo 'Bot naming, file isolation and private export checks passed.'
+
+grep -Fq '10) choose 10; bot_menu;;' install.sh
+choose 10 video
+[[ "$svc" == viper-dl--video && "$folder" == viperdl && "$bot_title" == VIPERDL ]]

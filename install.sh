@@ -48,10 +48,11 @@ choose(){
     1) svc=viper-cloud-manager; folder=cloud-manager; admin=ADMIN_IDS; token=TELEGRAM_BOT_TOKEN;;
     2) svc=viper-exchange; folder=exchange; admin=ADMIN_ID; token=BOT_TOKEN;;
     3) svc=viper-ai; folder=ai; admin=ADMIN_ID; token=BOT_TOKEN;;
+    10) svc=viper-dl; folder=viperdl; admin=ADMIN_ID; token=BOT_TOKEN;;
     4) svc=viper-store; folder=viperai; admin=ADMIN_ID; token=BOT_TOKEN;;
     *) return 1;;
   esac
-  local -a titles=('' 'Cloud Manager' 'Viper Exchange' 'Viper AI' 'Viper AI Store')
+  local -a titles=('' 'Cloud Manager' 'Viper Exchange' 'Viper AI' 'Viper AI Store' [10]='VIPERDL')
   bot_title="${titles[$1]}"
   hub="/srv/viperbot/${svc#viper-}/${instance:-_default}"
   base_id="$1"; instance_name="$instance"
@@ -64,7 +65,7 @@ installed(){ [[ -f "$unit" ]]; }
 # Enumerate only safe managed names, including retained/partial installations.
 instance_names(){
   local id="$1" prefix p name
-  case "$id" in 1) prefix=viper-cloud-manager;; 2) prefix=viper-exchange;; 3) prefix=viper-ai;; 4) prefix=viper-store;; *) return 1;; esac
+  case "$id" in 1) prefix=viper-cloud-manager;; 2) prefix=viper-exchange;; 3) prefix=viper-ai;; 4) prefix=viper-store;; 10) prefix=viper-dl;; *) return 1;; esac
   for p in /etc/"$prefix"--* /opt/"$prefix"--* /var/lib/"$prefix"--* /etc/systemd/system/"$prefix"--*.service; do
     [[ -e "$p" ]] || continue
     name="${p##*/}"; name="${name#"$prefix"--}"; name="${name%.service}"
@@ -151,7 +152,7 @@ link_hub() (
 )
 index_bots() (
   local id name
-  for id in 1 2 3 4; do
+  for id in 1 2 3 4 10; do
     while IFS= read -r name; do
       choose "$id" "$name"
       if bot_present; then link_hub || echo "Check private folder: $hub" >&2; fi
@@ -283,6 +284,7 @@ update_bot(){
   local stage="$TMP/repo/bots/$folder" save="$TMP/old-$svc" testenv="$TMP/test-$svc" active=0 f ok=1
   local -a items
   if [[ "$folder" == cloud-manager ]]; then items=(app requirements.txt README.md)
+  elif [[ "$folder" == viperdl ]]; then items=(bot.py requirements.txt README.md tests)
   elif [[ "$folder" == viperai ]]; then items=(bot.py store.py bsc.py requirements.txt README.md tests)
   elif [[ "$folder" == ai ]]; then items=(suite bot.py agent.py documents.py providers.py configure.py requirements.txt README.md tests)
   else items=(bot.py engine.py renderer.py requirements.txt README.md tests manage.sh assets); fi
@@ -293,7 +295,7 @@ update_bot(){
     "$testenv/bin/python" -m pip install -r "$stage/requirements-dev.txt" || return 1
     (cd "$stage" && "$testenv/bin/python" -m pytest -q) || return 1
   else
-    (cd "$stage" && "$testenv/bin/python" -m unittest discover -s tests) || return 1
+    (cd "$stage" && PATH="$testenv/bin:$PATH" "$testenv/bin/python" -m unittest discover -s tests) || return 1
   fi
   mkdir -p "$save" || return 1
   for f in "${items[@]}"; do
@@ -319,7 +321,9 @@ update_bot(){
     install -m 0644 "$save/assets/market-atlas.jpg" "$root/assets/market-atlas.jpg" || ok=0
   fi
   if [[ $ok == 1 ]]; then
-    (umask 022; "$root/.venv/bin/python" -m pip install --disable-pip-version-check -r "$root/requirements.txt") || ok=0
+    local -a pip_flags=()
+    if [[ "$folder" == viperdl ]]; then pip_flags+=(--upgrade); fi
+    (umask 022; "$root/.venv/bin/python" -m pip install --disable-pip-version-check "${pip_flags[@]}" -r "$root/requirements.txt") || ok=0
     chmod 0755 "$root" || ok=0
     chmod -R a+rX "$root/.venv" || ok=0
   fi
@@ -362,6 +366,8 @@ if folder == 'cloud-manager':
               ('READ_ONLY_IDS','Read-only IDs (subset of admins; blank clears)',False),
               ('MONITOR_SECONDS','DNS monitoring interval (0 or >=300 seconds)',False),
               ('BACKUP_SECONDS','Backup interval (0 or >=3600 seconds)',False)]
+elif folder == 'viperdl':
+    fields = [('BOT_TOKEN','Telegram bot token',True), ('ADMIN_ID','Admin numeric ID',False)]
 elif folder == 'viperai':
     fields = [('BOT_TOKEN','Telegram bot token',True), ('ADMIN_ID','Store owner numeric ID',False)]
 elif folder == 'ai':
@@ -535,18 +541,19 @@ monitor_status(){
   else echo 'not installed'; fi
 }
 render_main_menu(){
-  local cloud exchange ai shop monitor running=0 total=0 raw
+  local cloud exchange ai shop monitor dl running=0 total=0 raw
   choose 1; cloud=$(status_line)
   choose 2; exchange=$(status_line)
   choose 3; ai=$(status_line)
   choose 4; shop=$(status_line)
+  choose 10; dl=$(status_line)
   monitor=$(monitor_status)
-  for raw in "$cloud" "$exchange" "$ai" "$shop" "$monitor"; do
+  for raw in "$cloud" "$exchange" "$ai" "$shop" "$monitor" "$dl"; do
     case "$raw" in active|inactive|failed|activating|deactivating|reloading|maintenance) total=$((total+1));; esac
     if [[ "$raw" == active ]]; then running=$((running+1)); fi
   done
   local id name extra=0
-  for id in 1 2 3 4; do
+  for id in 1 2 3 4 10; do
     while IFS= read -r name; do
       [[ -n "$name" ]] || continue
       choose "$id" "$name"; extra=$((extra+1))
@@ -569,6 +576,7 @@ render_main_menu(){
   ui_bot_row 3 'Viper AI' "$ai" "$width"
   ui_bot_row 4 'Viper AI Store' "$shop" "$width"
   ui_bot_row 5 'Viper Monitor' "$monitor" "$width"
+  ui_bot_row 10 'VIPERDL' "$dl" "$width"
   printf '\n       %sMANAGEMENT%s\n' "$UI_GOLD$UI_BOLD" "$UI_RESET"
   ui_item 6 'Manage bot instances'
   ui_item 7 'Service overview'
@@ -607,8 +615,8 @@ render_bot_menu(){
 
 show_overview(){
   local id raw enabled pid memory name entry
-  local -a entries=(1 2 3 4)
-  for id in 1 2 3 4; do while IFS= read -r name; do [[ -z "$name" ]] || entries+=("$id:$name"); done < <(instance_names "$id"); done
+  local -a entries=(1 2 3 4 10)
+  for id in 1 2 3 4 10; do while IFS= read -r name; do [[ -z "$name" ]] || entries+=("$id:$name"); done < <(instance_names "$id"); done
   ui_header 'SERVICE OVERVIEW' 'Read-only systemd information'
   for entry in "${entries[@]}"; do
     id=${entry%%:*}; name=''; [[ "$entry" != *:* ]] || name=${entry#*:}
@@ -629,8 +637,8 @@ show_overview(){
 }
 update_all(){
   local id yes done_count=0 failed_count=0 name entry
-  local -a selected=() entries=(1 2 3 4)
-  for id in 1 2 3 4; do while IFS= read -r name; do [[ -z "$name" ]] || entries+=("$id:$name"); done < <(instance_names "$id"); done
+  local -a selected=() entries=(1 2 3 4 10)
+  for id in 1 2 3 4 10; do while IFS= read -r name; do [[ -z "$name" ]] || entries+=("$id:$name"); done < <(instance_names "$id"); done
   ui_header 'BATCH UPDATE' 'Each bot is tested and backed up before replacement'
   for entry in "${entries[@]}"; do
     id=${entry%%:*}; name=''; [[ "$entry" != *:* ]] || name=${entry#*:}
@@ -656,7 +664,7 @@ instances_menu(){
   while true; do
     ui_header 'BOT INSTANCES' 'Separate tokens, data, settings and service processes'
     entries=()
-    for type in 1 2 3 4; do
+    for type in 1 2 3 4 10; do
       while IFS= read -r name; do
         choose "$type" "$name"
         bot_present || continue
@@ -671,9 +679,9 @@ instances_menu(){
     case "$selection" in
       0) return;;
       n|N)
-        ui_item 1 'Cloud Manager'; ui_item 2 'Viper Exchange'; ui_item 3 'Viper AI'; ui_item 4 'Viper AI Store'
+        ui_item 1 'Cloud Manager'; ui_item 2 'Viper Exchange'; ui_item 3 'Viper AI'; ui_item 4 'Viper AI Store'; ui_item 10 'VIPERDL'
         read -r -p '  Bot type > ' type <&3 || continue
-        [[ "$type" =~ ^(1|2|3|4)$ ]] || { echo 'Invalid type.'; pause_menu; continue; }
+        [[ "$type" =~ ^(1|2|3|4|10)$ ]] || { echo 'Invalid type.'; pause_menu; continue; }
         create_bot "$type" || true
         pause_menu;;
       *)
@@ -705,6 +713,8 @@ repair_bot(){
     chmod -R a+rX "$root/app" || return 1
   elif [[ "$folder" == ai ]]; then
     chmod -R a+rX "$root/suite" && chmod a+r "$root/"*.py || return 1
+  elif [[ "$folder" == viperdl ]]; then
+    chmod a+r "$root/bot.py" || return 1
   elif [[ "$folder" == viperai ]]; then
     chmod a+r "$root/bot.py" "$root/store.py" "$root/bsc.py" || return 1
   else
@@ -797,6 +807,7 @@ while true; do
   case "$n" in
     1|2) choose "$n"; bot_menu;;
     3) choose 3; bot_menu;;
+    10) choose 10; bot_menu;;
     4) choose 4; bot_menu;;
     9) if source_tree && bash -n "$TMP/repo/install.sh" && replace_manager; then
          echo 'Manager updated. Reopening control center...'
