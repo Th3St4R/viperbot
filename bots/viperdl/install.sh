@@ -15,6 +15,9 @@ done
 read -r -p 'VIPERDL BotFather token: ' token
 read -r -p 'Admin Telegram numeric ID: ' admin
 [[ $token =~ ^[0-9]+:[a-zA-Z0-9_-]+$ && $admin =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid credentials format'; exit 1; }
+read -r -s -p 'AudD token for song recognition (optional, Enter skips): ' audd
+echo
+[[ $audd =~ ^[A-Za-z0-9._-]{0,256}$ ]] || { echo 'Invalid AudD token format'; exit 1; }
 check_bot_identity "$token" "$cfg/bot.env"
 apt-get update
 DEBIAN_FRONTEND=noninteractive apt-get install -y python3-venv ffmpeg ca-certificates
@@ -51,6 +54,7 @@ cp -r bot.py tests requirements.txt README.md "$app/"
 chmod -R a+rX "$app"
 mkdir -m 700 "$cfg"
 printf 'BOT_TOKEN=%s\nADMIN_ID=%s\n' "$token" "$admin" > "$cfg/bot.env"
+printf 'AUDD_TOKEN=%s\n' "$audd" >> "$cfg/bot.env"
 cat > "$unit" <<UNIT
 [Unit]
 Description=VIPERDL Telegram downloader

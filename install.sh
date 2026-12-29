@@ -367,7 +367,8 @@ if folder == 'cloud-manager':
               ('MONITOR_SECONDS','DNS monitoring interval (0 or >=300 seconds)',False),
               ('BACKUP_SECONDS','Backup interval (0 or >=3600 seconds)',False)]
 elif folder == 'viperdl':
-    fields = [('BOT_TOKEN','Telegram bot token',True), ('ADMIN_ID','Admin numeric ID',False)]
+    fields = [('BOT_TOKEN','Telegram bot token',True), ('ADMIN_ID','Admin numeric ID',False),
+              ('AUDD_TOKEN','AudD recognition token (optional; blank clears)',True)]
 elif folder == 'viperai':
     fields = [('BOT_TOKEN','Telegram bot token',True), ('ADMIN_ID','Store owner numeric ID',False)]
 elif folder == 'ai':
@@ -399,8 +400,12 @@ with open('/dev/tty','r') as inp, open('/dev/tty','w') as out:
     if pick not in [str(n) for n in range(1,len(fields)+1)]:
         sys.exit(2)
     k,label,secret = fields[int(pick)-1]
-    out.write('New '+label+(' (visible)' if secret else '')+': '); out.flush()
-    line = inp.readline()
+    if k == 'AUDD_TOKEN':
+        import getpass
+        line = getpass.getpass('New AudD token (blank clears): ', stream=out) + '\n'
+    else:
+        out.write('New '+label+(' (visible)' if secret else '')+': '); out.flush()
+        line = inp.readline()
     if not line:
         sys.exit(2)
     value = line.rstrip('\r\n') if secret else line.strip().replace(' ','')
@@ -420,6 +425,8 @@ with open('/dev/tty','r') as inp, open('/dev/tty','w') as out:
             valid(re.fullmatch(r'[1-9][0-9]*',cfg['ADMIN_ID']))
             for name in ['COINGECKO_KEY','FX_KEY']:
                 valid(re.fullmatch(r'[A-Za-z0-9_-]*',cfg.get(name,'')))
+        if k == 'AUDD_TOKEN':
+            valid(re.fullmatch(r'[A-Za-z0-9._-]{0,256}', value))
         if k == 'AI_APP_URL':
             valid(not value or re.fullmatch(r'https://[A-Za-z0-9._:/-]+',value))
         if k == tgkey:

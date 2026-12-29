@@ -8,7 +8,7 @@ import re
 import secrets
 import signal
 import tempfile
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import aiohttp
 
@@ -91,6 +91,33 @@ async def extract(url, folder, choice=None):
     return files[0]
 
 
+async def sample(path, duration):
+    start = max(0, min(30, (duration - 12) // 2))
+    proc = await asyncio.create_subprocess_exec(
+        'ffmpeg', '-nostdin', '-loglevel', 'error', '-protocol_whitelist', 'file,pipe',
+        '-ss', str(start), '-i', str(path), '-vn', '-t', '12', '-ac', '1',
+        '-ar', '44100', '-map_metadata', '-1', '-b:a', '96k', '-f', 'mp3', 'pipe:1',
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        env={'PATH': os.environ['PATH']})
+    try:
+        data, _ = await asyncio.wait_for(proc.communicate(), 10)
+        return data if not proc.returncode and 500 < len(data) < 160000 else None
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+
+
+def library_file(artist, title):
+    # Only files explicitly placed by the operator in this instance's public catalog.
+    name = f'{artist} - {title}.mp3'
+    if not artist or not title or '/' in name or '\x00' in name or len(name.encode()) > 255:
+        return None
+    path = Path(__file__).parent / 'public-music' / name
+    if not path.is_symlink() and path.is_file() and 0 < path.stat().st_size <= LIMIT:
+        return path
+
+
 class Downloader:
     def __init__(self, session, token, admin):
         self.session = session
@@ -99,6 +126,9 @@ class Downloader:
         self.jobs = {}
         self.slots = asyncio.Semaphore(2)
         self.sent = 0
+        self.clips = {}
+        self.lookups = {}
+        self.audd = os.getenv('AUDD_TOKEN', '')
 
     async def call(self, method, **fields):
         async with self.session.post(self.api + method, data=fields, allow_redirects=False) as response:
@@ -113,6 +143,81 @@ class Downloader:
         if mid:
             return await self.call('editMessageText', message_id=str(mid), **data)
         return await self.call('sendMessage', **data)
+
+    async def music_button(self, uid, key, path, duration, track):
+        clip = None
+        if self.audd:
+            try:
+                clip = await sample(path, duration)
+            except (OSError, TimeoutError):
+                logging.warning('Cannot sample video')
+        if not clip and not track.get('title'):
+            return {}
+        if len(self.clips) >= 128:
+            self.clips.pop(next(iter(self.clips)))
+        self.clips[key] = (uid, clip, track)
+        asyncio.get_running_loop().call_later(600, self.clips.pop, key, None)
+        label = '🎵 شناسایی موزیک' if clip else '🎵 مشخصات موزیک'
+        rows = [[{'text': label, 'callback_data': 'music:' + key}]]
+        note = 'با کلیک، تا ۱۲ ثانیه صدا به AudD ارسال می‌شه.' if clip else 'بر اساس اطلاعات ویدیو'
+        return dict(reply_markup=json.dumps({'inline_keyboard': rows}),
+                    caption_note=f'\n\n{note} • ۱۰ دقیقه')
+
+    async def identify(self, uid, clip, track):
+        try:
+            async with self.slots:
+                result = None
+                if clip:
+                    form = aiohttp.FormData()
+                    form.add_field('api_token', self.audd)
+                    form.add_field('file', clip, filename='sample.mp3', content_type='audio/mpeg')
+                    async with self.session.post('https://api.audd.io/', data=form,
+                                                 allow_redirects=False, timeout=20) as response:
+                        data = await response.json(content_type=None)
+                        if data.get('status') != 'success':
+                            raise ValueError('AudD')
+                        result = data.get('result')
+                source = '🎵 آهنگ شناسایی شد' if result else '🎵 طبق اطلاعات ویدیو'
+                song = result or track
+                title = (song.get('title') or '').strip()
+                artist = (song.get('artist') or '').strip()
+                if not title:
+                    await self.message(uid, 'آهنگی توی این بخش تشخیص داده نشد.')
+                    return
+                url = song.get('song_link') or ''
+                if not re.fullmatch(r'https://lis\.tn/[A-Za-z0-9._%-]+', url):
+                    url = 'https://music.apple.com/us/search?term=' + quote((artist + ' ' + title)[:100], safe='')
+                rows = [[{'text': '🎧 پخش و جست‌وجو', 'url': url}]]
+                path = library_file(artist, title)
+                text = f"{source}\n🎶 {title[:180]}\n🎤 {artist[:180] or 'نامشخص'}"
+                if not path:
+                    text += '\n\nفایل این آهنگ در آرشیو ربات موجود نیست.'
+                await self.message(uid, text, rows)
+                if path:
+                    with path.open('rb') as stream:
+                        await self.call('sendAudio', chat_id=str(uid), audio=stream,
+                                        title=title, performer=artist)
+        except Exception as error:
+            logging.warning('Music lookup: %s', type(error).__name__)
+            await self.message(uid, 'شناسایی یا ارسال موزیک انجام نشد. کمی بعد دوباره امتحان کن.')
+
+    async def music_click(self, cb, uid, key):
+        item = self.clips.get(key)
+        if not item or item[0] != uid or cb['from']['id'] != uid:
+            note = 'این درخواست موجود نیست یا منقضی شده.'
+        elif uid in self.lookups or len(self.lookups) >= 8:
+            note = 'درخواست در حال پردازشه. کمی صبر کن.'
+        else:
+            self.clips.pop(key)
+            task = asyncio.create_task(self.identify(*item))
+            self.lookups[uid] = task
+            def done(finished):
+                self.lookups.pop(uid, None)
+                if not finished.cancelled() and finished.exception():
+                    logging.warning('Cannot deliver music result')
+            task.add_done_callback(done)
+            note = '🔎 در حال جست‌وجوی موزیک…'
+        await self.call('answerCallbackQuery', callback_query_id=cb['id'], text=note)
 
     async def process(self, uid, url, key, selection):
         mid = None
@@ -131,6 +236,7 @@ class Downloader:
                 choices = options(info)
                 title = (info.get('title') or 'VIPERDL')[:140]
                 duration = int(info.get('duration') or 0)
+                track = dict(title=info.get('track'), artist=info.get('artist'))
                 del info
                 label = f"{title}\n⏱ {duration//60}:{duration%60:02d}" if duration else title
                 buttons = [dict(text=v, callback_data=key + ':' + k) for k, v in choices.items()]
@@ -145,9 +251,13 @@ class Downloader:
                     path = await extract(url, folder, choice)
                     await status("📤 در حال ارسال فایل…", [cancel])
                     kind = {'.mp3': 'audio', '.mp4': 'video'}.get(path.suffix, 'document')
+                    extra = {}
+                    if kind != 'audio':
+                        extra = await self.music_button(uid, key, path, duration, track)
+                    note = extra.pop('caption_note', '')
                     with path.open('rb') as stream:
                         await self.call('send' + kind.title(), chat_id=str(uid),
-                                        caption=title + '\n🐍 VIPERDL', **{kind: stream})
+                                        caption=title + '\n🐍 VIPERDL' + note, **extra, **{kind: stream})
                     self.sent += 1
             await status("✅ ارسال شد. لینک بعدی رو بفرست.")
         except asyncio.CancelledError:
@@ -174,6 +284,8 @@ class Downloader:
         job = self.jobs.get(uid)
         if cb:
             key, _, action = cb.get('data', '').partition(':')
+            if key == 'music':
+                return await self.music_click(cb, uid, action)
             valid = job and key == job[0] and cb['from']['id'] == uid
             if valid:
                 if action == 'cancel':
