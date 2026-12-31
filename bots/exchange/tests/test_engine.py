@@ -1475,7 +1475,7 @@ class ReliableQuoteTests(unittest.IsolatedAsyncioTestCase):
         for call in (first,retry):
             self.assertEqual(call.kwargs['parse_mode'],'HTML')
             self.assertIn('<b>Telegram Premium</b>',call.args[0])
-            self.assertIn(f'<a href="{b.PREMIUM_URL}">Fragment</a>',call.args[0])
+            self.assertNotIn('Fragment',call.args[0])
         self.assertIn('<tg-emoji',first.args[0])
         self.assertNotIn('tg-emoji',retry.args[0])
         self.assertIn('💵',retry.args[0])
@@ -1486,14 +1486,14 @@ class ReliableQuoteTests(unittest.IsolatedAsyncioTestCase):
         from types import SimpleNamespace
         from engine import Quote
         plans={n:(Decimal('10.00'),Decimal('12.34')) for n in (3,6,12)}
-        for cash,expected in [(None,'نرخ تومان در دسترس نیست'),(Quote(Decimal('200000'),'cash',1),'2,000,000')]:
+        for cash,expected in [(None,'—'),(Quote(Decimal('200000'),'cash',1),'2,000,000')]:
             m=SimpleNamespace(reply=AsyncMock())
             with patch.object(b,'setting',return_value=''),patch.object(b,'premium_plans',AsyncMock(return_value=plans)),patch.object(b.market,'cached_rate',AsyncMock(return_value=cash)),patch.object(b,'optional_quote_footer',AsyncMock(return_value=None)):
                 await b.send_premium(m)
             body=m.reply.await_args.args[0]
             self.assertIn(expected,body)
             self.assertEqual(body.count('12.34'),3)
-            self.assertIn(b.PREMIUM_URL,body)
+            self.assertNotIn(b.PREMIUM_URL,body)
 
     async def test_pair_replies_without_rendering_and_keeps_footer(self):
         import bot as b,time
@@ -1798,4 +1798,18 @@ class RateCoverageTests(unittest.IsolatedAsyncioTestCase):
             req=parse('۲ یورو تومان')
             msg=b.conversion_caption(req,await b.conversion_values(req))
             self.assertIn('624,400',msg)
-            self.assertIn('لحظه‌ای نیست',msg)
+            self.assertNotIn('لحظه‌ای نیست',msg)
+            self.assertRegex(msg,r'\d{4}/\d{2}/\d{2} \| \d{2}:\d{2}')
+
+
+    async def test_public_usd_caption_hides_backup_provider(self):
+        import bot as b,time
+        from engine import Quote
+        from unittest.mock import patch
+        q=Quote(Decimal(298850),'Iran Market Data / BONBAST (backup; free-market reference) (last recorded; not live)',time.time(),change=1.82)
+        with patch.object(b,'setting',return_value=''):
+            for defaults in (False,True):
+                msg=b.caption(parse('دلار'),'IRT',q,[],False,defaults)
+                self.assertIn('298,850',msg)
+                self.assertIn('+1.82%',msg)
+                self.assertNotRegex(msg,'BONBAST|منبع|Iran Market|ثبت‌شده|backup|reference')

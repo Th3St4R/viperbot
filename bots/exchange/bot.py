@@ -172,9 +172,9 @@ FIELDS={
 
  'favorites':('ارزهای منتخب','⭐ <b>ارزهای منتخب</b>\n{content}'),
  'alerts':('هشدارهای قیمت','🔔 <b>هشدارهای قیمت</b>\n{content}'),
- 'alert_hit':('اعلان قیمت','🔔 {base}/{target}\nقیمت: {price}\nآستانه: {threshold}\nزمان داده: {time}\nمنبع: {source}'),
+ 'alert_hit':('اعلان قیمت','🔔 {base}/{target}\nقیمت: {price}\nآستانه: {threshold}\nزمان داده: {time}'),
  'portfolio':('سبد دارایی','💼 <b>سبد دارایی (تومان)</b>\n{content}'),
- 'channel_post':('گزارش کانال','📊 <b>قیمت بازار</b>\n{content}\n\n@viperping'),
+ 'channel_post':('گزارش کانال','📊 <b>قیمت بازار</b>\n{content}'),
  'maintenance':('حالت تعمیرات','ربات موقتاً در حال به‌روزرسانی است.'),
 
  'quote':('قالب کامل قیمت','{header}\n\n{prices}\n{change}\n\n{ranges}\n\n{clock}'),
@@ -215,7 +215,7 @@ FIELDS={
  'nft_source':('منبع NFT','منبع: Telegram Bot API'),
  'nft_footer':('پاورقی NFT','قیمت بازار فروش مجدد در این API ارائه نمی‌شود.'),
  'nft_help':('راهنمای NFT','لینک کامل NFT تلگرام را بفرستید؛ مانند https://t.me/nft/PlushPepe-123'),
- 'nft_error':('خطای NFT','اطلاعات NFT از API رسمی دریافت نشد.'),
+ 'nft_error':('خطای NFT','اطلاعات NFT دریافت نشد.'),
  'collections':('پیام مجموعه‌ها','{content}'),
  'collection_title':('عنوان مجموعه‌ها','🎁 <b>مجموعه‌های کلکسیونی</b>'),
  'collection_intro':('توضیح مجموعه‌ها','اطلاعات ثبت‌شده، نه قیمت لحظه‌ای.'),
@@ -903,30 +903,19 @@ def caption(req,target,q,extra,premium=True,defaults=False):
     prices.extend(part('extra',emoji=icon('extra',currency_icon(code,'extra',premium,defaults)),approx=approx_mark(x),price=esc(shown_price(req.amount*x.rate,code)),unit=esc(unit_name(code))) for code,x in extra)
     change=''
     if q.change is not None:
-        change=part('change',direction=icon('up','🟢') if q.change>=0 else icon('down','🔴'),change=f'{q.change:+.2f}%'+(' (نسبت به آخرین بسته‌شدن روزانه)' if q.change_period=='prior daily close' else ''),period='مرجع روزانه' if q.change_period=='prior daily close' else 'جلسه بازار' if q.period=='market session' else '۲۴ ساعت')
+        change=part('change',direction=icon('up','🟢') if q.change>=0 else icon('down','🔴'),change=f'{q.change:+.2f}%',period='مرجع روزانه' if q.change_period=='prior daily close' else 'جلسه بازار' if q.period=='market session' else '۲۴ ساعت')
     ranges=[]
     for code,x in [(target,q),*extra]:
         if x.high is not None and x.low is not None and x.high>=x.low>0:
             label='جلسه بازار' if x.period=='market session' else 'بازه نمودار' if x.period and 'chart' in x.period else '۲۴ ساعت'
             ranges.append(part('range',emoji=icon('main_range' if code==target else 'extra_range',currency_icon(code,'range',premium,defaults)),unit=esc(unit_name(code)),period=label,high=esc(shown_price(x.high,code)),low=esc(shown_price(x.low,code))))
-    notice=[]
-    if any('estimate' in x.source for _,x in [(target,q),*extra]): notice.append(part('estimate'))
-    if any('dated purchase' in x.source for _,x in [(target,q),*extra]): notice.append(part('dated'))
     values=dict(header=header,prices='\n'.join(prices),change=change,ranges=part('ranges',emoji=icon('ranges',compact_icon('ranges','📊',premium)),end_emoji=icon('end','📉'),content='\n'.join(ranges)) if ranges else '',
-                clock=part('clock',emoji=icon('clock',compact_icon('clock',emoji('time','⚡',premium),premium)),time=stamp),notice='\n'.join(notice),sponsor=part('sponsor'),
+                clock=part('clock',emoji=icon('clock',compact_icon('clock',emoji('time','⚡',premium),premium)),time=stamp),notice='',sponsor=part('sponsor'),
                 emoji=em,amount=amount,asset=asset,price=price,unit=currency,time=stamp)
     text=part('quote',**values) if not defaults and setting('text_quote') else '\n\n'.join(v for v in [header,'\n'.join(prices+([change] if change else [])),values['ranges'],values['clock']] if v)
     if req.amount!=1:
         a,c,v=readable_unit_rate(req.base,target,q)
         text+='\n\n'+icon('rate','↔️')+' 1 '+esc(unit_name(a))+' = <b>'+esc(('$' if c=='USD' else '')+fmt_rate(v))+'</b> '+esc(unit_name(c))
-    if {req.base,target}=={'USD','USDT'} and 'CoinGecko' in q.source:text+='\n'+icon('global','🌐')+' نرخ جهانی دلار / تتر'
-    if req.base in ('USD','USD_FREE') and 'Alanchand' in q.source:text+='\n'+icon('cash','💵')+' نرخ فروش دلار نقدی تهران'
-    if 'backup' in q.source:
-        text+='\nمنبع جایگزین: '+('والکس' if 'Wallex' in q.source else 'TGJU / بازار آزاد' if 'TGJU' in q.source else esc(q.source))
-    recorded=[(code,x) for code,x in [(target,q),*extra] if 'last recorded; not live' in x.source]
-    if recorded:
-        stamps=['آخرین نرخ ثبت‌شده '+esc(unit_name(code))+': '+jdatetime.datetime.fromgregorian(datetime=datetime.fromtimestamp(x.ts,ZoneInfo('Asia/Tehran'))).strftime('%Y/%m/%d | %H:%M') for code,x in recorded]
-        text+='\n\n'+icon('recorded','🕒')+' '+'\n'.join(stamps)+' (لحظه‌ای نیست)'
     if not defaults and len(html.unescape(re.sub(r'<[^>]*>','',text)).encode('utf-16-le'))//2>1024:
         return caption(req,target,q,extra,premium,True)
     return text
@@ -969,7 +958,7 @@ async def gift_catalog(bot,page=0):
         gift_cache=(time.monotonic(),list(available.gifts))
     gifts=gift_cache[1]
     page=max(0,min(page,max(0,(len(gifts)-1)//8)))
-    lines=[tmpl('gift_title'),'',tmpl('gift_intro'),tmpl('gift_page',dict(count=str(len(gifts)),page=str(page+1),pages=str(max(1,(len(gifts)+7)//8)))),'']
+    lines=[tmpl('gift_title'),'',tmpl('gift_page',dict(count=str(len(gifts)),page=str(page+1),pages=str(max(1,(len(gifts)+7)//8)))),'']
     for g in gifts[page*8:(page+1)*8]:
         icon=getattr(g.sticker,'emoji',None) or '🎁'
         label=getattr(g,'title',None) or getattr(g,'name',None) or icon
@@ -984,7 +973,6 @@ async def gift_catalog(bot,page=0):
         lines.append(tmpl('gift_id',dict(id=esc(g.id))))
         lines.append('')
     if not gifts: lines.append(tmpl('gift_empty'))
-    lines.append(tmpl('gift_footer'))
     return '\n'.join(lines),page,len(gifts)
 
 async def send_gifts(m,bot,page=0,edit=False):
@@ -1088,7 +1076,7 @@ async def conversion_values(req):
     result=req.target,totals[req.target],[(c,totals[c]) for c in ('USD','IRT') if totals[c] is not None]
     if recorded:
         stamp=jdatetime.datetime.fromgregorian(datetime=datetime.fromtimestamp(min(recorded),ZoneInfo('Asia/Tehran'))).strftime('%Y/%m/%d | %H:%M')
-        return (*result,'محاسبه با نرخ ثبت‌شده در '+stamp+' (لحظه‌ای نیست)')
+        return (*result,stamp)
     return result
 
 def conversion_caption(req,values,premium=True):
@@ -1125,8 +1113,7 @@ def conversion_caption(req,values,premium=True):
             icon=sample_icon(slot,premium)
             block.append(f'\u200f{icon}  {unit}   \u2066<code>{prefix}{number(total,code)}</code>\u2069')
         lines.extend(['','<blockquote>'+'\n'.join(block)+'</blockquote>'])
-    stamp=jdatetime.datetime.fromgregorian(datetime=datetime.now(ZoneInfo('Asia/Tehran'))).strftime('%H:%M:%S  •  %Y/%m/%d')
-    if len(values)>3:lines.append(esc(values[3]))
+    stamp=values[3] if len(values)>3 else jdatetime.datetime.fromgregorian(datetime=datetime.now(ZoneInfo('Asia/Tehran'))).strftime('%H:%M:%S  •  %Y/%m/%d')
     lines.extend(['',f'{sample_icon("pairclock",premium)}  <i>\u2066{stamp}\u2069</i>'])
     return '\n'.join(lines)
 
@@ -1197,7 +1184,6 @@ async def nft_info(m,slug):
                 val=obj.get('name')
                 rarity=obj.get('rarity_per_mille')
                 if val: lines.append(tmpl('nft_'+field,dict(value=esc(val),rarity=f' ({rarity/10:g}%)' if isinstance(rarity,int) else '')))
-        lines.extend(['',tmpl('nft_source'),tmpl('nft_footer')])
         await public_send(m,'nft','\n'.join(lines),scope='nft',slug=slug,result=True)
     except Exception:
         await public_send(m,'nft_error',scope='nft',slug=slug)
@@ -1214,7 +1200,7 @@ async def collection_lookup(m,query):
         if not q: raise ValueError('empty search')
         matches=[x for x in rows if q in re.sub(r'[^a-z0-9]','',str(x.get('slug','')).lower()) or q in re.sub(r'[^a-z0-9]','',str(x.get('name','')).lower())][:8]
         if not matches: await public_send(m,'collections_empty'); return
-        lines=[tmpl('collection_title'),tmpl('collection_intro'),'']
+        lines=[tmpl('collection_title'),'']
         buttons=[]
         for x in matches:
             slug=str(x.get('slug',''))
@@ -1530,7 +1516,7 @@ async def rate_or_none(a,b):
 async def show_favorites(m,uid):
     pairs=db.execute('SELECT base,target FROM favorites WHERE uid=? ORDER BY base,target',(uid,)).fetchall()
     quotes=await asyncio.gather(*(rate_or_none(a,b) for a,b in pairs))
-    lines=[f'{esc(a)}/{esc(b)}: <b>{fmt(q.rate)}</b> · {market_stamp(q)}'+(' · آخرین نرخ ثبت‌شده' if 'last recorded; not live' in q.source else '') if q else f'{esc(a)}/{esc(b)}: —' for (a,b),q in zip(pairs,quotes)]
+    lines=[f'{esc(a)}/{esc(b)}: <b>{fmt(q.rate)}</b> · {market_stamp(q)}' if q else f'{esc(a)}/{esc(b)}: —' for (a,b),q in zip(pairs,quotes)]
     await public_send(m,'favorites','\n'.join(lines) or '📭 هنوز ارزی اضافه نکردی.\n➕ اولین ارزت رو ثبت کن!',controls=market_controls('fav',pairs),result=any(q is not None for q in quotes))
 async def show_alerts(m,uid):
     rows=db.execute('SELECT id,base,target,direction,threshold FROM alerts WHERE uid=? AND active=1 ORDER BY id',(uid,)).fetchall()
@@ -1543,7 +1529,7 @@ async def show_portfolio(m,uid):
         n=Decimal(n); cost=Decimal(cost)
         if not q: missing+=1; lines.append(f'{a}: {fmt(n)} · نرخ ناموجود'); continue
         value=n*q.rate; total+=value; cost_total+=cost
-        lines.append(f'{a}: {fmt(n)} · {fmt(value)} تومان\nسود/زیان: {fmt(value-cost)}'+(' · آخرین نرخ ثبت‌شده '+market_stamp(q) if 'last recorded; not live' in q.source else ''))
+        lines.append(f'{a}: {fmt(n)} · {fmt(value)} تومان\nسود/زیان: {fmt(value-cost)}'+(' · '+market_stamp(q) if 'last recorded; not live' in q.source else ''))
     if rows: lines.append(f'\nارزش اقلام دارای نرخ: {fmt(total)} تومان\nسود/زیان همان اقلام: {fmt(total-cost_total)}'+(f'\n{missing} دارایی بدون نرخ' if missing else ''))
     await public_send(m,'portfolio','\n'.join(lines) or '💼 هنوز دارایی ثبت نکردی.\n➕ اولین دارایی‌ات رو اضافه کن!',controls=market_controls('holding',rows),result=any(q is not None for q in quotes))
 @dp.message(Command('favorites','favadd','favdel','alerts','alert','alertdel','portfolio','holding','holdingdel','chart'))
@@ -1593,7 +1579,7 @@ async def run_market(m,uid,cmd,tail,throttle=True):
             if not h:
                 await m.answer('داده کافی برای این تایم‌فریم و جفت ارز موجود نیست. برای دلار و ارزهای فیات، بازه روزانه را امتحان کن.',reply_markup=chart_controls()); return
             pic=await asyncio.to_thread(render,a,b,q,h,setting('brand',BRAND))
-            await m.answer_photo(BufferedInputFile(pic,'chart.jpg'),caption=f'{a}/{b} • {h.interval} • {h.source}',reply_markup=global_button_markup(chart_controls(),(await m.bot.me()).username,False))
+            await m.answer_photo(BufferedInputFile(pic,'chart.jpg'),caption=f'{a}/{b} • {h.interval}',reply_markup=global_button_markup(chart_controls(),(await m.bot.me()).username,False))
             return
         if cmd.startswith('/fav'): await show_favorites(m,uid)
         elif cmd.startswith('/alert'): await show_alerts(m,uid)
@@ -1736,9 +1722,9 @@ async def alerts_loop(bot):
                 if not db.execute('SELECT 1 FROM alerts WHERE id=? AND active=1',(aid,)).fetchone(): continue
                 if db.execute('SELECT 1 FROM blocked WHERE uid=?',(uid,)).fetchone(): continue
                 if not (await sponsor_gate.check(bot,uid))[0]:continue
-                vals=dict(base=esc(a),target=esc(b),price=fmt(q.rate),threshold=fmt(Decimal(t)),time=market_stamp(q),source=esc(q.source))
+                vals=dict(base=esc(a),target=esc(b),price=fmt(q.rate),threshold=fmt(Decimal(t)),time=market_stamp(q),source='')
                 try:
-                    await bot.send_message(uid,tmpl('alert_hit',vals,False),parse_mode='HTML',reply_markup=global_button_markup(None,(await bot.me()).username,False))
+                    await bot.send_message(uid,re.sub(r'(?m)^منبع\s*:\s*$','',tmpl('alert_hit',vals,False)).strip(),parse_mode='HTML',reply_markup=global_button_markup(None,(await bot.me()).username,False))
                 except TelegramForbiddenError: pass
                 except TelegramRetryAfter as e:
                     await asyncio.sleep(min(e.retry_after,60)); continue
@@ -2170,7 +2156,7 @@ async def send_calculation(m,expression):
             lines.append('💵 نرخ تومان فعلاً در دسترس نیست.')
         if result.get('last_recorded_ts'):
             stamp=jdatetime.datetime.fromgregorian(datetime=datetime.fromtimestamp(result['last_recorded_ts'],ZoneInfo('Asia/Tehran'))).strftime('%Y/%m/%d | %H:%M')
-            lines.append('🕒 بر اساس آخرین نرخ ثبت‌شده '+stamp+' (لحظه‌ای نیست)')
+            lines.append('🕒 '+stamp)
         await m.reply('\n'.join(lines),parse_mode='HTML',reply_markup=global_button_markup(None,(await m.bot.me()).username,False))
     except Exception: await m.answer('⚠️ عبارت نامعتبر است یا نرخ معتبر موجود نیست. دوباره عبارت را بنویسید.')
 
@@ -2419,11 +2405,9 @@ async def send_premium(m):
                 f'{asset_icon("IRT")} <b>{toman}</b> Toman',
                 f'{asset_icon("USD")} <b>{usd:.2f}</b> USD',
                 f'{asset_icon("TON")} <b>{ton:f}</b> TON'])
-        if not valid:lines.append('\nنرخ تومان در دسترس نیست.')
-        elif 'last recorded' in cash.source:
-            lines.append('\n🕒 آخرین نرخ ثبت‌شده دلار به تومان · '+market_stamp(cash))
-    else:lines.append('\nقیمت معتبر پرمیوم از Fragment دریافت نشد.')
-    lines.append(f'\n🔷 <a href="{PREMIUM_URL}">Fragment</a>')
+        if valid and 'last recorded' in cash.source:
+            lines.append('\n🕒 '+market_stamp(cash))
+    else:lines.append('\nقیمت معتبر پرمیوم دریافت نشد.')
     body='\n'.join(lines)
     try:await m.reply(body,parse_mode='HTML',disable_web_page_preview=True,reply_markup=await optional_quote_footer(m))
     except TelegramBadRequest:
@@ -2495,13 +2479,7 @@ async def send_quote_text_fallback(m,req):
         # Independent plain-text fallback if a custom caption is invalid.
         lines=[f'{fmt_amount(req.amount)} {req.base} = {shown_price(req.amount*q.rate,target)} {unit_name(target)}']
         for code,x in extra:lines.append(f'{shown_price(req.amount*x.rate,code)} {unit_name(code)}')
-        if any('last recorded; not live' in x.source for _,x in [(target,q),*extra]):
-            for code,x in [(target,q),*extra]:
-                if 'last recorded; not live' in x.source:
-                    lines.append('آخرین نرخ ثبت‌شده '+unit_name(code)+': '+datetime.fromtimestamp(x.ts,ZoneInfo('Asia/Tehran')).strftime('%Y-%m-%d %H:%M')+' (لحظه‌ای نیست)')
-        if any('estimate' in x.source.lower() or 'reference' in x.source.lower() for _,x in [(target,q),*extra]):lines.append('نرخ مرجع یا محاسباتی')
-        if 'backup' in q.source:lines.append('منبع جایگزین: '+('والکس' if 'Wallex' in q.source else 'TGJU / بازار آزاد' if 'TGJU' in q.source else q.source))
-        lines.append('@viperping')
+        lines.append('🕒 '+market_stamp(q))
         try:return await m.reply('\n'.join(lines),reply_markup=kb)
         except TelegramBadRequest:
             if kb is None:raise

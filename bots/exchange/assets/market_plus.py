@@ -104,7 +104,7 @@ async def calculate(market,expression,include_local=True):
                     local=dict(total=fmt(total*local_quote.rate),target='IRT',approx=approximate or any(x in local_quote.source.lower() for x in ('estimate','reference','dated purchase')),ts=local_quote.ts)
             except Exception:
                 pass
-    return {'total':output(total),'target':target,'terms':[{'sign':sign,'amount':precise(n),'asset':a,'value':output(v),'source':rates[a].source if a in rates else 'identity','ts':rates[a].ts if a in rates else None} for sign,n,a,v in values],
+    return {'total':output(total),'target':target,'terms':[{'sign':sign,'amount':precise(n),'asset':a,'value':output(v),'ts':rates[a].ts if a in rates else None} for sign,n,a,v in values],
             'approx':approximate,'local':local,'local_requested':include_local and target!='IRT','last_recorded_ts':min(recorded) if recorded else None}
 
 class FastMarket:
@@ -383,7 +383,6 @@ def grid_image(mode,rows):
         d.text((cx,y+222),change,font=fit(d,change,tile_w-48,28),fill=color,anchor='mm')
         if q:
             stamp=datetime.fromtimestamp(q.ts,timezone.utc).strftime('%d %b %H:%M UTC')
-            if 'last recorded; not live' in q.source:stamp='LAST: '+stamp
         else:stamp='NO VERIFIED QUOTE'
         d.text((cx,y+259),stamp,font=fit(d,stamp,tile_w-48,17,False),fill=muted,anchor='mm')
     d.text((w/2,h-57),'@viperping',font=font(37,True),fill=gold,anchor='mm')
@@ -441,7 +440,6 @@ def crypto_luxury_image(rows,art):
         put(period,right,y+130,right-left-190,16,muted,False,'rm')
         if q:
             stamp=datetime.fromtimestamp(q.ts,timezone.utc).strftime('%d %b %H:%M UTC')
-            if 'last recorded; not live' in q.source:stamp='LAST: '+stamp
         else:stamp='NO VERIFIED QUOTE'
         put(stamp,left,y+159,right-left,13,muted,False)
     d=ImageDraw.Draw(im)
@@ -497,7 +495,6 @@ def iran_luxury_image(rows,art):
         else:change='—';color=muted
         if q:
             stamp=datetime.fromtimestamp(q.ts,timezone.utc).strftime('%d %b %H:%M UTC')
-            if 'last recorded; not live' in q.source:stamp='LAST: '+stamp
         else:stamp='NO DATA'
         cy=(ly+ly2)/2
         width=right-lx-22
@@ -611,7 +608,7 @@ def dashboard_image(rows,history,art):
         d.rounded_rectangle((x-105,y+33,x+105,y+69),radius=12,outline=color,width=2)
         d.text((x,y+51),change,font=fit(d,change,196,22),fill=color,anchor='mm')
         if q and 'last recorded; not live' in q.source:
-            label=datetime.fromtimestamp(q.ts,timezone.utc).strftime('LAST: %d %b %H:%M UTC')
+            label=datetime.fromtimestamp(q.ts,timezone.utc).strftime('%d %b %H:%M UTC')
             d.text((x,y+85),label,font=fit(d,label,240,15),fill=gold,anchor='mm')
     if history:
         bars=history.candles[-48:]; lo=min(c.low for c in bars);hi=max(c.high for c in bars);span=hi-lo or max(hi*D('.001'),D('.00001'))
@@ -632,7 +629,7 @@ def dashboard_image(rows,history,art):
         d.text((430,450),'HISTORY UNAVAILABLE',font=font(27,True),fill='#a7a5a0',anchor='mm')
         d.text((445,670),'NO VERIFIED HISTORY',font=font(20),fill='#a7a5a0',anchor='mm')
     stamps=[q.ts for _,q in rows if q]
-    stamp=datetime.fromtimestamp(min(stamps),timezone.utc).strftime('Oldest: %d %b %H:%M UTC') if stamps else 'NO MARKET DATA'
+    stamp=datetime.fromtimestamp(min(stamps),timezone.utc).strftime('%d %b %H:%M UTC') if stamps else 'NO MARKET DATA'
     d.text((985,815),stamp,font=fit(d,stamp,275,21),fill=white,anchor='mm')
     out=BytesIO();im.save(out,format='JPEG',quality=97,subsampling=0);return out.getvalue()
 
@@ -673,8 +670,8 @@ async def start_web(fast,db,token,setting,admin,join_check=None):
         return web.FileResponse(Path(__file__).with_name('miniapp.html'),headers={'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'})
     async def dashboard(request):
         await auth(request); rows,history,_=await fast.dashboard_data()
-        return response({'rows':[{'asset':a,'target':b,'price':fmt(q.rate) if q else None,'change':q.change if q else None,'ts':q.ts if q else None,'source':q.source if q else None} for (a,b),q in rows],
-          'candles':[{'t':c.ts,'o':float(c.open),'h':float(c.high),'l':float(c.low),'c':float(c.close)} for c in history.candles[-48:]],'interval':history.interval,'chartSource':history.source})
+        return response({'rows':[{'asset':a,'target':b,'price':fmt(q.rate) if q else None,'change':q.change if q else None,'ts':q.ts if q else None} for (a,b),q in rows],
+          'candles':[{'t':c.ts,'o':float(c.open),'h':float(c.high),'l':float(c.low),'c':float(c.close)} for c in history.candles[-48:]],'interval':history.interval})
     async def health(request):
         return response({'status':'ok','service':'viper-exchange'})
     async def join_status(request):
